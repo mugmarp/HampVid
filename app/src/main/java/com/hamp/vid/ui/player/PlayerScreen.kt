@@ -108,6 +108,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
@@ -189,6 +192,7 @@ fun PlayerScreen(
     var showCaptionsSheet by remember { mutableStateOf(false) }
     var showQualitySheet by remember { mutableStateOf(false) }
     var showPlaylistSheet by remember { mutableStateOf(false) }
+    var showNativeDiagnostics by remember { mutableStateOf(false) }
 
     fun triggerHud(icon: ImageVector, label: String) {
         hudOverlay = icon to label
@@ -258,6 +262,25 @@ fun PlayerScreen(
             )
             exoPlayer.removeListener(listener)
             exoPlayer.release()
+        }
+    }
+
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner, exoPlayer) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_PAUSE) {
+                viewModel.savePlaybackSnapshot(
+                    positionMs = exoPlayer.currentPosition.coerceAtLeast(0L),
+                    autoPlay = shouldAutoPlay
+                )
+                if (exoPlayer.isPlaying) {
+                    exoPlayer.pause()
+                }
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
         }
     }
 
@@ -388,11 +411,14 @@ fun PlayerScreen(
                 } else if (showEmbedFallback) {
                     EmbeddedYouTubePlayer(
                         videoId = state.videoId,
+                        onOpenExternal = {
+                            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(state.watchUrl)))
+                        },
                         modifier = Modifier.fillMaxSize()
                     )
                 }
 
-                if ((!showNativeVideo && !showEmbedFallback || (showNativeVideo && posterVisible)) && state.thumbnail.isNotBlank()) {
+                if (((!showNativeVideo && !showEmbedFallback) || (showNativeVideo && posterVisible)) && state.thumbnail.isNotBlank()) {
                     AsyncImage(
                         model = state.thumbnail,
                         contentDescription = state.title,
@@ -501,7 +527,7 @@ fun PlayerScreen(
                         IconButton(
                             onClick = onBack,
                             modifier = Modifier
-                                .size(38.dp)
+                                .size(48.dp)
                                 .clip(CircleShape)
                                 .background(Color.Black.copy(alpha = 0.6f))
                                 .testTag("player_back_button")
@@ -1042,27 +1068,52 @@ fun PlayerScreen(
                                 verticalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
                                 if (state.useEmbedFallback && activeSource == null && !state.offlineOnly) {
-                                    Row(
+                                    Column(
                                         modifier = Modifier
                                             .fillMaxWidth()
                                             .clip(RoundedCornerShape(12.dp))
                                             .background(MaterialTheme.colorScheme.surface)
                                             .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(12.dp))
                                             .padding(horizontal = 12.dp, vertical = 10.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                        verticalArrangement = Arrangement.spacedBy(6.dp)
                                     ) {
-                                        Text(
-                                            text = "Playing via embedded player because direct stream access was gated on this network.",
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            modifier = Modifier.weight(1f)
-                                        )
-                                        TextButton(
-                                            onClick = { viewModel.retryDetails() },
-                                            modifier = Modifier.testTag("player_retry_native_button")
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
                                         ) {
-                                            Text("Retry native")
+                                            Text(
+                                                text = "Playing via embedded player because direct streams were gated on this network.",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                modifier = Modifier.weight(1f)
+                                            )
+                                            TextButton(
+                                                onClick = { viewModel.retryDetails() },
+                                                modifier = Modifier.testTag("player_retry_native_button")
+                                            ) {
+                                                Text("Retry native")
+                                            }
+                                        }
+                                        if (!state.detailsError.isNullOrBlank()) {
+                                            TextButton(
+                                                onClick = { showNativeDiagnostics = !showNativeDiagnostics },
+                                                contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp),
+                                                modifier = Modifier.testTag("player_toggle_diagnostics_button")
+                                            ) {
+                                                Text(
+                                                    text = if (showNativeDiagnostics) "Hide stream diagnostics" else "Show stream diagnostics",
+                                                    style = MaterialTheme.typography.labelMedium,
+                                                    color = HampVidColors.ForegroundMuted
+                                                )
+                                            }
+                                            if (showNativeDiagnostics) {
+                                                Text(
+                                                    text = state.detailsError.orEmpty(),
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = HampVidColors.ForegroundMuted
+                                                )
+                                            }
                                         }
                                     }
                                 } else {

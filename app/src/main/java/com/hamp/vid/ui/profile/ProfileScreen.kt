@@ -273,7 +273,7 @@ fun ProfileScreen(
                         }
                         Spacer(modifier = Modifier.height(10.dp))
                         Text(
-                            text = "No Google account required. HampVid operates entirely client-side with full offline indexing and direct streaming.",
+                            text = "No Google account required. HampVid runs 100% locally with on-device history, playlists, and downloads; optional Google Account sync is planned for a future release.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
