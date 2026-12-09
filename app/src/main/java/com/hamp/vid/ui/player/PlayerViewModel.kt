@@ -14,6 +14,7 @@ import com.hamp.vid.domain.CaptionTrack
 import com.hamp.vid.domain.ContentType
 import com.hamp.vid.domain.DownloadFormat
 import com.hamp.vid.domain.LiveComment
+import com.hamp.vid.domain.LiveState
 import com.hamp.vid.domain.LiveVideo
 import com.hamp.vid.domain.LiveVideoDetails
 import com.hamp.vid.domain.MediaSelection
@@ -210,7 +211,9 @@ class PlayerViewModel(
             return true
         }
         _uiState.update {
-            it.copy(playbackError = errorMessage ?: "Native playback could not start.")
+            val label = current?.qualityLabel?.takeIf { q -> q.isNotBlank() } ?: "stream"
+            val detail = errorMessage?.takeIf { msg -> msg.isNotBlank() } ?: "Stream refused or unreachable."
+            it.copy(playbackError = "Native playback failed ($label): $detail")
         }
         return false
     }
@@ -403,20 +406,23 @@ class PlayerViewModel(
         if (currentState.resolvingDownload) return
         viewModelScope.launch {
             _uiState.update { it.copy(resolvingDownload = true) }
-            val resolvedDetails = currentState.details ?: runCatching {
-                val purpose = if (format == DownloadFormat.AUDIO) {
-                    ResolutionPurpose.DOWNLOAD_AUDIO
-                } else {
-                    ResolutionPurpose.DOWNLOAD_VIDEO
+            val detailsResult = if (currentState.details != null) {
+                Result.success(currentState.details)
+            } else {
+                runCatching {
+                    val purpose = if (format == DownloadFormat.AUDIO) {
+                        ResolutionPurpose.DOWNLOAD_AUDIO
+                    } else {
+                        ResolutionPurpose.DOWNLOAD_VIDEO
+                    }
+                    youTubeRepository.fetchYouTubeVideo(videoId, purpose)
                 }
-                youTubeRepository.fetchYouTubeVideo(videoId, purpose)
-            }.getOrNull()
-
-            if (resolvedDetails == null) {
+            }
+            val resolvedDetails = detailsResult.getOrElse { err ->
                 _uiState.update {
                     it.copy(
                         resolvingDownload = false,
-                        feedbackMessage = "Direct media streams are blocked on this network. Try again on a different network."
+                        feedbackMessage = err.message ?: "Stream extraction failed."
                     )
                 }
                 return@launch
@@ -467,7 +473,12 @@ class PlayerViewModel(
                 val details = youTubeRepository.fetchYouTubeVideo(videoId, ResolutionPurpose.PLAYBACK)
                 val candidates = MediaSelection.selectPlaybackCandidates(details.nativePlaybackCandidates)
                 if (candidates.isEmpty()) {
-                    throw IllegalStateException("No unexpired playback source is available. Retry to resolve fresh media.")
+                    val msg = if (details.liveState == LiveState.UPCOMING) {
+                        "This livestream has not started yet (Upcoming)."
+                    } else {
+                        "No unexpired playback source is available. Retry to resolve fresh media."
+                    }
+                    throw IllegalStateException(msg)
                 }
                 details to candidates
             }.onSuccess { (details, candidates) ->

@@ -4,6 +4,7 @@ import com.hamp.vid.data.captions.CaptionsService
 import com.hamp.vid.data.innertube.BrowseExtractor
 import com.hamp.vid.data.innertube.InnerTubeClient
 import com.hamp.vid.data.innertube.PlayerExtractor
+import com.hamp.vid.data.innertube.PoTokenProvider
 import com.hamp.vid.domain.CaptionCue
 import com.hamp.vid.domain.CaptionTrack
 import com.hamp.vid.domain.DiscoveryResult
@@ -19,7 +20,8 @@ import kotlinx.coroutines.withTimeoutOrNull
 import java.util.LinkedHashMap
 
 class YouTubeRepository(
-    val innerTube: InnerTubeClient = InnerTubeClient()
+    val innerTube: InnerTubeClient = InnerTubeClient(),
+    val poTokenProvider: PoTokenProvider? = null
 ) {
     private data class CachedDiscovery(val expiresAt: Long, val result: DiscoveryResult)
 
@@ -108,7 +110,7 @@ class YouTubeRepository(
     suspend fun fetchYouTubeVideo(
         id: String,
         purpose: ResolutionPurpose = ResolutionPurpose.PLAYBACK
-    ): LiveVideoDetails = PlayerExtractor.extractPlayer(innerTube, id, purpose)
+    ): LiveVideoDetails = PlayerExtractor.extractPlayer(innerTube, id, purpose, poTokenProvider)
 
     suspend fun fetchYouTubeRelated(id: String): List<LiveVideo> =
         PlayerExtractor.extractRelatedVideos(innerTube, id)

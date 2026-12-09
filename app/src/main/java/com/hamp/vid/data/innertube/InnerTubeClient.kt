@@ -93,6 +93,8 @@ class InnerTubeClient(
 
     fun cachedBootstrapSnapshot(): InnerTubeBootstrap = cachedBootstrap
 
+    fun currentWebVisitorData(): String? = cachedBootstrap.visitorData ?: latestVisitorData
+
     private fun sessionFor(config: InnerTubeClientConfig, region: String): VisitorSession {
         val key = "${config.clientName}:${config.clientVersion}:$region"
         return visitorSessions.getOrPut(key) { VisitorSession() }

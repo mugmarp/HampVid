@@ -111,6 +111,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
@@ -124,6 +125,7 @@ import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import coil.compose.AsyncImage
 import com.hamp.vid.domain.DownloadFormat
+import com.hamp.vid.domain.LiveState
 import com.hamp.vid.domain.LiveVideo
 import com.hamp.vid.ui.theme.HampVidColors
 import kotlinx.coroutines.delay
@@ -163,6 +165,7 @@ fun PlayerScreen(
     }
 
     var isPlaying by remember { mutableStateOf(false) }
+    var isBuffering by remember { mutableStateOf(false) }
     var currentPositionMs by remember { mutableLongStateOf(viewModel.savedPositionMs) }
     var durationMs by remember { mutableLongStateOf(0L) }
     var posterVisible by remember { mutableStateOf(true) }
@@ -224,15 +227,19 @@ fun PlayerScreen(
             }
 
             override fun onPlaybackStateChanged(playbackState: Int) {
+                isBuffering = playbackState == Player.STATE_BUFFERING
                 if (playbackState == Player.STATE_READY) {
-                    durationMs = exoPlayer.duration.coerceAtLeast(0L)
-                    if (restorePending) {
+                    val rawDuration = exoPlayer.duration
+                    durationMs = if (rawDuration != C.TIME_UNSET && rawDuration > 0L) rawDuration else 0L
+                    if (restorePending && !exoPlayer.isCurrentMediaItemLive) {
                         val target = if (durationMs > 0) {
                             pendingRestorePositionMs.coerceIn(0L, (durationMs - 100L).coerceAtLeast(0L))
                         } else {
                             pendingRestorePositionMs
                         }
                         exoPlayer.seekTo(target)
+                        restorePending = false
+                    } else if (restorePending) {
                         restorePending = false
                     }
                     exoPlayer.setPlaybackSpeed(speed)
@@ -245,12 +252,13 @@ fun PlayerScreen(
 
             override fun onPlayerError(error: PlaybackException) {
                 val pos = exoPlayer.currentPosition
-                if (pos > 0L) {
+                if (pos > 0L && !exoPlayer.isCurrentMediaItemLive) {
                     pendingRestorePositionMs = pos
                     restorePending = true
                 }
                 isPlaying = false
-                viewModel.onPlaybackFailed(error.localizedMessage)
+                isBuffering = false
+                viewModel.onPlaybackFailed(error.localizedMessage ?: error.errorCodeName)
             }
         }
         exoPlayer.addListener(listener)
@@ -288,8 +296,11 @@ fun PlayerScreen(
     LaunchedEffect(activeSource?.uri, activeSource?.audioUri) {
         if (activeSource == null) return@LaunchedEffect
         posterVisible = true
+        isBuffering = true
         val httpFactory = DefaultHttpDataSource.Factory()
             .setAllowCrossProtocolRedirects(true)
+            .setConnectTimeoutMs(15_000)
+            .setReadTimeoutMs(20_000)
         if (activeSource.headers.isNotEmpty()) {
             httpFactory.setDefaultRequestProperties(activeSource.headers)
             activeSource.headers["User-Agent"]?.let { httpFactory.setUserAgent(it) }
@@ -302,6 +313,8 @@ fun PlayerScreen(
             val audioFactory = if (activeSource.audioHeaders.isNotEmpty() && activeSource.audioHeaders != activeSource.headers) {
                 val audioHttp = DefaultHttpDataSource.Factory()
                     .setAllowCrossProtocolRedirects(true)
+                    .setConnectTimeoutMs(15_000)
+                    .setReadTimeoutMs(20_000)
                     .setDefaultRequestProperties(activeSource.audioHeaders)
                 activeSource.audioHeaders["User-Agent"]?.let { audioHttp.setUserAgent(it) }
                 DefaultDataSource.Factory(context, audioHttp)
@@ -324,11 +337,14 @@ fun PlayerScreen(
         while (isActive) {
             if (exoPlayer.playbackState == Player.STATE_READY || exoPlayer.isPlaying) {
                 val pos = exoPlayer.currentPosition.coerceAtLeast(0L)
-                val dur = exoPlayer.duration.coerceAtLeast(0L)
+                val rawDur = exoPlayer.duration
+                val dur = if (rawDur != C.TIME_UNSET && rawDur > 0L) rawDur else 0L
                 currentPositionMs = pos
                 if (dur > 0L) {
                     durationMs = dur
-                    viewModel.recordProgress(pos, dur)
+                    if (!exoPlayer.isCurrentMediaItemLive) {
+                        viewModel.recordProgress(pos, dur)
+                    }
                 }
             }
             delay(250L)
@@ -747,12 +763,20 @@ fun PlayerScreen(
                                     .testTag("player_play_pause_button"),
                                 contentAlignment = Alignment.Center
                             ) {
-                                Icon(
-                                    imageVector = if (isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
-                                    contentDescription = if (isPlaying) "Pause" else "Play",
-                                    tint = Color.White,
-                                    modifier = Modifier.size(34.dp)
-                                )
+                                if (isBuffering) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(28.dp),
+                                        strokeWidth = 2.5.dp,
+                                        color = Color.White
+                                    )
+                                } else {
+                                    Icon(
+                                        imageVector = if (isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
+                                        contentDescription = if (isPlaying) "Pause" else "Play",
+                                        tint = Color.White,
+                                        modifier = Modifier.size(34.dp)
+                                    )
+                                }
                             }
 
                             IconButton(
@@ -776,53 +800,79 @@ fun PlayerScreen(
                     }
                 }
 
-                // Bottom Seek Bar
+                // Bottom Seek Bar / Live Indicator
                 androidx.compose.animation.AnimatedVisibility(
                     visible = showControls && showNativeVideo,
                     enter = fadeIn(),
                     exit = fadeOut(),
                     modifier = Modifier.align(Alignment.BottomCenter)
                 ) {
+                    val isLive = state.details?.liveState == LiveState.LIVE || state.details?.livestream == true
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(horizontal = 10.dp, vertical = 2.dp)
                     ) {
-                        val sliderMax = durationMs.takeIf { it > 0 }?.toFloat() ?: 1f
-                        Slider(
-                            value = currentPositionMs.coerceIn(0L, durationMs.coerceAtLeast(1L)).toFloat(),
-                            onValueChange = { newVal ->
-                                val target = newVal.toLong()
-                                currentPositionMs = target
-                                exoPlayer.seekTo(target)
-                            },
-                            valueRange = 0f..sliderMax,
-                            colors = SliderDefaults.colors(
-                                thumbColor = MaterialTheme.colorScheme.primary,
-                                activeTrackColor = MaterialTheme.colorScheme.primary,
-                                inactiveTrackColor = Color.White.copy(alpha = 0.28f)
-                            ),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(24.dp)
-                                .testTag("player_seek_slider")
-                        )
+                        if (!isLive || durationMs > 0L) {
+                            val sliderMax = durationMs.takeIf { it > 0 }?.toFloat() ?: 1f
+                            Slider(
+                                value = currentPositionMs.coerceIn(0L, durationMs.coerceAtLeast(1L)).toFloat(),
+                                onValueChange = { newVal ->
+                                    val target = newVal.toLong()
+                                    currentPositionMs = target
+                                    exoPlayer.seekTo(target)
+                                },
+                                enabled = durationMs > 0L,
+                                valueRange = 0f..sliderMax,
+                                colors = SliderDefaults.colors(
+                                    thumbColor = MaterialTheme.colorScheme.primary,
+                                    activeTrackColor = MaterialTheme.colorScheme.primary,
+                                    inactiveTrackColor = Color.White.copy(alpha = 0.28f)
+                                ),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(24.dp)
+                                    .testTag("player_seek_slider")
+                            )
+                        }
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(horizontal = 4.dp, vertical = 2.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Text(
-                                text = formatPlayerTime(currentPositionMs),
-                                color = Color.White.copy(alpha = 0.85f),
-                                style = MaterialTheme.typography.labelMedium
-                            )
-                            Text(
-                                text = if (durationMs > 0L) formatPlayerTime(durationMs) else state.details?.duration ?: "--:--",
-                                color = Color.White.copy(alpha = 0.85f),
-                                style = MaterialTheme.typography.labelMedium
-                            )
+                            if (isLive) {
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(4.dp))
+                                        .background(MaterialTheme.colorScheme.primary)
+                                        .padding(horizontal = 6.dp, vertical = 2.dp)
+                                ) {
+                                    Text(
+                                        text = "LIVE",
+                                        color = Color.White,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                                Text(
+                                    text = if (durationMs > 0L) formatPlayerTime(durationMs) else "Streaming",
+                                    color = Color.White.copy(alpha = 0.85f),
+                                    style = MaterialTheme.typography.labelMedium
+                                )
+                            } else {
+                                Text(
+                                    text = formatPlayerTime(currentPositionMs),
+                                    color = Color.White.copy(alpha = 0.85f),
+                                    style = MaterialTheme.typography.labelMedium
+                                )
+                                Text(
+                                    text = if (durationMs > 0L) formatPlayerTime(durationMs) else state.details?.duration ?: "--:--",
+                                    color = Color.White.copy(alpha = 0.85f),
+                                    style = MaterialTheme.typography.labelMedium
+                                )
+                            }
                         }
                     }
                 }
@@ -1050,11 +1100,36 @@ fun PlayerScreen(
                                     }
                                 }
                                 state.playbackError?.let { msg ->
-                                    Text(
-                                        text = msg,
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(12.dp))
+                                            .background(MaterialTheme.colorScheme.surface)
+                                            .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(12.dp))
+                                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Text(
+                                            text = msg,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                        if (!state.offlineOnly) {
+                                            Button(
+                                                onClick = {
+                                                    shouldAutoPlay = true
+                                                    viewModel.retryDetails()
+                                                },
+                                                shape = RoundedCornerShape(18.dp),
+                                                colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary),
+                                                modifier = Modifier.testTag("player_retry_playback_error_button")
+                                            ) {
+                                                Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                                                Spacer(Modifier.width(6.dp))
+                                                Text("Retry stream")
+                                            }
+                                        }
+                                    }
                                 }
                                 if (state.offlineOnly) {
                                     Button(

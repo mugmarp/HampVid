@@ -43,7 +43,8 @@ object PlayerExtractor {
     suspend fun extractPlayer(
         client: InnerTubeClient,
         videoId: String,
-        purpose: ResolutionPurpose = ResolutionPurpose.PLAYBACK
+        purpose: ResolutionPurpose = ResolutionPurpose.PLAYBACK,
+        poTokenProvider: PoTokenProvider? = null
     ): LiveVideoDetails {
         require(VIDEO_ID_REGEX.matches(videoId)) { "Invalid YouTube video ID format." }
 
@@ -56,6 +57,23 @@ object PlayerExtractor {
 
         val bootstrap = client.ensureBootstrap()
         val cpn = InnerTubeConstants.generateCpn()
+        var poTokens: PoTokenBundle? = null
+        var poTokenAttempted = false
+
+        suspend fun ensurePoTokensForWebClient(): PoTokenBundle? {
+            if (poTokenProvider == null) return null
+            if (!poTokenAttempted) {
+                poTokenAttempted = true
+                val visitor = client.currentWebVisitorData() ?: bootstrap.visitorData
+                poTokens = poTokenProvider.getTokens(
+                    visitorData = visitor,
+                    videoId = videoId,
+                    apiKey = bootstrap.apiKey,
+                    region = "US"
+                )
+            }
+            return poTokens
+        }
 
         val response: JSONObject = try {
             client.postWithCascade(
@@ -66,6 +84,7 @@ object PlayerExtractor {
                     } else {
                         null
                     }
+                    val tokens = if (config.isWebLike) ensurePoTokensForWebClient() else null
                     JSONObject().apply {
                         put("videoId", videoId)
                         put("cpn", cpn)
@@ -77,6 +96,12 @@ object PlayerExtractor {
                                 if (sts != null) put("signatureTimestamp", sts)
                             }
                             put("playbackContext", JSONObject().put("contentPlaybackContext", cpc))
+                        }
+                        if (config.isWebLike && !tokens?.playerPoToken.isNullOrBlank()) {
+                            put(
+                                "serviceIntegrityDimensions",
+                                JSONObject().put("poToken", tokens!!.playerPoToken)
+                            )
                         }
                     }
                 },
@@ -110,11 +135,17 @@ object PlayerExtractor {
                         clientConfig.refererUrl?.let { put("Referer", it) }
                     }
                 }
+                val activePoToken = if (clientConfig.isWebLike) {
+                    poTokens?.streamingPoToken ?: poTokens?.playerPoToken
+                } else {
+                    null
+                }
                 val resolved = CipherDecipherer.extractPlaybackCandidates(
                     httpClient = client.httpClient,
                     streamingData = streaming,
                     playerResponse = res,
-                    playerIdHint = bootstrap.playerId
+                    playerIdHint = bootstrap.playerId,
+                    poToken = activePoToken
                 )
                 val sources = resolved.map { src ->
                     src.copy(headers = streamHeaders + src.headers)
@@ -160,10 +191,24 @@ object PlayerExtractor {
                 }
             }.data
         } catch (error: InnerTubeCascadeException) {
-            val saved = partialResponse ?: throw error
-            candidates = partialCandidates
-            captionHeaders = partialHeaders
-            saved
+            val saved = partialResponse
+            if (saved != null) {
+                candidates = partialCandidates
+                captionHeaders = partialHeaders
+                saved
+            } else {
+                val bgErr = poTokenProvider?.lastErrorMessage()
+                if (!bgErr.isNullOrBlank()) {
+                    throw InnerTubeCascadeException(
+                        endpoint = error.endpoint,
+                        attempts = error.attempts + InnerTubeAttemptFailure(
+                            client = "BOTGUARD",
+                            message = bgErr
+                        )
+                    )
+                }
+                throw error
+            }
         }
 
         val details = response.optJSONObject("videoDetails") ?: JSONObject()
