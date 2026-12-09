@@ -55,7 +55,9 @@ data class PlaybackSource(
     val audioChannels: Int? = null,
     val audioSampleRate: Int? = null,
     val contentLength: String? = null,
-    val isAdaptive: Boolean = false
+    val isAdaptive: Boolean = false,
+    val audioUri: String? = null,
+    val audioHeaders: Map<String, String> = emptyMap()
 )
 
 data class CaptionTrack(
@@ -151,11 +153,35 @@ object MediaSelection {
     ): List<PlaybackSource> {
         val fresh = sources.filter { isFreshRemoteSource(it, now) }
         val full = fresh.filter { it.contentType == ContentType.HLS || it.contentType == ContentType.PROGRESSIVE }
-        if (full.isNotEmpty()) return full
-        val audio = fresh.filter { it.contentType == ContentType.AUDIO }
-        if (audio.isNotEmpty()) return audio
-        return fresh.filter { it.contentType == ContentType.ADAPTIVE_VIDEO }
-            .map { it.copy(qualityLabel = "${it.qualityLabel} (No Audio)") }
+        val audioTracks = fresh.filter { it.contentType == ContentType.AUDIO }
+            .sortedByDescending { it.bitrate ?: 0L }
+        val adaptiveVideos = fresh.filter { it.contentType == ContentType.ADAPTIVE_VIDEO }
+            .sortedWith(compareByDescending<PlaybackSource> { it.height ?: 0 }.thenByDescending { it.bitrate ?: 0L })
+
+        val pairedAdaptive = if (audioTracks.isNotEmpty()) {
+            adaptiveVideos.mapNotNull { video ->
+                val matchingAudio = audioTracks.firstOrNull { audio ->
+                    when (video.container) {
+                        MediaContainer.MP4 -> audio.container == MediaContainer.MP4
+                        MediaContainer.WEBM -> audio.container == MediaContainer.WEBM
+                        else -> true
+                    }
+                } ?: audioTracks.firstOrNull()
+                matchingAudio?.let { audio ->
+                    video.copy(
+                        audioUri = audio.uri,
+                        audioHeaders = audio.headers
+                    )
+                }
+            }
+        } else {
+            emptyList()
+        }
+
+        val combined = (full + pairedAdaptive).distinctBy { "${it.uri}|${it.audioUri.orEmpty()}" }
+        if (combined.isNotEmpty()) return combined
+        if (audioTracks.isNotEmpty()) return audioTracks
+        return adaptiveVideos.map { it.copy(qualityLabel = "${it.qualityLabel} (No Audio)") }
     }
 
     fun selectDownloadSource(

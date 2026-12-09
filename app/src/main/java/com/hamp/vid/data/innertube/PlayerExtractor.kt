@@ -101,11 +101,13 @@ object PlayerExtractor {
                     src.copy(headers = mapOf("User-Agent" to clientConfig.userAgent) + src.headers)
                 }.filter { MediaSelection.isFreshRemoteSource(it) }
 
+                val hasPairedAdaptive = sources.any { it.contentType == ContentType.ADAPTIVE_VIDEO } &&
+                    sources.any { it.contentType == ContentType.AUDIO }
                 val satisfiesPurpose = when (purpose) {
                     ResolutionPurpose.PLAYBACK -> sources.any {
                         it.contentType == ContentType.HLS ||
                             it.contentType == ContentType.PROGRESSIVE
-                    }
+                    } || hasPairedAdaptive
                     ResolutionPurpose.DOWNLOAD_AUDIO -> MediaSelection.selectDownloadSource(
                         sources,
                         DownloadFormat.AUDIO
@@ -125,7 +127,7 @@ object PlayerExtractor {
                         (if (sources.any {
                                 it.contentType == ContentType.HLS ||
                                     it.contentType == ContentType.PROGRESSIVE
-                            }
+                            } || hasPairedAdaptive
                         ) 4 else 0) +
                             (if (sources.any { it.contentType == ContentType.ADAPTIVE_VIDEO }) 2 else 0) +
                             (if (sources.any { it.contentType == ContentType.AUDIO }) 1 else 0)

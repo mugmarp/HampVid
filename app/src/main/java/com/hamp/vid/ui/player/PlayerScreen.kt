@@ -117,6 +117,7 @@ import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.exoplayer.source.MergingMediaSource
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import coil.compose.AsyncImage
@@ -262,7 +263,7 @@ fun PlayerScreen(
 
     // Load media source whenever activeSource changes
     val activeSource = state.activeSource
-    LaunchedEffect(activeSource?.uri) {
+    LaunchedEffect(activeSource?.uri, activeSource?.audioUri) {
         if (activeSource == null) return@LaunchedEffect
         posterVisible = true
         val httpFactory = DefaultHttpDataSource.Factory()
@@ -272,9 +273,26 @@ fun PlayerScreen(
             activeSource.headers["User-Agent"]?.let { httpFactory.setUserAgent(it) }
         }
         val dataSourceFactory = DefaultDataSource.Factory(context, httpFactory)
-        val mediaSource = DefaultMediaSourceFactory(dataSourceFactory)
+        val videoSource = DefaultMediaSourceFactory(dataSourceFactory)
             .createMediaSource(MediaItem.fromUri(activeSource.uri))
-        exoPlayer.setMediaSource(mediaSource)
+        val pairedAudioUri = activeSource.audioUri
+        val finalSource = if (!pairedAudioUri.isNullOrBlank()) {
+            val audioFactory = if (activeSource.audioHeaders.isNotEmpty() && activeSource.audioHeaders != activeSource.headers) {
+                val audioHttp = DefaultHttpDataSource.Factory()
+                    .setAllowCrossProtocolRedirects(true)
+                    .setDefaultRequestProperties(activeSource.audioHeaders)
+                activeSource.audioHeaders["User-Agent"]?.let { audioHttp.setUserAgent(it) }
+                DefaultDataSource.Factory(context, audioHttp)
+            } else {
+                dataSourceFactory
+            }
+            val audioSource = DefaultMediaSourceFactory(audioFactory)
+                .createMediaSource(MediaItem.fromUri(pairedAudioUri))
+            MergingMediaSource(true, videoSource, audioSource)
+        } else {
+            videoSource
+        }
+        exoPlayer.setMediaSource(finalSource)
         exoPlayer.playWhenReady = shouldAutoPlay
         exoPlayer.prepare()
     }
@@ -344,6 +362,7 @@ fun PlayerScreen(
                 val playerWidthPx = constraints.maxWidth.toFloat().coerceAtLeast(1f)
                 val playerHeightPx = constraints.maxHeight.toFloat().coerceAtLeast(1f)
                 val showNativeVideo = activeSource != null && state.playbackError == null
+                val showEmbedFallback = !showNativeVideo && !state.offlineOnly && state.useEmbedFallback && !state.detailsLoading
 
                 if (showNativeVideo) {
                     AndroidView(
@@ -366,9 +385,14 @@ fun PlayerScreen(
                         },
                         modifier = Modifier.fillMaxSize()
                     )
+                } else if (showEmbedFallback) {
+                    EmbeddedYouTubePlayer(
+                        videoId = state.videoId,
+                        modifier = Modifier.fillMaxSize()
+                    )
                 }
 
-                if ((!showNativeVideo || posterVisible) && state.thumbnail.isNotBlank()) {
+                if ((!showNativeVideo && !showEmbedFallback || (showNativeVideo && posterVisible)) && state.thumbnail.isNotBlank()) {
                     AsyncImage(
                         model = state.thumbnail,
                         contentDescription = state.title,
@@ -377,94 +401,134 @@ fun PlayerScreen(
                     )
                 }
 
-                // Gradient scrim
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .background(
-                            Brush.verticalGradient(
-                                listOf(
-                                    Color.Black.copy(alpha = 0.65f),
-                                    Color.Transparent,
-                                    Color.Transparent,
-                                    Color.Black.copy(alpha = 0.85f)
-                                )
-                            )
-                        )
-                )
-
-                // Software brightness overlay fallback when no window is attached
-                if (activity == null && brightness < 1.0f) {
+                if (!showEmbedFallback) {
+                    // Gradient scrim
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
-                            .background(Color.Black.copy(alpha = (1.0f - brightness).coerceIn(0f, 0.9f)))
-                    )
-                }
-
-                // Gesture overlay (double-tap seek + vertical swipe brightness/volume)
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .pointerInput(playerWidthPx, showNativeVideo) {
-                            detectTapGestures(
-                                onTap = { showControls = !showControls },
-                                onDoubleTap = { offset ->
-                                    if (!showNativeVideo) return@detectTapGestures
-                                    if (offset.x < playerWidthPx * 0.4f) {
-                                        val nextPos = (exoPlayer.currentPosition - 10_000L).coerceAtLeast(0L)
-                                        exoPlayer.seekTo(nextPos)
-                                        currentPositionMs = nextPos
-                                        triggerHud(Icons.Filled.FastRewind, "-10s")
-                                    } else if (offset.x > playerWidthPx * 0.6f) {
-                                        val maxDur = exoPlayer.duration.takeIf { it > 0 } ?: Long.MAX_VALUE
-                                        val nextPos = (exoPlayer.currentPosition + 10_000L).coerceAtMost(maxDur)
-                                        exoPlayer.seekTo(nextPos)
-                                        currentPositionMs = nextPos
-                                        triggerHud(Icons.Filled.FastForward, "+10s")
-                                    }
-                                }
+                            .background(
+                                Brush.verticalGradient(
+                                    listOf(
+                                        Color.Black.copy(alpha = 0.65f),
+                                        Color.Transparent,
+                                        Color.Transparent,
+                                        Color.Black.copy(alpha = 0.85f)
+                                    )
+                                )
                             )
-                        }
-                        .pointerInput(playerWidthPx, playerHeightPx, activity, audioManager) {
-                            var startX = 0f
-                            detectVerticalDragGestures(
-                                onDragStart = { startOffset ->
-                                    startX = startOffset.x
-                                    audioManager?.let { am ->
-                                        val maxVol = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
-                                        volume = (am.getStreamVolume(AudioManager.STREAM_MUSIC).toFloat() / maxVol.toFloat()).coerceIn(0f, 1f)
-                                    }
-                                },
-                                onVerticalDrag = { _, dragAmount ->
-                                    val delta = -dragAmount / playerHeightPx
-                                    if (startX < playerWidthPx * 0.45f) {
-                                        brightness = (brightness + delta).coerceIn(0.05f, 1.0f)
-                                        activity?.window?.let { win ->
-                                            val attrs = win.attributes
-                                            attrs.screenBrightness = brightness
-                                            win.attributes = attrs
+                    )
+
+                    // Software brightness overlay fallback when no window is attached
+                    if (activity == null && brightness < 1.0f) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .background(Color.Black.copy(alpha = (1.0f - brightness).coerceIn(0f, 0.9f)))
+                        )
+                    }
+
+                    // Gesture overlay (double-tap seek + vertical swipe brightness/volume)
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .pointerInput(playerWidthPx, showNativeVideo) {
+                                detectTapGestures(
+                                    onTap = { showControls = !showControls },
+                                    onDoubleTap = { offset ->
+                                        if (!showNativeVideo) return@detectTapGestures
+                                        if (offset.x < playerWidthPx * 0.4f) {
+                                            val nextPos = (exoPlayer.currentPosition - 10_000L).coerceAtLeast(0L)
+                                            exoPlayer.seekTo(nextPos)
+                                            currentPositionMs = nextPos
+                                            triggerHud(Icons.Filled.FastRewind, "-10s")
+                                        } else if (offset.x > playerWidthPx * 0.6f) {
+                                            val maxDur = exoPlayer.duration.takeIf { it > 0 } ?: Long.MAX_VALUE
+                                            val nextPos = (exoPlayer.currentPosition + 10_000L).coerceAtMost(maxDur)
+                                            exoPlayer.seekTo(nextPos)
+                                            currentPositionMs = nextPos
+                                            triggerHud(Icons.Filled.FastForward, "+10s")
                                         }
-                                        triggerHud(
-                                            Icons.Outlined.BrightnessHigh,
-                                            "Brightness: ${Math.round(brightness * 100)}%"
-                                        )
-                                    } else if (startX > playerWidthPx * 0.55f) {
-                                        volume = (volume + delta).coerceIn(0f, 1f)
+                                    }
+                                )
+                            }
+                            .pointerInput(playerWidthPx, playerHeightPx, activity, audioManager) {
+                                var startX = 0f
+                                detectVerticalDragGestures(
+                                    onDragStart = { startOffset ->
+                                        startX = startOffset.x
                                         audioManager?.let { am ->
                                             val maxVol = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
-                                            val targetVol = Math.round(volume * maxVol).coerceIn(0, maxVol)
-                                            am.setStreamVolume(AudioManager.STREAM_MUSIC, targetVol, 0)
+                                            volume = (am.getStreamVolume(AudioManager.STREAM_MUSIC).toFloat() / maxVol.toFloat()).coerceIn(0f, 1f)
                                         }
-                                        triggerHud(
-                                            Icons.AutoMirrored.Filled.VolumeUp,
-                                            "Volume: ${Math.round(volume * 100)}%"
-                                        )
+                                    },
+                                    onVerticalDrag = { _, dragAmount ->
+                                        val delta = -dragAmount / playerHeightPx
+                                        if (startX < playerWidthPx * 0.45f) {
+                                            brightness = (brightness + delta).coerceIn(0.05f, 1.0f)
+                                            activity?.window?.let { win ->
+                                                val attrs = win.attributes
+                                                attrs.screenBrightness = brightness
+                                                win.attributes = attrs
+                                            }
+                                            triggerHud(
+                                                Icons.Outlined.BrightnessHigh,
+                                                "Brightness: ${Math.round(brightness * 100)}%"
+                                            )
+                                        } else if (startX > playerWidthPx * 0.55f) {
+                                            volume = (volume + delta).coerceIn(0f, 1f)
+                                            audioManager?.let { am ->
+                                                val maxVol = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
+                                                val targetVol = Math.round(volume * maxVol).coerceIn(0, maxVol)
+                                                am.setStreamVolume(AudioManager.STREAM_MUSIC, targetVol, 0)
+                                            }
+                                            triggerHud(
+                                                Icons.AutoMirrored.Filled.VolumeUp,
+                                                "Volume: ${Math.round(volume * 100)}%"
+                                            )
+                                        }
                                     }
-                                }
+                                )
+                            }
+                    )
+                } else {
+                    Row(
+                        modifier = Modifier
+                            .align(Alignment.TopStart)
+                            .padding(horizontal = 8.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        IconButton(
+                            onClick = onBack,
+                            modifier = Modifier
+                                .size(38.dp)
+                                .clip(CircleShape)
+                                .background(Color.Black.copy(alpha = 0.6f))
+                                .testTag("player_back_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.KeyboardArrowDown,
+                                contentDescription = "Close player",
+                                tint = Color.White,
+                                modifier = Modifier.size(24.dp)
                             )
                         }
-                )
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(Color.Black.copy(alpha = 0.6f))
+                                .border(1.dp, Color.White.copy(alpha = 0.25f), RoundedCornerShape(8.dp))
+                                .padding(horizontal = 8.dp, vertical = 4.dp)
+                        ) {
+                            Text(
+                                text = "Embed",
+                                color = Color.White,
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                    }
+                }
 
                 // WebVTT Caption Overlay
                 if (captionText.isNotBlank() && showNativeVideo) {
@@ -518,7 +582,7 @@ fun PlayerScreen(
 
                 // Top Player Bar
                 androidx.compose.animation.AnimatedVisibility(
-                    visible = showControls,
+                    visible = showControls && !showEmbedFallback,
                     enter = fadeIn(),
                     exit = fadeOut(),
                     modifier = Modifier.align(Alignment.TopCenter)
@@ -630,7 +694,7 @@ fun PlayerScreen(
 
                 // Center Play / Pause / Retry
                 androidx.compose.animation.AnimatedVisibility(
-                    visible = showControls,
+                    visible = showControls && !showEmbedFallback,
                     enter = fadeIn(),
                     exit = fadeOut(),
                     modifier = Modifier.align(Alignment.Center)
@@ -649,22 +713,34 @@ fun PlayerScreen(
                                 )
                             }
                         } else {
-                            Button(
-                                onClick = {
-                                    if (state.offlineOnly) {
-                                        onPlayOnline()
-                                    } else {
-                                        shouldAutoPlay = true
-                                        viewModel.retryDetails()
+                            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                Button(
+                                    onClick = {
+                                        if (state.offlineOnly) {
+                                            onPlayOnline()
+                                        } else {
+                                            shouldAutoPlay = true
+                                            viewModel.retryDetails()
+                                        }
+                                    },
+                                    shape = RoundedCornerShape(24.dp),
+                                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary),
+                                    modifier = Modifier.testTag("player_retry_playback_button")
+                                ) {
+                                    Icon(imageVector = Icons.Filled.Refresh, contentDescription = null)
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Text(if (state.offlineOnly) "Play online" else "Retry native")
+                                }
+                                if (!state.offlineOnly) {
+                                    Button(
+                                        onClick = { viewModel.activateEmbedFallback() },
+                                        shape = RoundedCornerShape(24.dp),
+                                        colors = ButtonDefaults.buttonColors(containerColor = Color.White.copy(alpha = 0.2f)),
+                                        modifier = Modifier.testTag("player_embed_fallback_button")
+                                    ) {
+                                        Text("Embed player", color = Color.White)
                                     }
-                                },
-                                shape = RoundedCornerShape(24.dp),
-                                colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary),
-                                modifier = Modifier.testTag("player_retry_playback_button")
-                            ) {
-                                Icon(imageVector = Icons.Filled.Refresh, contentDescription = null)
-                                Spacer(modifier = Modifier.width(8.dp))
-                                Text(if (state.offlineOnly) "Play online" else "Retry playback")
+                                }
                             }
                         }
                     } else {
@@ -841,6 +917,7 @@ fun PlayerScreen(
                                             "${d.views} views · ${if (d.livestream) "Live" else d.publishedAt}"
                                         }
                                         state.detailsLoading -> "Loading video details…"
+                                        state.useEmbedFallback -> "Embedded player active"
                                         else -> state.detailsError ?: "Video details unavailable"
                                     }
                                     Text(
@@ -955,7 +1032,7 @@ fun PlayerScreen(
                         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant, thickness = 0.5.dp)
                     }
 
-                    // Errors / Play Online / Open externally
+                    // Errors / Embed status / Play Online / Open externally
                     if (state.detailsError != null || state.playbackError != null || state.offlineOnly) {
                         item(key = "error_controls") {
                             Column(
@@ -964,20 +1041,53 @@ fun PlayerScreen(
                                     .padding(horizontal = 14.dp, vertical = 12.dp),
                                 verticalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                state.detailsError?.let { msg ->
-                                    Text(
-                                        text = msg,
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                    Button(
-                                        onClick = { viewModel.retryDetails() },
-                                        shape = RoundedCornerShape(18.dp),
-                                        colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary)
+                                if (state.useEmbedFallback && activeSource == null && !state.offlineOnly) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(12.dp))
+                                            .background(MaterialTheme.colorScheme.surface)
+                                            .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(12.dp))
+                                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp)
                                     ) {
-                                        Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
-                                        Spacer(Modifier.width(6.dp))
-                                        Text("Retry details")
+                                        Text(
+                                            text = "Playing via embedded player because direct stream access was gated on this network.",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                        TextButton(
+                                            onClick = { viewModel.retryDetails() },
+                                            modifier = Modifier.testTag("player_retry_native_button")
+                                        ) {
+                                            Text("Retry native")
+                                        }
+                                    }
+                                } else {
+                                    state.detailsError?.let { msg ->
+                                        Text(
+                                            text = msg,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                            Button(
+                                                onClick = { viewModel.retryDetails() },
+                                                shape = RoundedCornerShape(18.dp),
+                                                colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary)
+                                            ) {
+                                                Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                                                Spacer(Modifier.width(6.dp))
+                                                Text("Retry details")
+                                            }
+                                            if (!state.offlineOnly) {
+                                                TextButton(onClick = { viewModel.activateEmbedFallback() }) {
+                                                    Text("Embed player")
+                                                }
+                                            }
+                                        }
                                     }
                                 }
                                 state.playbackError?.let { msg ->
