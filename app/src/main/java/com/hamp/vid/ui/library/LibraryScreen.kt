@@ -1,0 +1,872 @@
+package com.hamp.vid.ui.library
+
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.automirrored.outlined.List
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.outlined.AddCircleOutline
+import androidx.compose.material.icons.outlined.BookmarkBorder
+import androidx.compose.material.icons.outlined.Cancel
+import androidx.compose.material.icons.outlined.CloudDownload
+import androidx.compose.material.icons.outlined.DeleteOutline
+import androidx.compose.material.icons.outlined.FavoriteBorder
+import androidx.compose.material.icons.outlined.History
+import androidx.compose.material.icons.outlined.Memory
+import androidx.compose.material.icons.outlined.Movie
+import androidx.compose.material.icons.outlined.Pause
+import androidx.compose.material.icons.outlined.Refresh
+import androidx.compose.material.icons.outlined.Share
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import coil.compose.AsyncImage
+import com.hamp.vid.data.db.LocalVideoMetadata
+import com.hamp.vid.data.db.PlaylistModel
+import com.hamp.vid.data.download.OfflineDownloadItem
+import com.hamp.vid.ui.components.HampVidCategoryChip
+import com.hamp.vid.ui.theme.HampVidColors
+import java.util.Locale
+
+@Composable
+fun LibraryScreen(
+    viewModel: LibraryViewModel,
+    onOpenVideo: (videoId: String, title: String?, channel: String?, thumbnail: String?, localUri: String?) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val state by viewModel.uiState.collectAsStateWithLifecycle()
+    val history by viewModel.history.collectAsStateWithLifecycle()
+    val likedIds by viewModel.likedVideoIds.collectAsStateWithLifecycle()
+    val savedIds by viewModel.savedVideoIds.collectAsStateWithLifecycle()
+    val playlists by viewModel.playlists.collectAsStateWithLifecycle()
+    val catalog by viewModel.videoCatalog.collectAsStateWithLifecycle()
+    val downloads by viewModel.downloads.collectAsStateWithLifecycle()
+    val storageUsedMB by viewModel.storageUsedMB.collectAsStateWithLifecycle()
+    val selectedPlaylist by viewModel.selectedPlaylist.collectAsStateWithLifecycle()
+
+    val context = LocalContext.current
+    val snackbarHostState = remember { SnackbarHostState() }
+
+    var playlistToDelete by remember { mutableStateOf<PlaylistModel?>(null) }
+    var downloadToDelete by remember { mutableStateOf<OfflineDownloadItem?>(null) }
+    var confirmClearOffline by remember { mutableStateOf(false) }
+
+    BackHandler(enabled = selectedPlaylist != null) {
+        viewModel.selectPlaylist(null)
+    }
+
+    LaunchedEffect(state.snackbarMessage) {
+        val msg = state.snackbarMessage
+        if (msg != null) {
+            snackbarHostState.showSnackbar(msg)
+            viewModel.clearSnackbar()
+        }
+    }
+
+    val historyById = remember(history) {
+        history.associate { it.videoId to LocalVideoMetadata(it.title, it.channel, it.thumbnail) }
+    }
+
+    Scaffold(
+        modifier = modifier.fillMaxSize(),
+        containerColor = MaterialTheme.colorScheme.background,
+        snackbarHost = { SnackbarHost(snackbarHostState) }
+    ) { innerPadding ->
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(bottom = innerPadding.calculateBottomPadding())
+        ) {
+            // Header
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .statusBarsPadding()
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                if (selectedPlaylist != null) {
+                    IconButton(
+                        onClick = { viewModel.selectPlaylist(null) },
+                        modifier = Modifier.testTag("library_playlist_back_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                            contentDescription = "Back to playlists",
+                            tint = MaterialTheme.colorScheme.onBackground
+                        )
+                    }
+                    Text(
+                        text = selectedPlaylist!!.name,
+                        style = MaterialTheme.typography.titleLarge,
+                        color = MaterialTheme.colorScheme.onBackground,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier
+                            .weight(1f)
+                            .padding(horizontal = 8.dp)
+                    )
+                    IconButton(
+                        onClick = { playlistToDelete = selectedPlaylist },
+                        modifier = Modifier.testTag("library_delete_playlist_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.DeleteOutline,
+                            contentDescription = "Delete playlist",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                } else {
+                    Text(
+                        text = "Library",
+                        style = MaterialTheme.typography.headlineMedium,
+                        color = MaterialTheme.colorScheme.onBackground,
+                        modifier = Modifier.padding(start = 4.dp)
+                    )
+                    IconButton(
+                        onClick = { viewModel.openCreatePlaylist() },
+                        modifier = Modifier.testTag("library_create_playlist_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.AddCircleOutline,
+                            contentDescription = "Create playlist",
+                            tint = MaterialTheme.colorScheme.onBackground
+                        )
+                    }
+                }
+            }
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant, thickness = 0.5.dp)
+
+            if (selectedPlaylist == null) {
+                LazyRow(
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    items(LibraryTab.entries, key = { it.key }) { tab ->
+                        HampVidCategoryChip(
+                            label = tab.label,
+                            selected = state.activeTab == tab,
+                            onClick = { viewModel.selectTab(tab) },
+                            testTag = "library_tab_${tab.key}"
+                        )
+                    }
+                }
+            }
+
+            Box(
+                modifier = Modifier.fillMaxSize(),
+                contentAlignment = Alignment.TopCenter
+            ) {
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .widthIn(max = 720.dp),
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp)
+                ) {
+                    val activePlaylist = selectedPlaylist
+                    if (activePlaylist != null) {
+                        if (activePlaylist.videoIds.isEmpty()) {
+                            item(key = "playlist_empty") {
+                                LibraryEmptyState(
+                                    icon = Icons.AutoMirrored.Outlined.List,
+                                    title = "This playlist is empty",
+                                    detail = "Open a video, choose Playlist, and add it here."
+                                )
+                            }
+                        } else {
+                            items(activePlaylist.videoIds, key = { it }) { vid ->
+                                val meta = catalog[vid] ?: historyById[vid]
+                                LocalVideoRow(
+                                    videoId = vid,
+                                    metadata = meta,
+                                    onOpen = { onOpenVideo(vid, meta?.title, meta?.channel, meta?.thumbnail, null) },
+                                    onRemove = { viewModel.removeVideoFromPlaylist(activePlaylist.id, vid) }
+                                )
+                            }
+                        }
+                    } else {
+                        when (state.activeTab) {
+                            LibraryTab.OFFLINE -> {
+                                if (downloads.isEmpty()) {
+                                    item(key = "offline_empty") {
+                                        LibraryEmptyState(
+                                            icon = Icons.Outlined.CloudDownload,
+                                            title = "No offline media yet",
+                                            detail = "Download videos or audio from the player screen to watch them without an internet connection."
+                                        )
+                                    }
+                                } else {
+                                    item(key = "storage_card") {
+                                        OfflineStorageCard(
+                                            storageUsedMB = storageUsedMB,
+                                            completedCount = downloads.count { it.status == "completed" },
+                                            onClearAll = { confirmClearOffline = true }
+                                        )
+                                    }
+                                    items(downloads, key = { it.fileName }) { item ->
+                                        OfflineDownloadRow(
+                                            item = item,
+                                            onOpen = {
+                                                if (item.status == "completed" && item.uri != null) {
+                                                    onOpenVideo(
+                                                        item.videoId,
+                                                        item.title,
+                                                        item.channel,
+                                                        item.thumbnail,
+                                                        item.uri
+                                                    )
+                                                }
+                                            },
+                                            onPause = { viewModel.pauseDownload(item) },
+                                            onResumeOrRetry = { viewModel.resumeOrRetryDownload(item) },
+                                            onExport = { viewModel.exportDownload(context, item) },
+                                            onDelete = { downloadToDelete = item }
+                                        )
+                                    }
+                                }
+                            }
+
+                            LibraryTab.PLAYLISTS -> {
+                                if (playlists.isEmpty()) {
+                                    item(key = "playlists_empty") {
+                                        LibraryEmptyState(
+                                            icon = Icons.AutoMirrored.Outlined.List,
+                                            title = "No local playlists yet",
+                                            detail = "Create a HampVid playlist to organize videos on this device."
+                                        )
+                                    }
+                                } else {
+                                    items(playlists, key = { it.id }) { pl ->
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .clickable(role = Role.Button) { viewModel.selectPlaylist(pl.id) }
+                                                .padding(vertical = 12.dp)
+                                                .testTag("library_playlist_${pl.id}"),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                        ) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(44.dp)
+                                                    .clip(RoundedCornerShape(10.dp))
+                                                    .background(MaterialTheme.colorScheme.surface)
+                                                    .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(10.dp)),
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Filled.Lock,
+                                                    contentDescription = null,
+                                                    tint = MaterialTheme.colorScheme.primary,
+                                                    modifier = Modifier.size(20.dp)
+                                                )
+                                            }
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text(
+                                                    text = pl.name,
+                                                    style = MaterialTheme.typography.bodyLarge,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    color = MaterialTheme.colorScheme.onBackground
+                                                )
+                                                Text(
+                                                    text = "${pl.videoIds.size} videos · Private to this device",
+                                                    style = MaterialTheme.typography.labelMedium,
+                                                    color = HampVidColors.ForegroundMuted
+                                                )
+                                            }
+                                            Icon(
+                                                imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                                                contentDescription = null,
+                                                tint = HampVidColors.ForegroundMuted
+                                            )
+                                        }
+                                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant, thickness = 0.5.dp)
+                                    }
+                                }
+
+                                item(key = "new_playlist_cta") {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clickable(role = Role.Button) { viewModel.openCreatePlaylist() }
+                                            .padding(vertical = 16.dp)
+                                            .testTag("library_new_playlist_row"),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Filled.Add,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.primary
+                                        )
+                                        Text(
+                                            text = "New playlist",
+                                            style = MaterialTheme.typography.titleSmall,
+                                            color = MaterialTheme.colorScheme.primary
+                                        )
+                                    }
+                                }
+                            }
+
+                            LibraryTab.HISTORY, LibraryTab.SAVED, LibraryTab.LIKED -> {
+                                val ids = when (state.activeTab) {
+                                    LibraryTab.HISTORY -> history.map { it.videoId }
+                                    LibraryTab.LIKED -> likedIds
+                                    else -> savedIds
+                                }
+                                if (ids.isEmpty()) {
+                                    item(key = "list_empty") {
+                                        LibraryEmptyState(
+                                            icon = when (state.activeTab) {
+                                                LibraryTab.HISTORY -> Icons.Outlined.History
+                                                LibraryTab.LIKED -> Icons.Outlined.FavoriteBorder
+                                                else -> Icons.Outlined.BookmarkBorder
+                                            },
+                                            title = when (state.activeTab) {
+                                                LibraryTab.HISTORY -> "No watch history yet"
+                                                LibraryTab.LIKED -> "No liked videos yet"
+                                                else -> "No saved videos yet"
+                                            },
+                                            detail = if (state.activeTab == LibraryTab.HISTORY) {
+                                                "Videos you open will appear here."
+                                            } else {
+                                                "Use the Like or Save action on a video to keep it in this library."
+                                            }
+                                        )
+                                    }
+                                } else {
+                                    items(ids, key = { it }) { vid ->
+                                        val meta = catalog[vid] ?: historyById[vid]
+                                        LocalVideoRow(
+                                            videoId = vid,
+                                            metadata = meta,
+                                            onOpen = { onOpenVideo(vid, meta?.title, meta?.channel, meta?.thumbnail, null) },
+                                            onRemove = when (state.activeTab) {
+                                                LibraryTab.HISTORY -> null
+                                                LibraryTab.LIKED -> ({ viewModel.removeLike(vid) })
+                                                else -> ({ viewModel.removeSave(vid) })
+                                            }
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (state.createDialogOpen) {
+        AlertDialog(
+            onDismissRequest = { viewModel.closeCreatePlaylist() },
+            containerColor = MaterialTheme.colorScheme.surface,
+            title = {
+                Column {
+                    Text("New local playlist", style = MaterialTheme.typography.titleLarge)
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        text = "Stored on this device; not synced to YouTube.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            },
+            text = {
+                OutlinedTextField(
+                    value = state.playlistNameInput,
+                    onValueChange = { if (it.length <= 60) viewModel.updatePlaylistNameInput(it) },
+                    placeholder = { Text("Playlist name", color = HampVidColors.ForegroundMuted) },
+                    singleLine = true,
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedContainerColor = MaterialTheme.colorScheme.background,
+                        unfocusedContainerColor = MaterialTheme.colorScheme.background,
+                        focusedBorderColor = MaterialTheme.colorScheme.primary,
+                        unfocusedBorderColor = MaterialTheme.colorScheme.outline
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("playlist_name_input")
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = { viewModel.submitCreatePlaylist() },
+                    enabled = state.playlistNameInput.trim().isNotEmpty(),
+                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary),
+                    modifier = Modifier.testTag("playlist_create_confirm_button")
+                ) {
+                    Text("Create playlist")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { viewModel.closeCreatePlaylist() }) {
+                    Text("Cancel", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+        )
+    }
+
+    playlistToDelete?.let { target ->
+        AlertDialog(
+            onDismissRequest = { playlistToDelete = null },
+            containerColor = MaterialTheme.colorScheme.surface,
+            title = { Text("Delete playlist?") },
+            text = { Text("This removes the local playlist \"${target.name}\" only. It does not delete your watch history.") },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        viewModel.deletePlaylist(target.id)
+                        playlistToDelete = null
+                    }
+                ) {
+                    Text("Delete", color = HampVidColors.Destructive)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { playlistToDelete = null }) {
+                    Text("Cancel")
+                }
+            }
+        )
+    }
+
+    downloadToDelete?.let { target ->
+        AlertDialog(
+            onDismissRequest = { downloadToDelete = null },
+            containerColor = MaterialTheme.colorScheme.surface,
+            title = { Text("Delete download") },
+            text = { Text("Remove \"${target.title}\" from your device?") },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        viewModel.removeDownload(target)
+                        downloadToDelete = null
+                    }
+                ) {
+                    Text("Delete", color = HampVidColors.Destructive)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { downloadToDelete = null }) {
+                    Text("Cancel")
+                }
+            }
+        )
+    }
+
+    if (confirmClearOffline) {
+        AlertDialog(
+            onDismissRequest = { confirmClearOffline = false },
+            containerColor = MaterialTheme.colorScheme.surface,
+            title = { Text("Clear all offline media") },
+            text = { Text("Remove all downloaded videos and audio from this device?") },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        viewModel.clearAllDownloads()
+                        confirmClearOffline = false
+                    }
+                ) {
+                    Text("Delete all", color = HampVidColors.Destructive)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmClearOffline = false }) {
+                    Text("Cancel")
+                }
+            }
+        )
+    }
+}
+
+@Composable
+private fun LocalVideoRow(
+    videoId: String,
+    metadata: LocalVideoMetadata?,
+    onOpen: () -> Unit,
+    onRemove: (() -> Unit)?
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(role = Role.Button, onClick = onOpen)
+            .padding(vertical = 10.dp)
+            .testTag("library_video_row_$videoId"),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        Box(
+            modifier = Modifier
+                .width(104.dp)
+                .height(58.dp)
+                .clip(RoundedCornerShape(7.dp))
+                .background(MaterialTheme.colorScheme.surface),
+            contentAlignment = Alignment.Center
+        ) {
+            if (!metadata?.thumbnail.isNullOrBlank()) {
+                AsyncImage(
+                    model = metadata?.thumbnail,
+                    contentDescription = metadata?.title ?: "Video thumbnail",
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize()
+                )
+            } else {
+                Icon(
+                    imageVector = Icons.Outlined.Movie,
+                    contentDescription = null,
+                    tint = HampVidColors.ForegroundMuted
+                )
+            }
+        }
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = metadata?.title?.takeIf { it.isNotBlank() } ?: "Video $videoId",
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.onBackground,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
+            if (!metadata?.channel.isNullOrBlank()) {
+                Spacer(modifier = Modifier.height(3.dp))
+                Text(
+                    text = metadata!!.channel,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = HampVidColors.ForegroundMuted,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+        if (onRemove != null) {
+            IconButton(
+                onClick = onRemove,
+                modifier = Modifier.testTag("library_remove_video_$videoId")
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.Cancel,
+                    contentDescription = "Remove video",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+    }
+    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant, thickness = 0.5.dp)
+}
+
+@Composable
+private fun OfflineStorageCard(
+    storageUsedMB: Double?,
+    completedCount: Int,
+    onClearAll: () -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(bottom = 14.dp)
+            .clip(RoundedCornerShape(14.dp))
+            .background(MaterialTheme.colorScheme.surface)
+            .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(14.dp))
+            .padding(14.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.Memory,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(18.dp)
+                )
+                Text(
+                    text = "Local Offline Storage",
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onBackground
+                )
+            }
+            Text(
+                text = if (storageUsedMB == null) "…" else String.format(Locale.US, "%.1f MB", storageUsedMB),
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.primary
+            )
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = "$completedCount files ready offline",
+                style = MaterialTheme.typography.labelMedium,
+                color = HampVidColors.ForegroundMuted
+            )
+            Text(
+                text = "Clear all",
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.primary,
+                modifier = Modifier
+                    .clickable(role = Role.Button, onClick = onClearAll)
+                    .padding(4.dp)
+                    .testTag("offline_clear_all_button")
+            )
+        }
+    }
+}
+
+@Composable
+private fun OfflineDownloadRow(
+    item: OfflineDownloadItem,
+    onOpen: () -> Unit,
+    onPause: () -> Unit,
+    onResumeOrRetry: () -> Unit,
+    onExport: () -> Unit,
+    onDelete: () -> Unit
+) {
+    val isComplete = item.status == "completed"
+    val isActive = item.status in setOf(
+        "downloading", "queued", "processing", "retrying", "waiting-network", "needs-source", "publishing"
+    )
+    val isFailed = item.status == "failed"
+    val ext = item.fileName.substringAfterLast('.', "").uppercase()
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(enabled = isComplete, role = Role.Button, onClick = onOpen)
+            .padding(vertical = 10.dp)
+            .testTag("offline_download_row_${item.fileName}"),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Box(
+            modifier = Modifier
+                .width(104.dp)
+                .height(58.dp)
+                .clip(RoundedCornerShape(7.dp))
+                .background(MaterialTheme.colorScheme.surface),
+            contentAlignment = Alignment.Center
+        ) {
+            if (item.thumbnail.isNotBlank()) {
+                AsyncImage(
+                    model = item.thumbnail,
+                    contentDescription = item.title,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize()
+                )
+            } else {
+                Icon(
+                    imageVector = Icons.Outlined.Movie,
+                    contentDescription = null,
+                    tint = HampVidColors.ForegroundMuted
+                )
+            }
+        }
+
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = item.title,
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.onBackground,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
+            Spacer(modifier = Modifier.height(3.dp))
+            Text(
+                text = buildString {
+                    append(item.channel.ifBlank { "YouTube" })
+                    item.fileSizeFormatted?.let { append(" · $it") }
+                    if (ext.isNotBlank()) append(" · $ext")
+                },
+                style = MaterialTheme.typography.labelMedium,
+                color = HampVidColors.ForegroundMuted,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            if (isActive) {
+                Spacer(modifier = Modifier.height(6.dp))
+                LinearProgressIndicator(
+                    progress = { item.progress.coerceIn(0f, 1f) },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(3.dp)
+                        .clip(RoundedCornerShape(2.dp)),
+                    color = MaterialTheme.colorScheme.primary,
+                    trackColor = MaterialTheme.colorScheme.outlineVariant
+                )
+            }
+            val statusLabel = when (item.status) {
+                "processing" -> "Preparing offline file…"
+                "paused" -> "Paused"
+                "retrying" -> "Waiting to retry…"
+                "waiting-network" -> "Waiting for network…"
+                "needs-source" -> "Media link needs refresh"
+                "failed" -> "Download failed"
+                "completed" -> "Ready offline"
+                else -> "Downloading ${Math.round(item.progress * 100)}%"
+            }
+            Spacer(modifier = Modifier.height(3.dp))
+            Text(
+                text = item.error?.takeIf { !isComplete && it.isNotBlank() } ?: statusLabel,
+                style = MaterialTheme.typography.labelMedium,
+                color = when {
+                    isComplete -> HampVidColors.SuccessAlt
+                    isFailed -> MaterialTheme.colorScheme.primary
+                    else -> HampVidColors.ForegroundMuted
+                },
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            if (isActive && item.status != "processing" && item.status != "needs-source" && item.status != "publishing") {
+                IconButton(
+                    onClick = onPause,
+                    modifier = Modifier.testTag("download_pause_${item.id}")
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Pause,
+                        contentDescription = "Pause download",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+            if (item.status in setOf("paused", "needs-source", "failed")) {
+                IconButton(
+                    onClick = onResumeOrRetry,
+                    modifier = Modifier.testTag("download_resume_${item.id}")
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Refresh,
+                        contentDescription = if (isFailed) "Retry download" else "Resume download",
+                        tint = MaterialTheme.colorScheme.primary
+                    )
+                }
+            }
+            if (isComplete && item.uri != null) {
+                IconButton(
+                    onClick = onExport,
+                    modifier = Modifier.testTag("download_export_${item.id}")
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Share,
+                        contentDescription = "Export downloaded file",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+            IconButton(
+                onClick = onDelete,
+                modifier = Modifier.testTag("download_delete_${item.id}")
+            ) {
+                Icon(
+                    imageVector = Icons.Outlined.DeleteOutline,
+                    contentDescription = "Delete offline download",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        }
+    }
+    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant, thickness = 0.5.dp)
+}
+
+@Composable
+private fun LibraryEmptyState(
+    icon: ImageVector,
+    title: String,
+    detail: String
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(top = 68.dp, start = 28.dp, end = 28.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = HampVidColors.ForegroundMuted,
+            modifier = Modifier.size(44.dp)
+        )
+        Text(
+            text = title,
+            style = MaterialTheme.typography.titleMedium,
+            color = MaterialTheme.colorScheme.onBackground,
+            textAlign = TextAlign.Center
+        )
+        Text(
+            text = detail,
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            textAlign = TextAlign.Center
+        )
+    }
+}

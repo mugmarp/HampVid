@@ -1,0 +1,271 @@
+package com.hamp.vid.data.download
+
+import android.content.Context
+import android.content.Intent
+import androidx.core.content.FileProvider
+import com.hamp.vid.BuildConfig
+import com.hamp.vid.data.YouTubeRepository
+import com.hamp.vid.domain.DownloadFormat
+import com.hamp.vid.domain.DownloadSourceSelection
+import com.hamp.vid.domain.LiveVideoDetails
+import com.hamp.vid.domain.MediaSelection
+import com.hamp.vid.domain.ResolutionPurpose
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import org.json.JSONObject
+import java.util.concurrent.ConcurrentHashMap
+
+class DownloadRepository(
+    context: Context,
+    private val youTubeRepository: YouTubeRepository
+) {
+    private val appContext = context.applicationContext
+    private val native = NativeDownloads.get(appContext)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    private val _downloads = MutableStateFlow<List<OfflineDownloadItem>>(emptyList())
+    val downloads: StateFlow<List<OfflineDownloadItem>> = _downloads.asStateFlow()
+
+    private val _storageUsedMB = MutableStateFlow<Double?>(null)
+    val storageUsedMB: StateFlow<Double?> = _storageUsedMB.asStateFlow()
+
+    private val recoveringJobs = ConcurrentHashMap.newKeySet<Int>()
+
+    init {
+        scope.launch {
+            refreshDownloadsInternal()
+            while (isActive) {
+                val active = _downloads.value.any {
+                    it.status in setOf("queued", "downloading", "retrying", "waiting-network", "processing", "publishing", "needs-source")
+                }
+                delay(if (active) 700L else 4000L)
+                refreshDownloadsInternal()
+            }
+        }
+    }
+
+    suspend fun refresh() = withContext(Dispatchers.IO) {
+        refreshDownloadsInternal()
+    }
+
+    private fun refreshDownloadsInternal() {
+        val items = runCatching { native.list() }.getOrElse { _downloads.value }
+        _downloads.value = items
+        _storageUsedMB.value = runCatching { native.storageUsedMB() }.getOrNull()
+
+        items.filter { it.status == "needs-source" }.forEach { item ->
+            if (recoveringJobs.add(item.id)) {
+                scope.launch {
+                    try {
+                        recoverSourceForJob(item)
+                    } finally {
+                        recoveringJobs.remove(item.id)
+                        refreshDownloadsInternal()
+                    }
+                }
+            }
+        }
+    }
+
+    private suspend fun recoverSourceForJob(item: OfflineDownloadItem) {
+        val format = DownloadFormat.fromKey(item.format)
+        val details = runCatching {
+            youTubeRepository.fetchYouTubeVideo(
+                item.videoId,
+                if (format == DownloadFormat.AUDIO) ResolutionPurpose.DOWNLOAD_AUDIO else ResolutionPurpose.DOWNLOAD_VIDEO
+            )
+        }.getOrNull() ?: return
+
+        val plan = resolveTransferPlan(item.videoId, details, format) ?: return
+        runCatching {
+            native.replaceSource(item.id, plan.toSourceMap())
+        }
+    }
+
+    private data class TransferPlan(
+        val fileName: String,
+        val uri: String,
+        val headers: Map<String, String>,
+        val expiresAt: Long?,
+        val expectedMimeType: String,
+        val expectedBytes: Long?,
+        val processing: String?,
+        val catalogueMimeType: String
+    ) {
+        fun toSourceMap(): Map<String, Any?> = mapOf(
+            "uri" to uri,
+            "headers" to headers,
+            "expectedBytes" to expectedBytes,
+            "expectedMimeType" to expectedMimeType,
+            "processing" to processing,
+            "expiresAt" to expiresAt
+        )
+    }
+
+    private suspend fun resolveTransferPlan(
+        videoId: String,
+        initialDetails: LiveVideoDetails,
+        format: DownloadFormat
+    ): TransferPlan? {
+        var selection: DownloadSourceSelection? = MediaSelection.selectDownloadSource(
+            initialDetails.nativePlaybackCandidates,
+            format
+        )
+        var latestDetails = initialDetails
+        if (selection == null) {
+            val purpose = if (format == DownloadFormat.AUDIO) {
+                ResolutionPurpose.DOWNLOAD_AUDIO
+            } else {
+                ResolutionPurpose.DOWNLOAD_VIDEO
+            }
+            latestDetails = runCatching { youTubeRepository.fetchYouTubeVideo(videoId, purpose) }.getOrNull()
+                ?: initialDetails
+            selection = MediaSelection.selectDownloadSource(latestDetails.nativePlaybackCandidates, format)
+        }
+
+        if (selection != null) {
+            val ext = selection.extension
+            val expectedBytes = selection.source.contentLength?.toLongOrNull()?.takeIf { it > 0 }
+            return TransferPlan(
+                fileName = suggestFileName(videoId, ext),
+                uri = selection.source.uri,
+                headers = selection.source.headers,
+                expiresAt = selection.source.expiresAt,
+                expectedMimeType = selection.mimeType,
+                expectedBytes = expectedBytes,
+                processing = null,
+                catalogueMimeType = selection.mimeType
+            )
+        }
+
+        if (format == DownloadFormat.AUDIO) {
+            var mp4 = MediaSelection.selectDownloadSource(latestDetails.nativePlaybackCandidates, DownloadFormat.MP4)
+            if (mp4 == null) {
+                val refreshed = runCatching {
+                    youTubeRepository.fetchYouTubeVideo(videoId, ResolutionPurpose.DOWNLOAD_VIDEO)
+                }.getOrNull()
+                if (refreshed != null) {
+                    mp4 = MediaSelection.selectDownloadSource(refreshed.nativePlaybackCandidates, DownloadFormat.MP4)
+                }
+            }
+            if (mp4 != null) {
+                val expectedBytes = mp4.source.contentLength?.toLongOrNull()?.takeIf { it > 0 }
+                return TransferPlan(
+                    fileName = "$videoId.m4a",
+                    uri = mp4.source.uri,
+                    headers = mp4.source.headers,
+                    expiresAt = mp4.source.expiresAt,
+                    expectedMimeType = "video/mp4",
+                    expectedBytes = expectedBytes,
+                    processing = "extract-audio",
+                    catalogueMimeType = "audio/mp4"
+                )
+            }
+        }
+        return null
+    }
+
+    suspend fun startDownload(details: LiveVideoDetails, format: DownloadFormat): Result<OfflineDownloadItem> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val plan = resolveTransferPlan(details.id, details, format)
+                    ?: error(
+                        "No compatible ${if (format == DownloadFormat.AUDIO) "audio file" else "MP4 with audio"} source was resolved. Please retry."
+                    )
+                val epoch = native.epoch()
+                val json = JSONObject().apply {
+                    put("videoId", details.id)
+                    put("fileName", plan.fileName)
+                    put("uri", plan.uri)
+                    if (plan.headers.isNotEmpty()) put("headers", JSONObject(plan.headers))
+                    if (plan.expectedBytes != null) put("expectedBytes", plan.expectedBytes)
+                    put("expectedMimeType", plan.expectedMimeType)
+                    if (plan.processing != null) put("processing", plan.processing)
+                    if (plan.expiresAt != null) put("expiresAt", plan.expiresAt)
+                    put(
+                        "catalogue",
+                        JSONObject().apply {
+                            put("title", details.title)
+                            put("channel", details.channel)
+                            put("thumbnail", details.thumbnail)
+                            put("duration", details.duration)
+                            put("format", format.key)
+                            put("mimeType", plan.catalogueMimeType)
+                            put("downloadedAt", System.currentTimeMillis())
+                        }
+                    )
+                }
+                val item = native.enqueue(json, epoch)
+                refreshDownloadsInternal()
+                item
+            }
+        }
+
+    suspend fun pauseDownload(id: Int) = withContext(Dispatchers.IO) {
+        native.pause(id)
+        refreshDownloadsInternal()
+    }
+
+    suspend fun resumeOrRetryDownload(item: OfflineDownloadItem) = withContext(Dispatchers.IO) {
+        val nextStatus = native.resume(item.id)
+        refreshDownloadsInternal()
+        if (nextStatus == "needs-source") {
+            recoverSourceForJob(item)
+            refreshDownloadsInternal()
+        }
+    }
+
+    suspend fun removeDownload(fileName: String) = withContext(Dispatchers.IO) {
+        native.remove(fileName)
+        refreshDownloadsInternal()
+    }
+
+    suspend fun removeDownloadsByVideoId(videoId: String) = withContext(Dispatchers.IO) {
+        native.removeByVideoId(videoId)
+        refreshDownloadsInternal()
+    }
+
+    suspend fun clearAllDownloads(): Result<Unit> = withContext(Dispatchers.IO) {
+        runCatching {
+            native.clearAll()
+            refreshDownloadsInternal()
+        }
+    }
+
+    fun exportCompletedDownload(context: Context, item: OfflineDownloadItem): Result<Unit> = runCatching {
+        val file = native.resolveOutputFile(item.fileName)
+            ?: error("The offline file could not be found on disk.")
+        val contentUri = FileProvider.getUriForFile(
+            context,
+            "${BuildConfig.APPLICATION_ID}.fileprovider",
+            file
+        )
+        val mime = item.mimeType ?: if (item.fileName.endsWith(".m4a")) "audio/mp4" else "video/mp4"
+        val shareIntent = Intent(Intent.ACTION_SEND).apply {
+            type = mime
+            putExtra(Intent.EXTRA_STREAM, contentUri)
+            putExtra(Intent.EXTRA_SUBJECT, item.title)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        val chooser = Intent.createChooser(shareIntent, "Export ${item.title}").apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        context.startActivity(chooser)
+    }
+
+    companion object {
+        fun suggestFileName(videoId: String, extension: String): String = when {
+            extension == "audio" -> "$videoId.m4a"
+            extension in setOf("m4a", "webm", "mp3", "ogg") -> "$videoId.$extension"
+            else -> "$videoId.mp4"
+        }
+    }
+}

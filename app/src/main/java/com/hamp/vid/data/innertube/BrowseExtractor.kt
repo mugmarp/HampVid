@@ -1,0 +1,180 @@
+package com.hamp.vid.data.innertube
+
+import com.hamp.vid.domain.LiveVideo
+import org.json.JSONArray
+import org.json.JSONObject
+
+object BrowseExtractor {
+
+    fun extractText(value: Any?): String {
+        val obj = value as? JSONObject ?: return (value as? String) ?: ""
+        obj.optString("simpleText").takeIf { it.isNotEmpty() }?.let { return it }
+        obj.optString("content").takeIf { it.isNotEmpty() }?.let { return it }
+        val runs = obj.optJSONArray("runs") ?: return ""
+        return buildString {
+            for (i in 0 until runs.length()) {
+                append(runs.optJSONObject(i)?.optString("text") ?: "")
+            }
+        }
+    }
+
+    fun parseBrowseResponse(response: JSONObject): List<LiveVideo> {
+        val root = response.opt("contents")
+        val pending = ArrayDeque<JSONObject>()
+        val rootObj = root as? JSONObject
+        val tabs = rootObj?.optJSONObject("twoColumnBrowseResultsRenderer")?.optJSONArray("tabs")
+            ?: rootObj?.optJSONObject("singleColumnBrowseResultsRenderer")?.optJSONArray("tabs")
+
+        if (tabs != null) {
+            val selected = mutableListOf<JSONObject>()
+            val fallback = mutableListOf<JSONObject>()
+            for (i in 0 until tabs.length()) {
+                val tabRenderer = tabs.optJSONObject(i)?.optJSONObject("tabRenderer") ?: continue
+                val content = tabRenderer.optJSONObject("content") ?: continue
+                if (tabRenderer.optBoolean("selected", false)) selected.add(content)
+                if (fallback.isEmpty()) fallback.add(content)
+            }
+            (selected.ifEmpty { fallback }).forEach { pending.add(it) }
+        } else if (rootObj != null) {
+            pending.add(rootObj)
+        }
+
+        var recognized = false
+        var unreadableCards = false
+        var visited = 0
+        val videos = LinkedHashMap<String, LiveVideo>()
+
+        val containerKeys = listOf(
+            "richGridRenderer" to "contents",
+            "sectionListRenderer" to "contents",
+            "itemSectionRenderer" to "contents",
+            "gridRenderer" to "items",
+            "expandedShelfContentsRenderer" to "items",
+            "horizontalListRenderer" to "items"
+        )
+
+        while (pending.isNotEmpty()) {
+            if (++visited >= 50_000) throw IllegalStateException("Browse response exceeds the parsing budget.")
+            val entry = pending.removeFirst()
+
+            entry.optJSONObject("richItemRenderer")?.optJSONObject("content")?.let { content ->
+                if (!content.has("videoRenderer") && !content.has("gridVideoRenderer") &&
+                    !content.has("lockupViewModel") && !content.has("reelItemRenderer") &&
+                    !content.has("shortsLockupViewModel")
+                ) {
+                    unreadableCards = true
+                }
+                pending.add(content)
+            }
+
+            for (key in listOf("richSectionRenderer", "shelfRenderer")) {
+                entry.optJSONObject(key)?.optJSONObject("content")?.let { pending.add(it) }
+            }
+
+            for ((key, childrenKey) in containerKeys) {
+                val arr: JSONArray? = entry.optJSONObject(key)?.optJSONArray(childrenKey)
+                if (arr != null) {
+                    recognized = true
+                    for (i in 0 until arr.length()) {
+                        arr.optJSONObject(i)?.let { pending.add(it) }
+                    }
+                }
+            }
+
+            val video = entry.optJSONObject("videoRenderer")
+                ?: entry.optJSONObject("gridVideoRenderer")
+                ?: entry.optJSONObject("compactVideoRenderer")
+            val lockup = entry.optJSONObject("lockupViewModel")
+            val isLockupVideo = lockup?.optString("contentType") == "LOCKUP_CONTENT_TYPE_VIDEO"
+
+            if (video == null && !isLockupVideo) continue
+            recognized = true
+
+            val id = video?.optString("videoId")?.takeIf { it.isNotBlank() }
+                ?: lockup?.optString("contentId")?.takeIf { it.isNotBlank() }
+                ?: throw IllegalStateException("Browse video format could not be read.")
+            val title = extractText(
+                video?.opt("title")
+                    ?: lockup?.optJSONObject("metadata")?.optJSONObject("lockupMetadataViewModel")?.opt("title")
+            )
+            if (title.isBlank()) throw IllegalStateException("Browse video format could not be read.")
+
+            val byline = video?.optJSONObject("shortBylineText")
+                ?: video?.optJSONObject("ownerText")
+                ?: video?.optJSONObject("longBylineText")
+            var channelId = ""
+            val bylineRuns = byline?.optJSONArray("runs")
+            if (bylineRuns != null) {
+                for (i in 0 until bylineRuns.length()) {
+                    val browseId = bylineRuns.optJSONObject(i)
+                        ?.optJSONObject("navigationEndpoint")
+                        ?.optJSONObject("browseEndpoint")
+                        ?.optString("browseId")
+                    if (!browseId.isNullOrBlank()) {
+                        channelId = browseId
+                        break
+                    }
+                }
+            }
+
+            val thumbnailUrl = video?.optJSONObject("thumbnail")?.optJSONArray("thumbnails")
+                ?.optJSONObject(0)?.optString("url")?.takeIf { it.isNotBlank() }
+                ?: lockup?.optJSONObject("contentImage")?.optJSONObject("thumbnailViewModel")
+                    ?.optJSONObject("image")?.optJSONArray("sources")
+                    ?.optJSONObject(0)?.optString("url")?.takeIf { it.isNotBlank() }
+                ?: "https://i.ytimg.com/vi/$id/hqdefault.jpg"
+
+            val views = extractText(video?.opt("viewCountText") ?: video?.opt("shortViewCountText"))
+            val duration = extractText(video?.opt("lengthText")).takeIf { it.isNotBlank() }
+
+            videos[id] = LiveVideo(
+                id = id,
+                title = title,
+                description = "",
+                channel = extractText(byline),
+                channelId = channelId,
+                publishedAt = extractText(video?.opt("publishedTimeText")),
+                thumbnail = thumbnailUrl,
+                watchUrl = "https://www.youtube.com/watch?v=$id",
+                views = views.takeIf { it.isNotBlank() },
+                duration = duration
+            )
+        }
+
+        if (!recognized || (videos.isEmpty() && unreadableCards)) {
+            throw IllegalStateException("The browse response format could not be read.")
+        }
+        return videos.values.toList()
+    }
+
+    suspend fun extractBrowse(
+        client: InnerTubeClient,
+        browseId: String = "FEwhat_to_watch",
+        params: String? = null,
+        region: String = "US"
+    ): List<LiveVideo> {
+        val payload = JSONObject().put("browseId", browseId)
+        if (!params.isNullOrBlank()) payload.put("params", params)
+        val response = client.post("browse", payload, InnerTubeConstants.WEB, region)
+        return parseBrowseResponse(response)
+    }
+
+    suspend fun extractSearch(
+        client: InnerTubeClient,
+        query: String,
+        region: String = "US"
+    ): List<LiveVideo> {
+        val normalized = query.trim()
+        if (normalized.length < 2) return emptyList()
+        val response = client.post(
+            "search",
+            JSONObject().put("query", normalized),
+            InnerTubeConstants.ANDROID,
+            region
+        )
+        val contents = response.optJSONObject("contents")
+        val primary = contents?.optJSONObject("twoColumnSearchResultsRenderer")?.optJSONObject("primaryContents")
+            ?: contents
+        return parseBrowseResponse(JSONObject().put("contents", primary))
+    }
+}

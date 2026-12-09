@@ -1,0 +1,6 @@
+{
+  "name": "HampVid",
+  "description": "A dark-first, client-side YouTube discovery, playback, and offline media app with local Room storage.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

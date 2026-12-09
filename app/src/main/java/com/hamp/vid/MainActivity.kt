@@ -1,0 +1,373 @@
+package com.hamp.vid
+
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AccountCircle
+import androidx.compose.material.icons.filled.Bookmark
+import androidx.compose.material.icons.filled.Explore
+import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.outlined.AccountCircle
+import androidx.compose.material.icons.outlined.BookmarkBorder
+import androidx.compose.material.icons.outlined.Explore
+import androidx.compose.material.icons.outlined.Home
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationBarItemDefaults
+import androidx.compose.material3.NavigationRail
+import androidx.compose.material3.NavigationRailItem
+import androidx.compose.material3.NavigationRailItemDefaults
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Text
+import androidx.compose.material3.windowsizeclass.ExperimentalMaterial3WindowSizeClassApi
+import androidx.compose.material3.windowsizeclass.WindowWidthSizeClass
+import androidx.compose.material3.windowsizeclass.calculateWindowSizeClass
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.navigation.NavDestination.Companion.hasRoute
+import androidx.navigation.NavGraph.Companion.findStartDestination
+import androidx.navigation.compose.NavHost
+import androidx.navigation.compose.composable
+import androidx.navigation.compose.currentBackStackEntryAsState
+import androidx.navigation.compose.rememberNavController
+import androidx.navigation.toRoute
+import com.hamp.vid.ui.explore.ExploreScreen
+import com.hamp.vid.ui.explore.ExploreViewModel
+import com.hamp.vid.ui.hampVidViewModelFactory
+import com.hamp.vid.ui.home.HomeScreen
+import com.hamp.vid.ui.home.HomeViewModel
+import com.hamp.vid.ui.library.LibraryScreen
+import com.hamp.vid.ui.library.LibraryViewModel
+import com.hamp.vid.ui.navigation.ExploreRoute
+import com.hamp.vid.ui.navigation.HomeRoute
+import com.hamp.vid.ui.navigation.LibraryRoute
+import com.hamp.vid.ui.navigation.PlayerRoute
+import com.hamp.vid.ui.navigation.ProfileRoute
+import com.hamp.vid.ui.navigation.SettingsRoute
+import com.hamp.vid.ui.player.PlayerScreen
+import com.hamp.vid.ui.player.PlayerViewModel
+import com.hamp.vid.ui.profile.ProfileScreen
+import com.hamp.vid.ui.profile.ProfileSettingsViewModel
+import com.hamp.vid.ui.settings.SettingsScreen
+import com.hamp.vid.ui.theme.HampVidColors
+import com.hamp.vid.ui.theme.HampVidTheme
+
+class MainActivity : ComponentActivity() {
+    @OptIn(ExperimentalMaterial3WindowSizeClassApi::class)
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        enableEdgeToEdge(
+            statusBarStyle = SystemBarStyle.dark(HampVidColors.Background.toArgb()),
+            navigationBarStyle = SystemBarStyle.dark(HampVidColors.Background.toArgb())
+        )
+        setContent {
+            val windowSizeClass = calculateWindowSizeClass(this)
+            HampVidTheme {
+                HampVidAppShell(widthSizeClass = windowSizeClass.widthSizeClass)
+            }
+        }
+    }
+}
+
+private data class HampVidTabDestination(
+    val label: String,
+    val selectedIcon: ImageVector,
+    val unselectedIcon: ImageVector,
+    val testTag: String,
+    val route: Any
+)
+
+@Composable
+private fun HampVidAppShell(widthSizeClass: WindowWidthSizeClass) {
+    val navController = rememberNavController()
+    val backStackEntry by navController.currentBackStackEntryAsState()
+    val currentDest = backStackEntry?.destination
+
+    val topLevelTabs = listOf(
+        HampVidTabDestination("Home", Icons.Filled.Home, Icons.Outlined.Home, "nav_home", HomeRoute),
+        HampVidTabDestination("Explore", Icons.Filled.Explore, Icons.Outlined.Explore, "nav_explore", ExploreRoute),
+        HampVidTabDestination("Library", Icons.Filled.Bookmark, Icons.Outlined.BookmarkBorder, "nav_library", LibraryRoute()),
+        HampVidTabDestination("Profile", Icons.Filled.AccountCircle, Icons.Outlined.AccountCircle, "nav_profile", ProfileRoute)
+    )
+
+    val isTopLevel = currentDest == null ||
+        currentDest.hasRoute<HomeRoute>() ||
+        currentDest.hasRoute<ExploreRoute>() ||
+        currentDest.hasRoute<LibraryRoute>() ||
+        currentDest.hasRoute<ProfileRoute>()
+
+    val useNavigationRail = isTopLevel && widthSizeClass != WindowWidthSizeClass.Compact
+
+    fun navigateTopLevel(route: Any) {
+        navController.navigate(route) {
+            popUpTo(navController.graph.findStartDestination().id) {
+                saveState = true
+            }
+            launchSingleTop = true
+            restoreState = route !is LibraryRoute
+        }
+    }
+
+    Scaffold(
+        containerColor = MaterialTheme.colorScheme.background,
+        contentWindowInsets = WindowInsets(0, 0, 0, 0),
+        bottomBar = {
+            if (isTopLevel && !useNavigationRail) {
+                NavigationBar(
+                    containerColor = MaterialTheme.colorScheme.background,
+                    tonalElevation = 0.dp
+                ) {
+                    topLevelTabs.forEach { tab ->
+                        val selected = when (tab.route) {
+                            is HomeRoute -> currentDest?.hasRoute<HomeRoute>() == true
+                            is ExploreRoute -> currentDest?.hasRoute<ExploreRoute>() == true
+                            is LibraryRoute -> currentDest?.hasRoute<LibraryRoute>() == true
+                            is ProfileRoute -> currentDest?.hasRoute<ProfileRoute>() == true
+                            else -> false
+                        }
+                        NavigationBarItem(
+                            selected = selected,
+                            onClick = { navigateTopLevel(tab.route) },
+                            icon = {
+                                Icon(
+                                    imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
+                                    contentDescription = tab.label
+                                )
+                            },
+                            label = { Text(tab.label, style = MaterialTheme.typography.labelMedium) },
+                            colors = NavigationBarItemDefaults.colors(
+                                selectedIconColor = MaterialTheme.colorScheme.primary,
+                                selectedTextColor = MaterialTheme.colorScheme.primary,
+                                unselectedIconColor = HampVidColors.ForegroundMuted,
+                                unselectedTextColor = HampVidColors.ForegroundMuted,
+                                indicatorColor = Color.Transparent
+                            ),
+                            modifier = Modifier.testTag(tab.testTag)
+                        )
+                    }
+                }
+            }
+        }
+    ) { innerPadding ->
+        Row(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(bottom = innerPadding.calculateBottomPadding())
+        ) {
+            if (useNavigationRail) {
+                NavigationRail(
+                    containerColor = MaterialTheme.colorScheme.background
+                ) {
+                    topLevelTabs.forEach { tab ->
+                        val selected = when (tab.route) {
+                            is HomeRoute -> currentDest?.hasRoute<HomeRoute>() == true
+                            is ExploreRoute -> currentDest?.hasRoute<ExploreRoute>() == true
+                            is LibraryRoute -> currentDest?.hasRoute<LibraryRoute>() == true
+                            is ProfileRoute -> currentDest?.hasRoute<ProfileRoute>() == true
+                            else -> false
+                        }
+                        NavigationRailItem(
+                            selected = selected,
+                            onClick = { navigateTopLevel(tab.route) },
+                            icon = {
+                                Icon(
+                                    imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
+                                    contentDescription = tab.label
+                                )
+                            },
+                            label = { Text(tab.label, style = MaterialTheme.typography.labelMedium) },
+                            colors = NavigationRailItemDefaults.colors(
+                                selectedIconColor = MaterialTheme.colorScheme.primary,
+                                selectedTextColor = MaterialTheme.colorScheme.primary,
+                                unselectedIconColor = HampVidColors.ForegroundMuted,
+                                unselectedTextColor = HampVidColors.ForegroundMuted,
+                                indicatorColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
+                            ),
+                            modifier = Modifier.testTag("${tab.testTag}_rail")
+                        )
+                    }
+                }
+            }
+
+            Box(modifier = Modifier.weight(1f)) {
+                NavHost(
+                    navController = navController,
+                    startDestination = HomeRoute
+                ) {
+                    composable<HomeRoute> {
+                        val vm: HomeViewModel = viewModel(
+                            factory = hampVidViewModelFactory { app ->
+                                HomeViewModel(app.youTubeRepository, app.libraryRepository)
+                            }
+                        )
+                        HomeScreen(
+                            viewModel = vm,
+                            onOpenVideo = { video ->
+                                navController.navigate(
+                                    PlayerRoute(
+                                        videoId = video.id,
+                                        title = video.title,
+                                        channel = video.channel,
+                                        thumbnail = video.thumbnail
+                                    )
+                                )
+                            },
+                            onOpenHistoryItem = { id, title, channel, thumb ->
+                                navController.navigate(
+                                    PlayerRoute(videoId = id, title = title, channel = channel, thumbnail = thumb)
+                                )
+                            },
+                            onNavigateExplore = { navigateTopLevel(ExploreRoute) },
+                            onNavigateProfile = { navigateTopLevel(ProfileRoute) }
+                        )
+                    }
+
+                    composable<ExploreRoute> {
+                        val vm: ExploreViewModel = viewModel(
+                            factory = hampVidViewModelFactory { app ->
+                                ExploreViewModel(app.youTubeRepository, app.libraryRepository)
+                            }
+                        )
+                        ExploreScreen(
+                            viewModel = vm,
+                            onOpenVideo = { video ->
+                                navController.navigate(
+                                    PlayerRoute(
+                                        videoId = video.id,
+                                        title = video.title,
+                                        channel = video.channel,
+                                        thumbnail = video.thumbnail
+                                    )
+                                )
+                            }
+                        )
+                    }
+
+                    composable<LibraryRoute> { entry ->
+                        val args = entry.toRoute<LibraryRoute>()
+                        val vm: LibraryViewModel = viewModel(
+                            factory = hampVidViewModelFactory { app ->
+                                LibraryViewModel(app.libraryRepository, app.downloadRepository, args.initialTab)
+                            }
+                        )
+                        LaunchedEffect(args.initialTab, args.tabRequestId) {
+                            vm.applyInitialTab(args.initialTab)
+                        }
+                        LibraryScreen(
+                            viewModel = vm,
+                            onOpenVideo = { id, title, channel, thumb, localUri ->
+                                navController.navigate(
+                                    PlayerRoute(
+                                        videoId = id,
+                                        title = title,
+                                        channel = channel,
+                                        thumbnail = thumb,
+                                        localUri = localUri
+                                    )
+                                )
+                            }
+                        )
+                    }
+
+                    composable<ProfileRoute> {
+                        val vm: ProfileSettingsViewModel = viewModel(
+                            factory = hampVidViewModelFactory { app ->
+                                ProfileSettingsViewModel(app.libraryRepository, app.downloadRepository)
+                            }
+                        )
+                        ProfileScreen(
+                            viewModel = vm,
+                            onOpenSettings = { navController.navigate(SettingsRoute) },
+                            onOpenLibraryTab = { tabKey ->
+                                navigateTopLevel(LibraryRoute(initialTab = tabKey, tabRequestId = System.nanoTime()))
+                            },
+                            onOpenVideo = { id, title, channel, thumb ->
+                                navController.navigate(
+                                    PlayerRoute(videoId = id, title = title, channel = channel, thumbnail = thumb)
+                                )
+                            }
+                        )
+                    }
+
+                    composable<SettingsRoute> {
+                        val vm: ProfileSettingsViewModel = viewModel(
+                            factory = hampVidViewModelFactory { app ->
+                                ProfileSettingsViewModel(app.libraryRepository, app.downloadRepository)
+                            }
+                        )
+                        SettingsScreen(
+                            viewModel = vm,
+                            onBack = { navController.popBackStack() }
+                        )
+                    }
+
+                    composable<PlayerRoute> { entry ->
+                        val args = entry.toRoute<PlayerRoute>()
+                        val vm: PlayerViewModel = viewModel(
+                            factory = hampVidViewModelFactory { app ->
+                                PlayerViewModel(
+                                    videoId = args.videoId,
+                                    initialTitle = args.title,
+                                    initialChannel = args.channel,
+                                    initialThumbnail = args.thumbnail,
+                                    localUri = args.localUri,
+                                    youTubeRepository = app.youTubeRepository,
+                                    libraryRepository = app.libraryRepository,
+                                    downloadRepository = app.downloadRepository
+                                )
+                            }
+                        )
+                        PlayerScreen(
+                            viewModel = vm,
+                            onBack = { navController.popBackStack() },
+                            onOpenVideo = { rel ->
+                                navController.navigate(
+                                    PlayerRoute(
+                                        videoId = rel.id,
+                                        title = rel.title,
+                                        channel = rel.channel,
+                                        thumbnail = rel.thumbnail
+                                    )
+                                )
+                            },
+                            onPlayOnline = {
+                                navController.navigate(
+                                    PlayerRoute(
+                                        videoId = args.videoId,
+                                        title = args.title,
+                                        channel = args.channel,
+                                        thumbnail = args.thumbnail,
+                                        localUri = null
+                                    )
+                                ) {
+                                    popUpTo(args) { inclusive = true }
+                                }
+                            },
+                            onOpenPlaylists = {
+                                navigateTopLevel(LibraryRoute(initialTab = "playlists", tabRequestId = System.nanoTime()))
+                            }
+                        )
+                    }
+                }
+            }
+        }
+    }
+}

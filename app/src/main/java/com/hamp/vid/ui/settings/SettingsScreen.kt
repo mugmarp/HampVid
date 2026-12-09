@@ -1,0 +1,330 @@
+package com.hamp.vid.ui.settings
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.outlined.Code
+import androidx.compose.material.icons.outlined.DeleteOutline
+import androidx.compose.material.icons.outlined.History
+import androidx.compose.material.icons.outlined.Info
+import androidx.compose.material.icons.outlined.PeopleOutline
+import androidx.compose.material.icons.outlined.PhoneAndroid
+import androidx.compose.material.icons.outlined.Security
+import androidx.compose.material.icons.outlined.Storage
+import androidx.compose.material.icons.outlined.Widgets
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.hamp.vid.BuildConfig
+import com.hamp.vid.ui.profile.ProfileSettingsViewModel
+import com.hamp.vid.ui.theme.HampVidColors
+
+@Composable
+fun SettingsScreen(
+    viewModel: ProfileSettingsViewModel,
+    onBack: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val history by viewModel.history.collectAsStateWithLifecycle()
+    val subscriptions by viewModel.subscriptions.collectAsStateWithLifecycle()
+
+    var confirmClearHistory by remember { mutableStateOf(false) }
+    var confirmClearAll by remember { mutableStateOf(false) }
+
+    Column(
+        modifier = modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.background)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .statusBarsPadding()
+                .padding(horizontal = 8.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            IconButton(
+                onClick = onBack,
+                modifier = Modifier.testTag("settings_back_button")
+            ) {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                    contentDescription = "Back",
+                    tint = MaterialTheme.colorScheme.onBackground
+                )
+            }
+            Text(
+                text = "Settings",
+                style = MaterialTheme.typography.titleLarge,
+                color = MaterialTheme.colorScheme.onBackground
+            )
+            Spacer(modifier = Modifier.width(48.dp))
+        }
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant, thickness = 0.5.dp)
+
+        Box(
+            modifier = Modifier.fillMaxSize(),
+            contentAlignment = Alignment.TopCenter
+        ) {
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .widthIn(max = 720.dp),
+                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 20.dp),
+                verticalArrangement = Arrangement.spacedBy(22.dp)
+            ) {
+                item(key = "section_local_data") {
+                    SettingsSection(title = "LOCAL DATA & SUBSCRIPTIONS") {
+                        SettingsRow(
+                            icon = Icons.Outlined.PeopleOutline,
+                            label = "Subscribed channels",
+                            value = subscriptions.size.toString(),
+                            detail = "Stored locally in isolated Room SQLite database."
+                        )
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant, thickness = 0.5.dp)
+                        SettingsRow(
+                            icon = Icons.Outlined.History,
+                            label = "Clear watch history",
+                            value = history.size.toString(),
+                            detail = "Saved videos, playlists, and subscriptions will remain.",
+                            onClick = if (history.isNotEmpty()) ({ confirmClearHistory = true }) else null,
+                            testTag = "settings_clear_history_row"
+                        )
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant, thickness = 0.5.dp)
+                        SettingsRow(
+                            icon = Icons.Outlined.DeleteOutline,
+                            label = "Clear all HampVid data",
+                            detail = "Removes local likes, saves, playlists, subscriptions, history, and downloaded files.",
+                            onClick = { confirmClearAll = true },
+                            testTag = "settings_clear_all_row"
+                        )
+                    }
+                }
+
+                item(key = "section_storage_privacy") {
+                    SettingsSection(title = "STORAGE & PRIVACY") {
+                        SettingsRow(
+                            icon = Icons.Outlined.Storage,
+                            label = "Database engine",
+                            value = "Room SQLite (WAL)",
+                            detail = "Client-side persistent database with zero remote telemetry."
+                        )
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant, thickness = 0.5.dp)
+                        SettingsRow(
+                            icon = Icons.Outlined.Security,
+                            label = "Privacy model",
+                            value = "100% On-Device",
+                            detail = "No mandatory account or tracking. Direct stream deciphering."
+                        )
+                    }
+                }
+
+                item(key = "section_about") {
+                    SettingsSection(title = "ABOUT") {
+                        SettingsRow(
+                            icon = Icons.Outlined.Info,
+                            label = "Version",
+                            value = BuildConfig.VERSION_NAME
+                        )
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant, thickness = 0.5.dp)
+                        SettingsRow(
+                            icon = Icons.Outlined.Code,
+                            label = "Build architecture",
+                            value = "Native Kotlin & Compose"
+                        )
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant, thickness = 0.5.dp)
+                        SettingsRow(
+                            icon = Icons.Outlined.Widgets,
+                            label = "Application ID",
+                            value = BuildConfig.APPLICATION_ID
+                        )
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant, thickness = 0.5.dp)
+                        SettingsRow(
+                            icon = Icons.Outlined.PhoneAndroid,
+                            label = "Offline storage",
+                            detail = "Likes, saves, playlists, downloads, and history stay on this device."
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    if (confirmClearHistory) {
+        AlertDialog(
+            onDismissRequest = { confirmClearHistory = false },
+            containerColor = MaterialTheme.colorScheme.surface,
+            title = { Text("Clear watch history?") },
+            text = { Text("This removes recent history from this device. Saved videos, playlists, and subscriptions will remain.") },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        viewModel.clearHistory()
+                        confirmClearHistory = false
+                    }
+                ) {
+                    Text("Clear history", color = HampVidColors.Destructive)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmClearHistory = false }) {
+                    Text("Cancel")
+                }
+            }
+        )
+    }
+
+    if (confirmClearAll) {
+        AlertDialog(
+            onDismissRequest = { confirmClearAll = false },
+            containerColor = MaterialTheme.colorScheme.surface,
+            title = { Text("Clear all HampVid data?") },
+            text = {
+                Text("This permanently removes local likes, saves, playlists, watch history, subscribed channels, downloaded files, and cached data from this device.")
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        viewModel.clearAllLocalData()
+                        confirmClearAll = false
+                    }
+                ) {
+                    Text("Clear all data", color = HampVidColors.Destructive)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmClearAll = false }) {
+                    Text("Cancel")
+                }
+            }
+        )
+    }
+}
+
+@Composable
+private fun SettingsSection(
+    title: String,
+    content: @Composable ColumnScope.() -> Unit
+) {
+    Column {
+        Text(
+            text = title,
+            style = MaterialTheme.typography.labelMedium,
+            color = HampVidColors.ForegroundMuted
+        )
+        Spacer(modifier = Modifier.height(10.dp))
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(14.dp))
+                .background(MaterialTheme.colorScheme.surface)
+                .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(14.dp)),
+            content = content
+        )
+    }
+}
+
+@Composable
+private fun SettingsRow(
+    icon: ImageVector,
+    label: String,
+    value: String? = null,
+    detail: String? = null,
+    onClick: (() -> Unit)? = null,
+    testTag: String? = null
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .then(
+                if (onClick != null) Modifier.clickable(role = Role.Button, onClick = onClick)
+                else Modifier
+            )
+            .then(if (testTag != null) Modifier.testTag(testTag) else Modifier)
+            .padding(horizontal = 14.dp, vertical = 13.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(14.dp)
+    ) {
+        Box(
+            modifier = Modifier
+                .size(32.dp)
+                .clip(RoundedCornerShape(8.dp))
+                .background(MaterialTheme.colorScheme.surfaceVariant),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(18.dp)
+            )
+        }
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.bodyLarge,
+                color = MaterialTheme.colorScheme.onBackground
+            )
+            if (detail != null) {
+                Spacer(modifier = Modifier.height(2.dp))
+                Text(
+                    text = detail,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = HampVidColors.ForegroundMuted
+                )
+            }
+        }
+        if (value != null) {
+            Text(
+                text = value,
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+        if (onClick != null) {
+            Icon(
+                imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                contentDescription = null,
+                tint = HampVidColors.ForegroundMuted
+            )
+        }
+    }
+}

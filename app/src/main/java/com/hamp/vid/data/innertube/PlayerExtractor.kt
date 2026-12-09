@@ -1,0 +1,491 @@
+package com.hamp.vid.data.innertube
+
+import com.hamp.vid.data.captions.CaptionsService
+import com.hamp.vid.domain.ContentType
+import com.hamp.vid.domain.DownloadFormat
+import com.hamp.vid.domain.LiveComment
+import com.hamp.vid.domain.LiveCommentsResponse
+import com.hamp.vid.domain.LiveState
+import com.hamp.vid.domain.LiveVideo
+import com.hamp.vid.domain.LiveVideoDetails
+import com.hamp.vid.domain.MediaSelection
+import com.hamp.vid.domain.PlaybackSource
+import com.hamp.vid.domain.ResolutionPurpose
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import org.json.JSONArray
+import org.json.JSONObject
+
+object PlayerExtractor {
+
+    private val VIDEO_ID_REGEX = Regex("""^[\w-]{6,20}$""")
+
+    fun classifyLiveState(response: JSONObject): LiveState {
+        val details = response.optJSONObject("videoDetails")
+        val broadcast = response.optJSONObject("microformat")
+            ?.optJSONObject("playerMicroformatRenderer")
+            ?.optJSONObject("liveBroadcastDetails")
+
+        if (broadcast?.optBoolean("isLiveNow", false) == true || details?.optBoolean("isLive", false) == true) {
+            return LiveState.LIVE
+        }
+        if (details?.optBoolean("isUpcoming", false) == true) return LiveState.UPCOMING
+        if (details?.optBoolean("isPostLiveDvr", false) == true) return LiveState.ENDED
+        val endTs = broadcast?.optString("endTimestamp")
+        if (!endTs.isNullOrBlank()) return LiveState.ENDED
+        if (details?.optBoolean("isLiveContent", false) == true) return LiveState.UNKNOWN
+        return if (details != null && details.has("isLiveContent") && !details.optBoolean("isLiveContent")) {
+            LiveState.VOD
+        } else {
+            LiveState.UNKNOWN
+        }
+    }
+
+    suspend fun extractPlayer(
+        client: InnerTubeClient,
+        videoId: String,
+        purpose: ResolutionPurpose = ResolutionPurpose.PLAYBACK
+    ): LiveVideoDetails {
+        require(VIDEO_ID_REGEX.matches(videoId)) { "Invalid YouTube video ID format." }
+
+        var candidates: List<PlaybackSource> = emptyList()
+        var partialResponse: JSONObject? = null
+        var partialCandidates: List<PlaybackSource> = emptyList()
+        var partialScore = 0
+        var partialHeaders: Map<String, String> = emptyMap()
+        var captionHeaders: Map<String, String> = emptyMap()
+
+        val response: JSONObject = try {
+            client.postWithCascade(
+                endpoint = "player",
+                bodyBuilder = {
+                    JSONObject().apply {
+                        put("videoId", videoId)
+                        put(
+                            "playbackContext",
+                            JSONObject().put(
+                                "contentPlaybackContext",
+                                JSONObject().put("html5Preference", "HTML5_PREF_WANTS")
+                            )
+                        )
+                    }
+                },
+                clientOrder = listOf(
+                    InnerTubeConstants.IOS,
+                    InnerTubeConstants.ANDROID,
+                    InnerTubeConstants.VISIONOS,
+                    InnerTubeConstants.ANDROID_VR,
+                    InnerTubeConstants.TV_EMBEDDED,
+                    InnerTubeConstants.WEB
+                )
+            ) { res, clientConfig ->
+                val status = res.optJSONObject("playabilityStatus")?.optString("status")
+                val streaming = res.optJSONObject("streamingData")
+                val hasStreams = streaming != null && (
+                    streaming.optString("hlsManifestUrl").isNotBlank() ||
+                        (streaming.optJSONArray("formats")?.length() ?: 0) > 0 ||
+                        (streaming.optJSONArray("adaptiveFormats")?.length() ?: 0) > 0
+                    )
+                if (status != "OK" || !hasStreams) return@postWithCascade false
+
+                val resolved = CipherDecipherer.extractPlaybackCandidates(client.httpClient, streaming, res)
+                val sources = resolved.map { src ->
+                    src.copy(headers = mapOf("User-Agent" to clientConfig.userAgent) + src.headers)
+                }.filter { MediaSelection.isFreshRemoteSource(it) }
+
+                val satisfiesPurpose = when (purpose) {
+                    ResolutionPurpose.PLAYBACK -> sources.any {
+                        it.contentType == ContentType.HLS ||
+                            it.contentType == ContentType.PROGRESSIVE
+                    }
+                    ResolutionPurpose.DOWNLOAD_AUDIO -> MediaSelection.selectDownloadSource(
+                        sources,
+                        DownloadFormat.AUDIO
+                    ) != null
+                    ResolutionPurpose.DOWNLOAD_VIDEO -> MediaSelection.selectDownloadSource(
+                        sources,
+                        DownloadFormat.MP4
+                    ) != null
+                }
+
+                if (satisfiesPurpose) {
+                    captionHeaders = mapOf("User-Agent" to clientConfig.userAgent)
+                    candidates = sources
+                    true
+                } else {
+                    val score =
+                        (if (sources.any {
+                                it.contentType == ContentType.HLS ||
+                                    it.contentType == ContentType.PROGRESSIVE
+                            }
+                        ) 4 else 0) +
+                            (if (sources.any { it.contentType == ContentType.ADAPTIVE_VIDEO }) 2 else 0) +
+                            (if (sources.any { it.contentType == ContentType.AUDIO }) 1 else 0)
+                    if (score > partialScore) {
+                        partialResponse = res
+                        partialCandidates = sources
+                        partialScore = score
+                        partialHeaders = mapOf("User-Agent" to clientConfig.userAgent)
+                    }
+                    false
+                }
+            }.data
+        } catch (error: InnerTubeCascadeException) {
+            val saved = partialResponse ?: throw error
+            candidates = partialCandidates
+            captionHeaders = partialHeaders
+            saved
+        }
+
+        val details = response.optJSONObject("videoDetails") ?: JSONObject()
+        val microformat = response.optJSONObject("microformat")?.optJSONObject("playerMicroformatRenderer")
+        val lengthSec = (details.optString("lengthSeconds").takeIf { it.isNotBlank() }
+            ?: microformat?.optString("lengthSeconds"))?.toIntOrNull() ?: 0
+        val title = details.optString("title").takeIf { it.isNotBlank() }
+            ?: microformat?.optJSONObject("title")?.optString("simpleText")?.takeIf { it.isNotBlank() }
+            ?: "YouTube Video"
+        val channel = details.optString("author").takeIf { it.isNotBlank() }
+            ?: microformat?.optString("ownerChannelName")
+            ?: ""
+        val channelId = details.optString("channelId").takeIf { it.isNotBlank() }
+            ?: microformat?.optString("ownerProfileUrl")
+            ?: ""
+        val description = CipherDecipherer.cleanText(
+            details.optString("shortDescription").takeIf { it.isNotBlank() }
+                ?: microformat?.optJSONObject("description")?.optString("simpleText")
+        )
+        val views = details.optString("viewCount").takeIf { it.isNotBlank() }
+            ?: microformat?.optString("viewCount")?.takeIf { it.isNotBlank() }
+            ?: "0"
+        val publishedAt = microformat?.optString("publishDate")?.takeIf { it.isNotBlank() }
+            ?: microformat?.optString("uploadDate")
+            ?: ""
+        val liveState = classifyLiveState(response)
+        val rawCaptions = response.optJSONObject("captions")
+            ?.optJSONObject("playerCaptionsTracklistRenderer")
+            ?.optJSONArray("captionTracks")
+
+        return LiveVideoDetails(
+            id = videoId,
+            title = title,
+            description = description,
+            channel = channel,
+            channelId = channelId,
+            publishedAt = publishedAt,
+            thumbnail = "https://i.ytimg.com/vi/$videoId/hqdefault.jpg",
+            watchUrl = "https://www.youtube.com/watch?v=$videoId",
+            views = views,
+            likes = "",
+            duration = if (lengthSec > 0) CipherDecipherer.formatDuration(lengthSec) else null,
+            durationSeconds = lengthSec,
+            nativePlaybackCandidates = candidates,
+            captionTracks = CaptionsService.normalizeCaptionTracks(rawCaptions, captionHeaders),
+            livestream = liveState == LiveState.LIVE,
+            liveState = liveState,
+            provider = "innertube-direct"
+        )
+    }
+
+    suspend fun extractRelatedVideos(client: InnerTubeClient, videoId: String): List<LiveVideo> {
+        val response = client.post("next", JSONObject().put("videoId", videoId), InnerTubeConstants.IOS)
+        val contents = response.optJSONObject("contents")
+        var results: JSONArray? = contents
+            ?.optJSONObject("twoColumnWatchNextResults")
+            ?.optJSONObject("secondaryResults")
+            ?.optJSONObject("secondaryResults")
+            ?.optJSONArray("results")
+            ?: contents?.optJSONObject("singleColumnWatchNextResults")
+                ?.optJSONObject("pivot")
+                ?.optJSONObject("pivot")
+                ?.optJSONArray("contents")
+
+        if (results == null) {
+            val pending = ArrayDeque<Any>()
+            contents?.optJSONObject("singleColumnWatchNextResults")?.let { pending.add(it) }
+            var visited = 0
+            while (pending.isNotEmpty()) {
+                if (++visited > 50_000) throw IllegalStateException("Related response exceeds the parsing budget.")
+                when (val node = pending.removeLast()) {
+                    is JSONObject -> {
+                        val isr = node.optJSONObject("itemSectionRenderer")
+                        if (isr?.optString("sectionIdentifier") == "related-items") {
+                            results = isr.optJSONArray("contents")
+                            break
+                        }
+                        val keys = node.keys()
+                        while (keys.hasNext()) {
+                            pending.add(node.get(keys.next()))
+                        }
+                    }
+                    is JSONArray -> {
+                        for (i in 0 until node.length()) {
+                            pending.add(node.get(i))
+                        }
+                    }
+                }
+            }
+        }
+
+        if (results == null) throw IllegalStateException("The related-video response format could not be read.")
+        val cards = JSONArray()
+        for (i in 0 until results.length()) {
+            val entry = results.optJSONObject(i) ?: continue
+            val elem = entry.optJSONObject("elementRenderer")
+            if (elem == null) {
+                cards.put(entry)
+                continue
+            }
+            val videoData = elem.optJSONObject("newElement")
+                ?.optJSONObject("type")
+                ?.optJSONObject("componentType")
+                ?.optJSONObject("model")
+                ?.optJSONObject("videoWithContextModel")
+                ?.optJSONObject("videoWithContextData")
+                ?.optJSONObject("videoData")
+            val dragUrl = videoData?.optString("dragAndDropUrl")?.toHttpUrlOrNull()
+            val vId = if (dragUrl != null && dragUrl.host in listOf("youtube.com", "www.youtube.com", "m.youtube.com") &&
+                dragUrl.encodedPath == "/watch"
+            ) {
+                dragUrl.queryParameter("v")
+            } else null
+
+            if (vId == null || !VIDEO_ID_REGEX.matches(vId)) {
+                cards.put(JSONObject().put("richItemRenderer", JSONObject().put("content", entry)))
+            } else {
+                val videoRenderer = JSONObject().apply {
+                    put("videoId", vId)
+                    put(
+                        "title",
+                        videoData?.optJSONObject("lockupMetadata")
+                            ?.optJSONObject("lockupMetadataViewModel")
+                            ?.opt("title")
+                    )
+                    put(
+                        "thumbnail",
+                        JSONObject().put(
+                            "thumbnails",
+                            videoData?.optJSONObject("thumbnail")?.optJSONObject("image")?.optJSONArray("sources")
+                        )
+                    )
+                    put(
+                        "lengthText",
+                        JSONObject().put(
+                            "simpleText",
+                            videoData?.optJSONObject("thumbnail")?.optString("timestampText") ?: ""
+                        )
+                    )
+                }
+                cards.put(JSONObject().put("richItemRenderer", JSONObject().put("content", JSONObject().put("videoRenderer", videoRenderer))))
+            }
+        }
+
+        val synthetic = JSONObject().put(
+            "contents",
+            JSONObject().put("itemSectionRenderer", JSONObject().put("contents", cards))
+        )
+        return BrowseExtractor.parseBrowseResponse(synthetic).take(20)
+    }
+
+    suspend fun extractComments(
+        client: InnerTubeClient,
+        videoId: String,
+        continuation: String? = null
+    ): LiveCommentsResponse {
+        val body = if (continuation != null) JSONObject().put("continuation", continuation)
+        else JSONObject().put("videoId", videoId)
+        val response = client.post("next", body, InnerTubeConstants.WEB)
+        val page = parseCommentsPage(response)
+        if (continuation == null && page.items.isEmpty() && page.nextPage != null && !page.disabled) {
+            val continued = client.post("next", JSONObject().put("continuation", page.nextPage), InnerTubeConstants.WEB)
+            val initial = parseCommentsPage(continued)
+            return initial.copy(commentCount = initial.commentCount ?: page.commentCount)
+        }
+        return page
+    }
+
+    private fun parseCount(value: Any?): Long? {
+        if (value is Number) return value.toLong()
+        val raw = BrowseExtractor.extractText(value).trim().replace(",", "")
+        val match = Regex("""^(\d+(?:\.\d+)?)\s*([KMB])?(?:\s|$)""", RegexOption.IGNORE_CASE).find(raw)
+            ?: return null
+        val num = match.groupValues[1].toDoubleOrNull() ?: return null
+        val mult = when (match.groupValues[2].uppercase()) {
+            "K" -> 1_000.0
+            "M" -> 1_000_000.0
+            "B" -> 1_000_000_000.0
+            else -> 1.0
+        }
+        return kotlin.math.round(num * mult).toLong()
+    }
+
+    private fun continuationToken(item: JSONObject): String? {
+        val renderer = item.optJSONObject("continuationItemRenderer") ?: return null
+        val token = renderer.optJSONObject("continuationEndpoint")
+            ?.optJSONObject("continuationCommand")
+            ?.optString("token")
+            ?.takeIf { it.isNotEmpty() }
+            ?: renderer.optJSONObject("button")
+                ?.optJSONObject("buttonRenderer")
+                ?.optJSONObject("command")
+                ?.optJSONObject("continuationCommand")
+                ?.optString("token")
+                ?.takeIf { it.isNotEmpty() }
+        return token
+    }
+
+    private fun parseCommentsPage(response: JSONObject): LiveCommentsResponse {
+        val entries = mutableListOf<JSONObject>()
+        var recognized = false
+
+        val pending = ArrayDeque<Any>()
+        response.optJSONObject("contents")?.let { pending.add(it) }
+        var visited = 0
+        while (pending.isNotEmpty()) {
+            if (++visited > 100_000) throw IllegalStateException("Comments response exceeds the parsing budget.")
+            when (val node = pending.removeLast()) {
+                is JSONObject -> {
+                    val section = node.optJSONObject("itemSectionRenderer")
+                    if (section != null && (section.optString("targetId") == "comments-section" ||
+                            section.optString("sectionIdentifier") == "comment-item-section")
+                    ) {
+                        recognized = true
+                        section.optJSONObject("header")?.optJSONObject("commentsHeaderRenderer")?.let {
+                            entries.add(JSONObject().put("commentsHeaderRenderer", it))
+                        }
+                        section.optJSONArray("contents")?.let { arr ->
+                            for (i in 0 until arr.length()) arr.optJSONObject(i)?.let { entries.add(it) }
+                        }
+                    }
+                    val keys = node.keys()
+                    while (keys.hasNext()) {
+                        pending.add(node.get(keys.next()))
+                    }
+                }
+                is JSONArray -> {
+                    for (i in 0 until node.length()) {
+                        pending.add(node.get(i))
+                    }
+                }
+            }
+        }
+
+        for (key in listOf("onResponseReceivedEndpoints", "onResponseReceivedActions")) {
+            val arr = response.optJSONArray(key) ?: continue
+            for (i in 0 until arr.length()) {
+                val cmd = arr.optJSONObject(i) ?: continue
+                val action = cmd.optJSONObject("reloadContinuationItemsCommand")
+                    ?: cmd.optJSONObject("appendContinuationItemsAction")
+                    ?: continue
+                val itemsArr = action.optJSONArray("continuationItems") ?: continue
+                val targetId = action.optString("targetId")
+                if (targetId == "comments-section" || targetId == "comment-item-section") recognized = true
+                for (j in 0 until itemsArr.length()) {
+                    itemsArr.optJSONObject(j)?.let { entries.add(it) }
+                }
+            }
+        }
+
+        val entities = mutableMapOf<String, JSONObject>()
+        response.optJSONObject("frameworkUpdates")
+            ?.optJSONObject("entityBatchUpdate")
+            ?.optJSONArray("mutations")
+            ?.let { mutations ->
+                for (i in 0 until mutations.length()) {
+                    val m = mutations.optJSONObject(i) ?: continue
+                    val key = m.optString("entityKey").takeIf { it.isNotEmpty() } ?: continue
+                    m.optJSONObject("payload")?.let { entities[key] = it }
+                }
+            }
+
+        val items = LinkedHashMap<String, LiveComment>()
+        var commentCount: Long? = null
+        var nextPage: String? = null
+        var disabled = false
+
+        for (entry in entries) {
+            entry.optJSONObject("commentsHeaderRenderer")?.let { header ->
+                recognized = true
+                commentCount = parseCount(header.opt("countText") ?: header.opt("commentsCount"))
+            }
+            entry.optJSONObject("messageRenderer")?.let { msgObj ->
+                val message = BrowseExtractor.extractText(msgObj.opt("text"))
+                if (Regex("""comments (?:are |have been )?(?:turned off|disabled)""", RegexOption.IGNORE_CASE).containsMatchIn(message)) {
+                    recognized = true
+                    disabled = true
+                }
+            }
+            continuationToken(entry)?.let {
+                nextPage = it
+                recognized = true
+            }
+
+            val thread = entry.optJSONObject("commentThreadRenderer")
+            val renderer = thread?.optJSONObject("comment")?.optJSONObject("commentRenderer")
+                ?: entry.optJSONObject("commentRenderer")
+            val viewModel = thread?.optJSONObject("commentViewModel")?.optJSONObject("commentViewModel")
+                ?: thread?.optJSONObject("commentViewModel")
+                ?: entry.optJSONObject("commentViewModel")
+
+            if (renderer != null) {
+                recognized = true
+                val id = renderer.optString("commentId").takeIf { it.isNotBlank() }
+                    ?: throw IllegalStateException("A comment is missing its identity.")
+                val authorBrowse = renderer.optJSONObject("authorEndpoint")
+                    ?.optJSONObject("browseEndpoint")
+                    ?.optString("browseId")
+                    ?.takeIf { it.isNotBlank() }
+                val thumb = renderer.optJSONObject("authorThumbnail")
+                    ?.optJSONArray("thumbnails")
+                    ?.optJSONObject(0)?.optString("url") ?: ""
+                items[id] = LiveComment(
+                    id = id,
+                    author = BrowseExtractor.extractText(renderer.opt("authorText")),
+                    authorUrl = authorBrowse?.let { "https://www.youtube.com/channel/$it" } ?: "",
+                    text = BrowseExtractor.extractText(renderer.opt("contentText")),
+                    published = BrowseExtractor.extractText(renderer.opt("publishedTimeText")),
+                    likes = parseCount(renderer.opt("likeCount") ?: renderer.opt("voteCount")) ?: 0L,
+                    thumbnail = thumb
+                )
+            } else if (viewModel != null) {
+                recognized = true
+                val entity = entities[viewModel.optString("commentKey")]?.optJSONObject("commentEntityPayload")
+                val properties = entity?.optJSONObject("properties")
+                val id = properties?.optString("commentId")?.takeIf { it.isNotBlank() }
+                    ?: viewModel.optString("commentId").takeIf { it.isNotBlank() }
+                if (entity == null || id == null || properties == null || !properties.has("content")) {
+                    throw IllegalStateException("Comment entity data is incomplete.")
+                }
+                val author = entity.optJSONObject("author") ?: JSONObject()
+                val channel = author.optString("channelId").takeIf { it.isNotBlank() }
+                    ?: author.optJSONObject("channelCommand")
+                        ?.optJSONObject("innertubeCommand")
+                        ?.optJSONObject("browseEndpoint")
+                        ?.optString("browseId")
+                        ?.takeIf { it.isNotBlank() }
+                val thumb = author.optString("avatarThumbnailUrl").takeIf { it.isNotBlank() }
+                    ?: author.optJSONObject("avatar")
+                        ?.optJSONObject("image")
+                        ?.optJSONArray("sources")
+                        ?.optJSONObject(0)?.optString("url") ?: ""
+                items[id] = LiveComment(
+                    id = id,
+                    author = BrowseExtractor.extractText(author.opt("displayName")),
+                    authorUrl = channel?.let { "https://www.youtube.com/channel/$it" } ?: "",
+                    text = BrowseExtractor.extractText(properties.opt("content")),
+                    published = BrowseExtractor.extractText(properties.opt("publishedTime")),
+                    likes = parseCount(entity.optJSONObject("toolbar")?.opt("likeCountNotliked")) ?: 0L,
+                    thumbnail = thumb
+                )
+            }
+        }
+
+        if (!recognized) throw IllegalStateException("The comments response format could not be read.")
+        if (disabled && items.isNotEmpty()) throw IllegalStateException("The comments response has conflicting availability states.")
+
+        return LiveCommentsResponse(
+            commentCount = commentCount,
+            items = items.values.toList(),
+            nextPage = if (disabled) null else nextPage,
+            disabled = disabled
+        )
+    }
+}
