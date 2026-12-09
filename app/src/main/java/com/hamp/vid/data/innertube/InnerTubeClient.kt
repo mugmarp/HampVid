@@ -1,9 +1,8 @@
 package com.hamp.vid.data.innertube
 
-import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -30,7 +29,23 @@ data class InnerTubeAttemptFailure(
 class InnerTubeCascadeException(
     val endpoint: String,
     val attempts: List<InnerTubeAttemptFailure>
-) : IOException(attempts.lastOrNull()?.message ?: "All YouTube $endpoint requests failed.")
+) : IOException(formatAttempts(endpoint, attempts)) {
+    companion object {
+        private fun formatAttempts(endpoint: String, attempts: List<InnerTubeAttemptFailure>): String {
+            if (attempts.isEmpty()) return "All YouTube $endpoint requests failed."
+            val distinctSummary = attempts.joinToString(" | ") { attempt ->
+                val tag = attempt.playabilityStatus
+                    ?: attempt.httpStatus?.let { "HTTP $it" }
+                    ?: "FAILED"
+                val detail = attempt.message
+                    .removePrefix("Client ${attempt.client} returned unplayable data")
+                    .trim()
+                "${attempt.client} [$tag]${if (detail.isNotEmpty() && detail != "($tag): No usable stream formats were resolved.") " $detail" else ""}"
+            }
+            return "All $endpoint clients failed: $distinctSummary"
+        }
+    }
+}
 
 class InnerTubeClient(
     val httpClient: OkHttpClient = OkHttpClient.Builder()
@@ -43,11 +58,13 @@ class InnerTubeClient(
         @Volatile var fetchedAt: Long = 0L,
         @Volatile var attemptedAt: Long = 0L,
         @Volatile var generation: Int = 0,
-        @Volatile var pending: Boolean = false
+        val mutex: Mutex = Mutex()
     )
 
     private val visitorSessions = ConcurrentHashMap<String, VisitorSession>()
-    private val warmupScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    @Volatile
+    private var latestVisitorData: String? = null
 
     companion object {
         private const val VISITOR_DATA_TTL_MS = 6L * 60L * 60L * 1000L
@@ -66,39 +83,63 @@ class InnerTubeClient(
             session.value = value
             session.fetchedAt = System.currentTimeMillis()
             session.generation++
+            latestVisitorData = value
         }
     }
 
-    private fun warmVisitorData(config: InnerTubeClientConfig, region: String, session: VisitorSession) {
+    private suspend fun ensureVisitorData(
+        config: InnerTubeClientConfig,
+        region: String,
+        session: VisitorSession,
+        awaitWarmup: Boolean
+    ): String? {
         val now = System.currentTimeMillis()
-        if (session.pending || (session.value != null && now - session.fetchedAt < VISITOR_DATA_TTL_MS) ||
-            (session.attemptedAt > 0L && now - session.attemptedAt < VISITOR_RETRY_MS)
-        ) {
-            return
-        }
-        session.pending = true
-        session.attemptedAt = now
-        val generation = session.generation
-        warmupScope.launch {
-            try {
-                val payload = JSONObject().put("context", InnerTubeConstants.buildContext(config, null, "en", region))
-                val reqBuilder = Request.Builder()
-                    .url("${InnerTubeConstants.INNERTUBE_BASE_URL}/guide")
-                    .post(payload.toString().toRequestBody(JSON_MEDIA_TYPE))
-                InnerTubeConstants.buildHeaders(config).forEach { (k, v) -> reqBuilder.header(k, v) }
-                httpClient.newCall(reqBuilder.build()).execute().use { resp ->
-                    if (resp.isSuccessful) {
-                        val bodyStr = resp.body?.string().orEmpty()
-                        if (bodyStr.isNotEmpty() && generation == session.generation) {
-                            learnVisitor(session, JSONObject(bodyStr))
+        val existing = session.value?.takeIf { now - session.fetchedAt < VISITOR_DATA_TTL_MS }
+        if (existing != null) return existing
+        if (!awaitWarmup) return latestVisitorData
+
+        return session.mutex.withLock {
+            val recheckNow = System.currentTimeMillis()
+            session.value?.takeIf { recheckNow - session.fetchedAt < VISITOR_DATA_TTL_MS }?.let { return@withLock it }
+            if (session.attemptedAt > 0L && recheckNow - session.attemptedAt < VISITOR_RETRY_MS) {
+                return@withLock latestVisitorData
+            }
+            session.attemptedAt = recheckNow
+            val generation = session.generation
+            withContext(Dispatchers.IO) {
+                try {
+                    val payload = JSONObject().put("context", InnerTubeConstants.buildContext(config, null, "en", region))
+                    val reqBuilder = Request.Builder()
+                        .url("${InnerTubeConstants.INNERTUBE_BASE_URL}/visitor_id")
+                        .post(payload.toString().toRequestBody(JSON_MEDIA_TYPE))
+                    InnerTubeConstants.buildHeaders(config).forEach { (k, v) -> reqBuilder.header(k, v) }
+                    httpClient.newCall(reqBuilder.build()).execute().use { resp ->
+                        if (resp.isSuccessful) {
+                            val bodyStr = resp.body?.string().orEmpty()
+                            if (bodyStr.isNotEmpty() && generation == session.generation) {
+                                learnVisitor(session, JSONObject(bodyStr))
+                            }
                         }
                     }
+                    if (session.value == null) {
+                        val guideReqBuilder = Request.Builder()
+                            .url("${InnerTubeConstants.INNERTUBE_BASE_URL}/guide")
+                            .post(payload.toString().toRequestBody(JSON_MEDIA_TYPE))
+                        InnerTubeConstants.buildHeaders(config).forEach { (k, v) -> guideReqBuilder.header(k, v) }
+                        httpClient.newCall(guideReqBuilder.build()).execute().use { resp ->
+                            if (resp.isSuccessful) {
+                                val bodyStr = resp.body?.string().orEmpty()
+                                if (bodyStr.isNotEmpty() && generation == session.generation) {
+                                    learnVisitor(session, JSONObject(bodyStr))
+                                }
+                            }
+                        }
+                    }
+                } catch (_: Exception) {
+                    // Fallback to latestVisitorData if available.
                 }
-            } catch (_: Exception) {
-                // Warmup is optional.
-            } finally {
-                session.pending = false
             }
+            session.value ?: latestVisitorData
         }
     }
 
@@ -106,11 +147,11 @@ class InnerTubeClient(
         endpoint: String,
         body: JSONObject,
         clientConfig: InnerTubeClientConfig = InnerTubeConstants.IOS,
-        region: String = "US"
+        region: String = "US",
+        awaitVisitorBootstrap: Boolean = false
     ): JSONObject = withContext(Dispatchers.IO) {
         val session = sessionFor(clientConfig, region)
-        warmVisitorData(clientConfig, region, session)
-        val visitorData = if (System.currentTimeMillis() - session.fetchedAt < VISITOR_DATA_TTL_MS) session.value else null
+        val visitorData = ensureVisitorData(clientConfig, region, session, awaitVisitorBootstrap)
 
         val payload = JSONObject(body.toString()).apply {
             put("context", InnerTubeConstants.buildContext(clientConfig, visitorData, "en", region))
@@ -120,7 +161,7 @@ class InnerTubeClient(
         val reqBuilder = Request.Builder()
             .url("${InnerTubeConstants.INNERTUBE_BASE_URL}/$cleanEndpoint")
             .post(payload.toString().toRequestBody(JSON_MEDIA_TYPE))
-        InnerTubeConstants.buildHeaders(clientConfig).forEach { (k, v) -> reqBuilder.header(k, v) }
+        InnerTubeConstants.buildHeaders(clientConfig, visitorData).forEach { (k, v) -> reqBuilder.header(k, v) }
 
         httpClient.newCall(reqBuilder.build()).execute().use { response ->
             if (!response.isSuccessful) {
@@ -140,20 +181,29 @@ class InnerTubeClient(
 
     suspend fun postWithCascade(
         endpoint: String,
-        bodyBuilder: (InnerTubeClientConfig) -> JSONObject,
+        bodyBuilder: suspend (InnerTubeClientConfig) -> JSONObject,
         clientOrder: List<InnerTubeClientConfig> = listOf(
+            InnerTubeConstants.ANDROID_VR,
+            InnerTubeConstants.TV_EMBEDDED,
+            InnerTubeConstants.WEB_EMBEDDED,
             InnerTubeConstants.IOS,
             InnerTubeConstants.ANDROID,
-            InnerTubeConstants.TV_EMBEDDED,
             InnerTubeConstants.WEB
         ),
         region: String = "US",
+        awaitVisitorBootstrap: Boolean = false,
         validator: suspend (JSONObject, InnerTubeClientConfig) -> Boolean
     ): CascadeResult {
         val attempts = mutableListOf<InnerTubeAttemptFailure>()
         for (config in clientOrder) {
             try {
-                val data = post(endpoint, bodyBuilder(config), config, region)
+                val data = post(
+                    endpoint = endpoint,
+                    body = bodyBuilder(config),
+                    clientConfig = config,
+                    region = region,
+                    awaitVisitorBootstrap = awaitVisitorBootstrap
+                )
                 if (validator(data, config)) {
                     return CascadeResult(data, config)
                 }

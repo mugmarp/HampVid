@@ -24,7 +24,8 @@ object CipherDecipherer {
     private data class CipheredPlayerCache(
         val sigOps: List<SigOperation>?,
         val nFnParam: String?,
-        val nFnBody: String?
+        val nFnBody: String?,
+        val sts: Int? = null
     )
 
     private val cacheMutex = Mutex()
@@ -155,14 +156,20 @@ object CipherDecipherer {
         val js = fetchText(httpClient, "https://www.youtube.com/s/player/$playerId/player_ias.vflset/en_US/base.js")
         val sigOps = runCatching { extractSigOps(js) }.getOrNull()
         val nFn = extractNFn(js)
-        if (sigOps == null && nFn == null) {
+        val sts = Regex("""(?:signatureTimestamp|sts)\s*:\s*(\d{5})""").find(js)?.groupValues?.get(1)?.toIntOrNull()
+        if (sigOps == null && nFn == null && sts == null) {
             throw IllegalStateException("The player challenge format is unsupported.")
         }
-        val entry = CipheredPlayerCache(sigOps, nFn?.first, nFn?.second)
+        val entry = CipheredPlayerCache(sigOps, nFn?.first, nFn?.second, sts)
         cacheMutex.withLock {
             playerCache[playerId] = entry
         }
         return entry
+    }
+
+    suspend fun getSignatureTimestamp(httpClient: OkHttpClient): Int? {
+        val pid = getOrFetchPlayerId(httpClient, null) ?: return null
+        return runCatching { loadPlayerCache(httpClient, pid).sts }.getOrNull()
     }
 
     private fun applySigOps(sig: String, ops: List<SigOperation>): String {

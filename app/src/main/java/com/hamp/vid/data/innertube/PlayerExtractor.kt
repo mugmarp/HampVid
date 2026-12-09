@@ -57,26 +57,35 @@ object PlayerExtractor {
         val response: JSONObject = try {
             client.postWithCascade(
                 endpoint = "player",
-                bodyBuilder = {
+                bodyBuilder = { config ->
+                    val sts = if (config.isWebLike) {
+                        CipherDecipherer.getSignatureTimestamp(client.httpClient)
+                    } else {
+                        null
+                    }
                     JSONObject().apply {
                         put("videoId", videoId)
-                        put(
-                            "playbackContext",
-                            JSONObject().put(
-                                "contentPlaybackContext",
-                                JSONObject().put("html5Preference", "HTML5_PREF_WANTS")
-                            )
-                        )
+                        put("contentCheckOk", true)
+                        put("racyCheckOk", true)
+                        if (config.isWebLike || sts != null) {
+                            val cpc = JSONObject().apply {
+                                if (config.isWebLike) put("html5Preference", "HTML5_PREF_WANTS")
+                                if (sts != null) put("signatureTimestamp", sts)
+                            }
+                            put("playbackContext", JSONObject().put("contentPlaybackContext", cpc))
+                        }
                     }
                 },
                 clientOrder = listOf(
+                    InnerTubeConstants.ANDROID_VR,
+                    InnerTubeConstants.TV_EMBEDDED,
+                    InnerTubeConstants.WEB_EMBEDDED,
                     InnerTubeConstants.IOS,
                     InnerTubeConstants.ANDROID,
                     InnerTubeConstants.VISIONOS,
-                    InnerTubeConstants.ANDROID_VR,
-                    InnerTubeConstants.TV_EMBEDDED,
                     InnerTubeConstants.WEB
-                )
+                ),
+                awaitVisitorBootstrap = true
             ) { res, clientConfig ->
                 val status = res.optJSONObject("playabilityStatus")?.optString("status")
                 val streaming = res.optJSONObject("streamingData")
