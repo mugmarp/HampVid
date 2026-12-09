@@ -5,6 +5,7 @@ import android.graphics.Color as AndroidColor
 import android.view.View
 import android.view.ViewGroup
 import android.webkit.CookieManager
+import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
@@ -67,10 +68,11 @@ fun EmbeddedYouTubePlayer(
     var isLoading by remember(safeVideoId) { mutableStateOf(true) }
     var loadError by remember(safeVideoId) { mutableStateOf(false) }
     var reloadKey by remember(safeVideoId) { mutableIntStateOf(0) }
+    var webViewInstanceKey by remember(safeVideoId) { mutableIntStateOf(0) }
     var customFullscreenView by remember { mutableStateOf<View?>(null) }
     var customViewCallback by remember { mutableStateOf<WebChromeClient.CustomViewCallback?>(null) }
 
-    val webView = remember(context) {
+    val webView = remember(context, webViewInstanceKey) {
         WebView(context).apply {
             layoutParams = ViewGroup.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
@@ -135,6 +137,17 @@ fun EmbeddedYouTubePlayer(
                         isLoading = false
                         loadError = true
                     }
+                }
+
+                override fun onRenderProcessGone(
+                    view: WebView?,
+                    detail: RenderProcessGoneDetail?
+                ): Boolean {
+                    isLoading = false
+                    loadError = true
+                    customFullscreenView = null
+                    customViewCallback = null
+                    return true
                 }
             }
         }
@@ -258,7 +271,10 @@ fun EmbeddedYouTubePlayer(
                 )
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Button(
-                        onClick = { reloadKey++ },
+                        onClick = {
+                            webViewInstanceKey++
+                            reloadKey++
+                        },
                         shape = RoundedCornerShape(18.dp),
                         colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary),
                         modifier = Modifier.testTag("embed_retry_button")
