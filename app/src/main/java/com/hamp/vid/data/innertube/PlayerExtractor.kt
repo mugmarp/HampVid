@@ -54,17 +54,21 @@ object PlayerExtractor {
         var partialHeaders: Map<String, String> = emptyMap()
         var captionHeaders: Map<String, String> = emptyMap()
 
+        val bootstrap = client.ensureBootstrap()
+        val cpn = InnerTubeConstants.generateCpn()
+
         val response: JSONObject = try {
             client.postWithCascade(
                 endpoint = "player",
                 bodyBuilder = { config ->
                     val sts = if (config.isWebLike) {
-                        CipherDecipherer.getSignatureTimestamp(client.httpClient)
+                        bootstrap.sts ?: CipherDecipherer.getSignatureTimestamp(client.httpClient, bootstrap.playerId)
                     } else {
                         null
                     }
                     JSONObject().apply {
                         put("videoId", videoId)
+                        put("cpn", cpn)
                         put("contentCheckOk", true)
                         put("racyCheckOk", true)
                         if (config.isWebLike || sts != null) {
@@ -78,12 +82,15 @@ object PlayerExtractor {
                 },
                 clientOrder = listOf(
                     InnerTubeConstants.ANDROID_VR,
-                    InnerTubeConstants.TV_EMBEDDED,
-                    InnerTubeConstants.WEB_EMBEDDED,
+                    InnerTubeConstants.MWEB,
+                    InnerTubeConstants.TVHTML5,
                     InnerTubeConstants.IOS,
                     InnerTubeConstants.ANDROID,
+                    InnerTubeConstants.WEB_SAFARI,
+                    InnerTubeConstants.WEB,
                     InnerTubeConstants.VISIONOS,
-                    InnerTubeConstants.WEB
+                    InnerTubeConstants.TV_EMBEDDED,
+                    InnerTubeConstants.WEB_EMBEDDED
                 ),
                 awaitVisitorBootstrap = true
             ) { res, clientConfig ->
@@ -96,9 +103,21 @@ object PlayerExtractor {
                     )
                 if (status != "OK" || !hasStreams) return@postWithCascade false
 
-                val resolved = CipherDecipherer.extractPlaybackCandidates(client.httpClient, streaming, res)
+                val streamHeaders = buildMap {
+                    put("User-Agent", clientConfig.userAgent)
+                    if (clientConfig.isWebLike) {
+                        clientConfig.originUrl?.let { put("Origin", it) }
+                        clientConfig.refererUrl?.let { put("Referer", it) }
+                    }
+                }
+                val resolved = CipherDecipherer.extractPlaybackCandidates(
+                    httpClient = client.httpClient,
+                    streamingData = streaming,
+                    playerResponse = res,
+                    playerIdHint = bootstrap.playerId
+                )
                 val sources = resolved.map { src ->
-                    src.copy(headers = mapOf("User-Agent" to clientConfig.userAgent) + src.headers)
+                    src.copy(headers = streamHeaders + src.headers)
                 }.filter { MediaSelection.isFreshRemoteSource(it) }
 
                 val hasPairedAdaptive = sources.any { it.contentType == ContentType.ADAPTIVE_VIDEO } &&
@@ -119,7 +138,7 @@ object PlayerExtractor {
                 }
 
                 if (satisfiesPurpose) {
-                    captionHeaders = mapOf("User-Agent" to clientConfig.userAgent)
+                    captionHeaders = streamHeaders
                     candidates = sources
                     true
                 } else {
@@ -135,7 +154,7 @@ object PlayerExtractor {
                         partialResponse = res
                         partialCandidates = sources
                         partialScore = score
-                        partialHeaders = mapOf("User-Agent" to clientConfig.userAgent)
+                        partialHeaders = streamHeaders
                     }
                     false
                 }

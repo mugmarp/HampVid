@@ -5,7 +5,6 @@ import android.content.Context
 import android.content.ContextWrapper
 import android.content.Intent
 import android.media.AudioManager
-import android.net.Uri
 import android.view.ViewGroup
 import android.view.WindowManager
 import androidx.annotation.OptIn
@@ -385,7 +384,6 @@ fun PlayerScreen(
                 val playerWidthPx = constraints.maxWidth.toFloat().coerceAtLeast(1f)
                 val playerHeightPx = constraints.maxHeight.toFloat().coerceAtLeast(1f)
                 val showNativeVideo = activeSource != null && state.playbackError == null
-                val showEmbedFallback = !showNativeVideo && !state.offlineOnly && state.useEmbedFallback && !state.detailsLoading
 
                 if (showNativeVideo) {
                     AndroidView(
@@ -408,17 +406,9 @@ fun PlayerScreen(
                         },
                         modifier = Modifier.fillMaxSize()
                     )
-                } else if (showEmbedFallback) {
-                    EmbeddedYouTubePlayer(
-                        videoId = state.videoId,
-                        onOpenExternal = {
-                            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(state.watchUrl)))
-                        },
-                        modifier = Modifier.fillMaxSize()
-                    )
                 }
 
-                if (((!showNativeVideo && !showEmbedFallback) || (showNativeVideo && posterVisible)) && state.thumbnail.isNotBlank()) {
+                if ((!showNativeVideo || posterVisible) && state.thumbnail.isNotBlank()) {
                     AsyncImage(
                         model = state.thumbnail,
                         contentDescription = state.title,
@@ -427,8 +417,7 @@ fun PlayerScreen(
                     )
                 }
 
-                if (!showEmbedFallback) {
-                    // Gradient scrim
+                // Gradient scrim
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
@@ -516,45 +505,6 @@ fun PlayerScreen(
                                 )
                             }
                     )
-                } else {
-                    Row(
-                        modifier = Modifier
-                            .align(Alignment.TopStart)
-                            .padding(horizontal = 8.dp, vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        IconButton(
-                            onClick = onBack,
-                            modifier = Modifier
-                                .size(48.dp)
-                                .clip(CircleShape)
-                                .background(Color.Black.copy(alpha = 0.6f))
-                                .testTag("player_back_button")
-                        ) {
-                            Icon(
-                                imageVector = Icons.Filled.KeyboardArrowDown,
-                                contentDescription = "Close player",
-                                tint = Color.White,
-                                modifier = Modifier.size(24.dp)
-                            )
-                        }
-                        Box(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(8.dp))
-                                .background(Color.Black.copy(alpha = 0.6f))
-                                .border(1.dp, Color.White.copy(alpha = 0.25f), RoundedCornerShape(8.dp))
-                                .padding(horizontal = 8.dp, vertical = 4.dp)
-                        ) {
-                            Text(
-                                text = "Embed",
-                                color = Color.White,
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = FontWeight.SemiBold
-                            )
-                        }
-                    }
-                }
 
                 // WebVTT Caption Overlay
                 if (captionText.isNotBlank() && showNativeVideo) {
@@ -608,7 +558,7 @@ fun PlayerScreen(
 
                 // Top Player Bar
                 androidx.compose.animation.AnimatedVisibility(
-                    visible = showControls && !showEmbedFallback,
+                    visible = showControls,
                     enter = fadeIn(),
                     exit = fadeOut(),
                     modifier = Modifier.align(Alignment.TopCenter)
@@ -720,7 +670,7 @@ fun PlayerScreen(
 
                 // Center Play / Pause / Retry
                 androidx.compose.animation.AnimatedVisibility(
-                    visible = showControls && !showEmbedFallback,
+                    visible = showControls,
                     enter = fadeIn(),
                     exit = fadeOut(),
                     modifier = Modifier.align(Alignment.Center)
@@ -739,34 +689,22 @@ fun PlayerScreen(
                                 )
                             }
                         } else {
-                            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                                Button(
-                                    onClick = {
-                                        if (state.offlineOnly) {
-                                            onPlayOnline()
-                                        } else {
-                                            shouldAutoPlay = true
-                                            viewModel.retryDetails()
-                                        }
-                                    },
-                                    shape = RoundedCornerShape(24.dp),
-                                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary),
-                                    modifier = Modifier.testTag("player_retry_playback_button")
-                                ) {
-                                    Icon(imageVector = Icons.Filled.Refresh, contentDescription = null)
-                                    Spacer(modifier = Modifier.width(8.dp))
-                                    Text(if (state.offlineOnly) "Play online" else "Retry native")
-                                }
-                                if (!state.offlineOnly) {
-                                    Button(
-                                        onClick = { viewModel.activateEmbedFallback() },
-                                        shape = RoundedCornerShape(24.dp),
-                                        colors = ButtonDefaults.buttonColors(containerColor = Color.White.copy(alpha = 0.2f)),
-                                        modifier = Modifier.testTag("player_embed_fallback_button")
-                                    ) {
-                                        Text("Embed player", color = Color.White)
+                            Button(
+                                onClick = {
+                                    if (state.offlineOnly) {
+                                        onPlayOnline()
+                                    } else {
+                                        shouldAutoPlay = true
+                                        viewModel.retryDetails()
                                     }
-                                }
+                                },
+                                shape = RoundedCornerShape(24.dp),
+                                colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary),
+                                modifier = Modifier.testTag("player_retry_playback_button")
+                            ) {
+                                Icon(imageVector = Icons.Filled.Refresh, contentDescription = null)
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text(if (state.offlineOnly) "Play online" else "Retry playback")
                             }
                         }
                     } else {
@@ -943,7 +881,6 @@ fun PlayerScreen(
                                             "${d.views} views · ${if (d.livestream) "Live" else d.publishedAt}"
                                         }
                                         state.detailsLoading -> "Loading video details…"
-                                        state.useEmbedFallback -> "Embedded player active"
                                         else -> state.detailsError ?: "Video details unavailable"
                                     }
                                     Text(
@@ -1058,7 +995,7 @@ fun PlayerScreen(
                         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant, thickness = 0.5.dp)
                     }
 
-                    // Errors / Embed status / Play Online / Open externally
+                    // Errors / Stream diagnostics / Play Online
                     if (state.detailsError != null || state.playbackError != null || state.offlineOnly) {
                         item(key = "error_controls") {
                             Column(
@@ -1067,7 +1004,7 @@ fun PlayerScreen(
                                     .padding(horizontal = 14.dp, vertical = 12.dp),
                                 verticalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                if (state.useEmbedFallback && activeSource == null && !state.offlineOnly) {
+                                state.detailsError?.let { msg ->
                                     Column(
                                         modifier = Modifier
                                             .fillMaxWidth()
@@ -1075,69 +1012,40 @@ fun PlayerScreen(
                                             .background(MaterialTheme.colorScheme.surface)
                                             .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(12.dp))
                                             .padding(horizontal = 12.dp, vertical = 10.dp),
-                                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                                        verticalArrangement = Arrangement.spacedBy(8.dp)
                                     ) {
-                                        Row(
-                                            modifier = Modifier.fillMaxWidth(),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                        Text(
+                                            text = "Native stream extraction failed",
+                                            style = MaterialTheme.typography.titleSmall,
+                                            color = MaterialTheme.colorScheme.onBackground
+                                        )
+                                        Button(
+                                            onClick = { viewModel.retryDetails() },
+                                            shape = RoundedCornerShape(18.dp),
+                                            colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary),
+                                            modifier = Modifier.testTag("player_retry_details_button")
+                                        ) {
+                                            Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                                            Spacer(Modifier.width(6.dp))
+                                            Text("Retry extraction")
+                                        }
+                                        TextButton(
+                                            onClick = { showNativeDiagnostics = !showNativeDiagnostics },
+                                            contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp),
+                                            modifier = Modifier.testTag("player_toggle_diagnostics_button")
                                         ) {
                                             Text(
-                                                text = "Playing via embedded player because direct streams were gated on this network.",
-                                                style = MaterialTheme.typography.bodySmall,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                modifier = Modifier.weight(1f)
+                                                text = if (showNativeDiagnostics) "Hide stream diagnostics" else "Show stream diagnostics",
+                                                style = MaterialTheme.typography.labelMedium,
+                                                color = HampVidColors.ForegroundMuted
                                             )
-                                            TextButton(
-                                                onClick = { viewModel.retryDetails() },
-                                                modifier = Modifier.testTag("player_retry_native_button")
-                                            ) {
-                                                Text("Retry native")
-                                            }
                                         }
-                                        if (!state.detailsError.isNullOrBlank()) {
-                                            TextButton(
-                                                onClick = { showNativeDiagnostics = !showNativeDiagnostics },
-                                                contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp),
-                                                modifier = Modifier.testTag("player_toggle_diagnostics_button")
-                                            ) {
-                                                Text(
-                                                    text = if (showNativeDiagnostics) "Hide stream diagnostics" else "Show stream diagnostics",
-                                                    style = MaterialTheme.typography.labelMedium,
-                                                    color = HampVidColors.ForegroundMuted
-                                                )
-                                            }
-                                            if (showNativeDiagnostics) {
-                                                Text(
-                                                    text = state.detailsError.orEmpty(),
-                                                    style = MaterialTheme.typography.labelSmall,
-                                                    color = HampVidColors.ForegroundMuted
-                                                )
-                                            }
-                                        }
-                                    }
-                                } else {
-                                    state.detailsError?.let { msg ->
-                                        Text(
-                                            text = msg,
-                                            style = MaterialTheme.typography.bodyMedium,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
-                                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                            Button(
-                                                onClick = { viewModel.retryDetails() },
-                                                shape = RoundedCornerShape(18.dp),
-                                                colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary)
-                                            ) {
-                                                Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
-                                                Spacer(Modifier.width(6.dp))
-                                                Text("Retry details")
-                                            }
-                                            if (!state.offlineOnly) {
-                                                TextButton(onClick = { viewModel.activateEmbedFallback() }) {
-                                                    Text("Embed player")
-                                                }
-                                            }
+                                        if (showNativeDiagnostics) {
+                                            Text(
+                                                text = msg,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = HampVidColors.ForegroundMuted
+                                            )
                                         }
                                     }
                                 }
@@ -1147,15 +1055,6 @@ fun PlayerScreen(
                                         style = MaterialTheme.typography.bodyMedium,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
-                                }
-                                if (!state.offlineOnly && (state.detailsError != null || state.playbackError != null)) {
-                                    TextButton(
-                                        onClick = {
-                                            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(state.watchUrl)))
-                                        }
-                                    ) {
-                                        Text("Open in YouTube", color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                    }
                                 }
                                 if (state.offlineOnly) {
                                     Button(

@@ -47,6 +47,14 @@ class InnerTubeCascadeException(
     }
 }
 
+data class InnerTubeBootstrap(
+    val apiKey: String? = null,
+    val visitorData: String? = null,
+    val playerId: String? = null,
+    val sts: Int? = null,
+    val fetchedAt: Long = 0L
+)
+
 class InnerTubeClient(
     val httpClient: OkHttpClient = OkHttpClient.Builder()
         .connectTimeout(15, TimeUnit.SECONDS)
@@ -62,15 +70,28 @@ class InnerTubeClient(
     )
 
     private val visitorSessions = ConcurrentHashMap<String, VisitorSession>()
+    private val bootstrapMutex = Mutex()
 
     @Volatile
     private var latestVisitorData: String? = null
+
+    @Volatile
+    private var cachedBootstrap: InnerTubeBootstrap = InnerTubeBootstrap()
+
+    @Volatile
+    private var bootstrapAttemptedAt: Long = 0L
 
     companion object {
         private const val VISITOR_DATA_TTL_MS = 6L * 60L * 60L * 1000L
         private const val VISITOR_RETRY_MS = 30_000L
         private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
+        private val API_KEY_REGEX = Regex(""""INNERTUBE_API_KEY"\s*:\s*"(AIza[0-9A-Za-z_-]{20,})"""")
+        private val VISITOR_DATA_REGEX = Regex(""""(?:VISITOR_DATA|visitorData)"\s*:\s*"([^"]{10,})"""")
+        private val PLAYER_ID_REGEX = Regex("""/s/player/([a-zA-Z0-9_-]+)/""")
+        private val STS_REGEX = Regex(""""(?:STS|signatureTimestamp)"\s*:\s*(\d{5})""")
     }
+
+    fun cachedBootstrapSnapshot(): InnerTubeBootstrap = cachedBootstrap
 
     private fun sessionFor(config: InnerTubeClientConfig, region: String): VisitorSession {
         val key = "${config.clientName}:${config.clientVersion}:$region"
@@ -87,6 +108,79 @@ class InnerTubeClient(
         }
     }
 
+    private fun parseBootstrapFromText(text: String, base: InnerTubeBootstrap): InnerTubeBootstrap {
+        val apiKey = API_KEY_REGEX.find(text)?.groupValues?.get(1) ?: base.apiKey
+        val visitor = VISITOR_DATA_REGEX.find(text)?.groupValues?.get(1) ?: base.visitorData
+        val playerId = PLAYER_ID_REGEX.find(text)?.groupValues?.get(1) ?: base.playerId
+        val sts = STS_REGEX.find(text)?.groupValues?.get(1)?.toIntOrNull() ?: base.sts
+        return InnerTubeBootstrap(
+            apiKey = apiKey,
+            visitorData = visitor,
+            playerId = playerId,
+            sts = sts,
+            fetchedAt = System.currentTimeMillis()
+        )
+    }
+
+    private fun fetchWebText(url: String, userAgent: String = InnerTubeConstants.WATCH_WEB_USER_AGENT): String? {
+        return runCatching {
+            val req = Request.Builder()
+                .url(url)
+                .header("User-Agent", userAgent)
+                .header("Accept-Language", "en-US,en;q=0.9")
+                .build()
+            httpClient.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) null else resp.body?.string()
+            }
+        }.getOrNull()
+    }
+
+    suspend fun ensureBootstrap(region: String = "US"): InnerTubeBootstrap {
+        val now = System.currentTimeMillis()
+        val current = cachedBootstrap
+        if (now - current.fetchedAt < VISITOR_DATA_TTL_MS &&
+            !current.apiKey.isNullOrBlank() &&
+            !current.visitorData.isNullOrBlank()
+        ) {
+            return current
+        }
+        return bootstrapMutex.withLock {
+            val recheckNow = System.currentTimeMillis()
+            val latest = cachedBootstrap
+            if (recheckNow - latest.fetchedAt < VISITOR_DATA_TTL_MS &&
+                !latest.apiKey.isNullOrBlank() &&
+                !latest.visitorData.isNullOrBlank()
+            ) {
+                return@withLock latest
+            }
+            if (bootstrapAttemptedAt > 0L && recheckNow - bootstrapAttemptedAt < VISITOR_RETRY_MS) {
+                return@withLock latest
+            }
+            bootstrapAttemptedAt = recheckNow
+            withContext(Dispatchers.IO) {
+                var updated = latest
+                fetchWebText("https://www.youtube.com/sw.js_data")?.let { sw ->
+                    updated = parseBootstrapFromText(sw, updated)
+                }
+                if (updated.apiKey.isNullOrBlank() || updated.visitorData.isNullOrBlank()) {
+                    fetchWebText("https://www.youtube.com/?hl=en&gl=${region.uppercase()}")?.let { html ->
+                        updated = parseBootstrapFromText(html, updated)
+                    }
+                }
+                if (updated.playerId.isNullOrBlank()) {
+                    fetchWebText("https://www.youtube.com/iframe_api")?.let { iframeJs ->
+                        updated = parseBootstrapFromText(iframeJs, updated)
+                    }
+                }
+                if (!updated.visitorData.isNullOrBlank() && latestVisitorData.isNullOrBlank()) {
+                    latestVisitorData = updated.visitorData
+                }
+                cachedBootstrap = updated
+                updated
+            }
+        }
+    }
+
     private suspend fun ensureVisitorData(
         config: InnerTubeClientConfig,
         region: String,
@@ -96,24 +190,38 @@ class InnerTubeClient(
         val now = System.currentTimeMillis()
         val existing = session.value?.takeIf { now - session.fetchedAt < VISITOR_DATA_TTL_MS }
         if (existing != null) return existing
-        if (!awaitWarmup) return latestVisitorData
+        if (!awaitWarmup) return latestVisitorData ?: cachedBootstrap.visitorData
+
+        val bootstrap = ensureBootstrap(region)
+        if (!bootstrap.visitorData.isNullOrBlank() && config.isWebLike) {
+            session.value = bootstrap.visitorData
+            session.fetchedAt = System.currentTimeMillis()
+            latestVisitorData = bootstrap.visitorData
+            return bootstrap.visitorData
+        }
 
         return session.mutex.withLock {
             val recheckNow = System.currentTimeMillis()
             session.value?.takeIf { recheckNow - session.fetchedAt < VISITOR_DATA_TTL_MS }?.let { return@withLock it }
             if (session.attemptedAt > 0L && recheckNow - session.attemptedAt < VISITOR_RETRY_MS) {
-                return@withLock latestVisitorData
+                return@withLock latestVisitorData ?: bootstrap.visitorData
             }
             session.attemptedAt = recheckNow
             val generation = session.generation
             withContext(Dispatchers.IO) {
                 try {
-                    val payload = JSONObject().put("context", InnerTubeConstants.buildContext(config, null, "en", region))
-                    val reqBuilder = Request.Builder()
-                        .url("${InnerTubeConstants.INNERTUBE_BASE_URL}/visitor_id")
+                    val payload = JSONObject().put(
+                        "context",
+                        InnerTubeConstants.buildContext(config, bootstrap.visitorData, "en", region)
+                    )
+                    val guideUrl = buildEndpointUrl("guide", bootstrap.apiKey)
+                    val guideReqBuilder = Request.Builder()
+                        .url(guideUrl)
                         .post(payload.toString().toRequestBody(JSON_MEDIA_TYPE))
-                    InnerTubeConstants.buildHeaders(config).forEach { (k, v) -> reqBuilder.header(k, v) }
-                    httpClient.newCall(reqBuilder.build()).execute().use { resp ->
+                    InnerTubeConstants.buildHeaders(config, bootstrap.visitorData).forEach { (k, v) ->
+                        guideReqBuilder.header(k, v)
+                    }
+                    httpClient.newCall(guideReqBuilder.build()).execute().use { resp ->
                         if (resp.isSuccessful) {
                             val bodyStr = resp.body?.string().orEmpty()
                             if (bodyStr.isNotEmpty() && generation == session.generation) {
@@ -121,26 +229,20 @@ class InnerTubeClient(
                             }
                         }
                     }
-                    if (session.value == null) {
-                        val guideReqBuilder = Request.Builder()
-                            .url("${InnerTubeConstants.INNERTUBE_BASE_URL}/guide")
-                            .post(payload.toString().toRequestBody(JSON_MEDIA_TYPE))
-                        InnerTubeConstants.buildHeaders(config).forEach { (k, v) -> guideReqBuilder.header(k, v) }
-                        httpClient.newCall(guideReqBuilder.build()).execute().use { resp ->
-                            if (resp.isSuccessful) {
-                                val bodyStr = resp.body?.string().orEmpty()
-                                if (bodyStr.isNotEmpty() && generation == session.generation) {
-                                    learnVisitor(session, JSONObject(bodyStr))
-                                }
-                            }
-                        }
-                    }
                 } catch (_: Exception) {
-                    // Fallback to latestVisitorData if available.
+                    // Fallback to latestVisitorData / bootstrap visitorData.
                 }
             }
-            session.value ?: latestVisitorData
+            session.value ?: latestVisitorData ?: bootstrap.visitorData
         }
+    }
+
+    private fun buildEndpointUrl(endpoint: String, apiKey: String?): String {
+        val cleanEndpoint = endpoint.trimStart('/')
+        val base = "${InnerTubeConstants.INNERTUBE_BASE_URL}/$cleanEndpoint"
+        if (apiKey.isNullOrBlank()) return base
+        val sep = if ('?' in base) '&' else '?'
+        return "$base${sep}key=$apiKey&prettyPrint=false"
     }
 
     suspend fun post(
@@ -150,16 +252,33 @@ class InnerTubeClient(
         region: String = "US",
         awaitVisitorBootstrap: Boolean = false
     ): JSONObject = withContext(Dispatchers.IO) {
+        val bootstrap = if (awaitVisitorBootstrap || cachedBootstrap.apiKey == null) {
+            ensureBootstrap(region)
+        } else {
+            cachedBootstrap
+        }
         val session = sessionFor(clientConfig, region)
         val visitorData = ensureVisitorData(clientConfig, region, session, awaitVisitorBootstrap)
+            ?: bootstrap.visitorData
+        val embedVideoId = body.optString("videoId").takeIf { it.isNotBlank() }
 
         val payload = JSONObject(body.toString()).apply {
-            put("context", InnerTubeConstants.buildContext(clientConfig, visitorData, "en", region))
+            put(
+                "context",
+                InnerTubeConstants.buildContext(
+                    config = clientConfig,
+                    visitorData = visitorData,
+                    hl = "en",
+                    gl = region,
+                    embedVideoId = embedVideoId
+                )
+            )
         }
 
         val cleanEndpoint = endpoint.trimStart('/')
+        val url = buildEndpointUrl(cleanEndpoint, bootstrap.apiKey)
         val reqBuilder = Request.Builder()
-            .url("${InnerTubeConstants.INNERTUBE_BASE_URL}/$cleanEndpoint")
+            .url(url)
             .post(payload.toString().toRequestBody(JSON_MEDIA_TYPE))
         InnerTubeConstants.buildHeaders(clientConfig, visitorData).forEach { (k, v) -> reqBuilder.header(k, v) }
 
@@ -184,8 +303,8 @@ class InnerTubeClient(
         bodyBuilder: suspend (InnerTubeClientConfig) -> JSONObject,
         clientOrder: List<InnerTubeClientConfig> = listOf(
             InnerTubeConstants.ANDROID_VR,
-            InnerTubeConstants.TV_EMBEDDED,
-            InnerTubeConstants.WEB_EMBEDDED,
+            InnerTubeConstants.MWEB,
+            InnerTubeConstants.TVHTML5,
             InnerTubeConstants.IOS,
             InnerTubeConstants.ANDROID,
             InnerTubeConstants.WEB

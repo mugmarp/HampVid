@@ -59,7 +59,6 @@ data class PlayerUiState(
     val commentsLoadingMore: Boolean = false,
     val commentsPageError: String? = null,
     val resolvingDownload: Boolean = false,
-    val useEmbedFallback: Boolean = false,
     val feedbackMessage: String? = null
 ) {
     val activeSource: PlaybackSource? get() = allCandidates.getOrNull(candidateIndex)
@@ -168,13 +167,8 @@ class PlayerViewModel(
 
     fun retryDetails() {
         if (offlineOnly) return
-        _uiState.update { it.copy(candidateIndex = 0, playbackError = null, useEmbedFallback = false) }
+        _uiState.update { it.copy(candidateIndex = 0, playbackError = null) }
         loadDetails()
-    }
-
-    fun activateEmbedFallback() {
-        if (offlineOnly || !Regex("^[\\w-]{6,20}$").matches(videoId)) return
-        _uiState.update { it.copy(useEmbedFallback = true, playbackError = null) }
     }
 
     fun retryRelated() {
@@ -467,7 +461,7 @@ class PlayerViewModel(
             _uiState.update { it.copy(detailsLoading = false, detailsError = "This video link is invalid.") }
             return
         }
-        _uiState.update { it.copy(detailsLoading = true, detailsError = null, useEmbedFallback = false) }
+        _uiState.update { it.copy(detailsLoading = true, detailsError = null) }
         detailsJob = viewModelScope.launch {
             runCatching {
                 val details = youTubeRepository.fetchYouTubeVideo(videoId, ResolutionPurpose.PLAYBACK)
@@ -487,8 +481,7 @@ class PlayerViewModel(
                         detailsError = null,
                         allCandidates = offlineCandidate + candidates,
                         captionTracks = details.captionTracks,
-                        playbackError = null,
-                        useEmbedFallback = false
+                        playbackError = null
                     )
                 }
                 libraryRepository.recordHistory(
@@ -498,12 +491,10 @@ class PlayerViewModel(
                 )
             }.onFailure { err ->
                 val message = err.message ?: "Video details could not be loaded."
-                val shouldEmbed = !offlineOnly && Regex("^[\\w-]{6,20}$").matches(videoId)
                 _uiState.update {
                     it.copy(
                         detailsLoading = false,
-                        detailsError = message,
-                        useEmbedFallback = shouldEmbed
+                        detailsError = message
                     )
                 }
             }
