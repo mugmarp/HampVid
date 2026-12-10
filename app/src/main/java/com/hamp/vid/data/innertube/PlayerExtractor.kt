@@ -97,10 +97,11 @@ object PlayerExtractor {
                             }
                             put("playbackContext", JSONObject().put("contentPlaybackContext", cpc))
                         }
-                        if (config.isWebLike && !tokens?.playerPoToken.isNullOrBlank()) {
+                        val playerPot = tokens?.playerPoToken?.takeIf { it.isNotBlank() }
+                        if (config.isWebLike && playerPot != null) {
                             put(
                                 "serviceIntegrityDimensions",
-                                JSONObject().put("poToken", tokens!!.playerPoToken)
+                                JSONObject().put("poToken", playerPot)
                             )
                         }
                     }

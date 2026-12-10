@@ -21,11 +21,39 @@ object CipherDecipherer {
 
     private enum class SigOpType { SWAP, REVERSE, SPLICE }
     private data class SigOperation(val op: SigOpType, val arg: Int)
+
+    private data class TopLevelStatement(
+        val pos: Int,
+        val text: String
+    )
+
+    private data class LookupTableInfo(
+        val varName: String,
+        val values: List<String>,
+        val statement: String
+    )
+
+    private data class ModernSigSolver(
+        val fnName: String,
+        val arg1: Int,
+        val arg2: Int,
+        val prelude: String
+    )
+
+    private data class ModernNSolver(
+        val fnName: String,
+        val arg1: Int,
+        val arg2: Int,
+        val prelude: String
+    )
+
     private data class CipheredPlayerCache(
         val sigOps: List<SigOperation>?,
+        val modernSig: ModernSigSolver?,
         val sigJsSnippet: String?,
         val sigParam: String?,
         val sigBody: String?,
+        val modernN: ModernNSolver?,
         val nFnParam: String?,
         val nFnBody: String?,
         val nPrelude: String?,
@@ -47,22 +75,32 @@ object CipherDecipherer {
 
     private const val WEB_USER_AGENT = InnerTubeConstants.WATCH_WEB_USER_AGENT
 
-    private const val RHINO_GLOBAL_SHIM =
-        "var window=this,self=this,globalThis=this,navigator={userAgent:'Mozilla/5.0',language:'en-US'},document={cookie:''},location={href:'https://www.youtube.com/',hostname:'www.youtube.com',protocol:'https:'};"
+    private val PLAYER_ID_REGEX = Regex("""(?:\\/|/)s(?:\\/|/)player(?:\\/|/)([a-zA-Z0-9_-]+)(?:\\/|/)""")
+
+    private const val RHINO_SAFE_SHIM =
+        "var window=this,self=this,globalThis=this,g=this;" +
+            "var console={log:function(){},warn:function(){},error:function(){}};" +
+            "var setTimeout=function(){return 0;},clearTimeout=function(){};" +
+            "var navigator={userAgent:'Mozilla/5.0',language:'en-US',platform:'Win32',languages:['en-US','en']};" +
+            "var document={cookie:'',URL:'https://www.youtube.com/',domain:'www.youtube.com'};" +
+            "var location={href:'https://www.youtube.com/',hostname:'www.youtube.com',protocol:'https:',origin:'https://www.youtube.com'};"
 
     private val JS_BUILTINS = setOf(
-        "Array", "Boolean", "Date", "Error", "EvalError", "Function", "Infinity", "JSON", "Math",
-        "NaN", "Number", "Object", "RangeError", "ReferenceError", "RegExp", "String", "SyntaxError",
-        "TypeError", "URIError", "decodeURI", "decodeURIComponent", "encodeURI", "encodeURIComponent",
-        "escape", "eval", "isFinite", "isNaN", "parseFloat", "parseInt", "undefined", "unescape",
-        "arguments", "this", "window", "self", "globalThis", "navigator", "document", "location",
+        "Array", "ArrayBuffer", "Boolean", "DataView", "Date", "Error", "EvalError", "Function",
+        "Infinity", "Int8Array", "Int16Array", "Int32Array", "JSON", "Math", "NaN", "Number",
+        "Object", "Promise", "RangeError", "ReferenceError", "RegExp", "Set", "Map", "String",
+        "SyntaxError", "TextDecoder", "TextEncoder", "TypeError", "URIError", "Uint8Array",
+        "Uint16Array", "Uint32Array", "atob", "btoa", "decodeURI", "decodeURIComponent",
+        "encodeURI", "encodeURIComponent", "escape", "eval", "isFinite", "isNaN", "parseFloat",
+        "parseInt", "undefined", "unescape", "arguments", "this", "window", "self", "globalThis",
+        "g", "navigator", "document", "location", "setTimeout", "clearTimeout", "console",
         "if", "else", "for", "while", "do", "switch", "case", "default", "break", "continue",
         "return", "try", "catch", "finally", "throw", "var", "let", "const", "function", "new",
         "typeof", "instanceof", "void", "delete", "in", "of", "true", "false", "null", "length",
         "split", "join", "reverse", "splice", "slice", "push", "pop", "shift", "unshift", "indexOf",
         "lastIndexOf", "charAt", "charCodeAt", "fromCharCode", "replace", "match", "test", "toString",
         "valueOf", "concat", "map", "filter", "reduce", "forEach", "some", "every", "floor", "ceil",
-        "round", "abs", "pow", "min", "max", "imul", "setTimeout", "clearTimeout", "console"
+        "round", "abs", "pow", "min", "max", "imul", "call", "apply", "bind", "prototype"
     )
 
     private suspend fun fetchText(httpClient: OkHttpClient, url: String): String = withContext(Dispatchers.IO) {
@@ -71,6 +109,543 @@ object CipherDecipherer {
             if (!resp.isSuccessful) throw IOException("Fetch failed (${resp.code}) for $url")
             resp.body?.string() ?: ""
         }
+    }
+
+    private fun extractLookupTable(js: String): LookupTableInfo? {
+        val head = js.take(minOf(js.length, 320_000))
+        val pat = Regex("""([a-zA-Z_$][a-zA-Z0-9_$]{0,6})\s*=\s*(['"])((?:\\.|(?!\2).){40,})\2\.split\(\s*(['"])([^'"]{1,4})\4\s*\)""")
+        for (m in pat.findAll(head)) {
+            val varName = m.groupValues[1]
+            val raw = m.groupValues[3]
+            val delim = m.groupValues[5]
+            val parts = raw.split(delim)
+            if (parts.size >= 8 && ("signatureCipher" in parts || ("split" in parts && "undefined" in parts))) {
+                val q1 = m.groupValues[2]
+                val q2 = m.groupValues[4]
+                return LookupTableInfo(
+                    varName = varName,
+                    values = parts,
+                    statement = "var $varName=$q1$raw$q1.split($q2$delim$q2);"
+                )
+            }
+        }
+        return null
+    }
+
+    private fun isRegexStart(js: String, slashIdx: Int): Boolean {
+        var j = slashIdx - 1
+        while (j >= 0 && js[j].isWhitespace()) j--
+        if (j < 0) return true
+        val prev = js[j]
+        if (prev in charArrayOf(
+                '(', '[', '{', ',', ';', ':', '=', '!', '&', '|', '?', '+', '-', '*', '%', '^', '~', '<', '>'
+            )
+        ) {
+            return true
+        }
+        if (prev == ')' || prev == ']' || prev == '}') {
+            // Conservatively treat keyword/expression end as non-regex unless right after `;` or statement keyword.
+            return false
+        }
+        // Check preceding keyword (return, throw, case, typeof, void, delete, in, of, else, do, new)
+        val startWord = (j downTo maxOf(0, j - 10)).firstOrNull { idx ->
+            !js[idx].isLetterOrDigit() && js[idx] != '_' && js[idx] != '$'
+        }?.let { it + 1 } ?: maxOf(0, j - 10)
+        val word = js.substring(startWord, j + 1)
+        return word in setOf("return", "throw", "case", "typeof", "void", "delete", "in", "of", "else", "do", "new")
+    }
+
+    /**
+     * Indexes top-level statements inside YouTube's outer `_yt_player` IIFE, respecting strings,
+     * comments, and regex literals so nested locals never leak into dependency resolution.
+     */
+    private fun indexTopLevelStatements(js: String): Map<String, TopLevelStatement> {
+        val map = LinkedHashMap<String, TopLevelStatement>(2048)
+        var i = 0
+        // Enter the outer wrapper `(function(g){` if present at start of bundle.
+        val headSlice = js.take(minOf(js.length, 400))
+        val outerFnMatch = Regex("""(?:var\s+_yt_player\s*=\s*\{\}\s*;?\s*)?\(\s*function\s*\([^)]*\)\s*\{""").find(headSlice)
+        if (outerFnMatch != null) {
+            i = outerFnMatch.range.last + 1
+        }
+
+        var brace = 0
+        var paren = 0
+        var bracket = 0
+        var stmtStart = i
+        val varAssignPat = Regex("""^(?:var|let|const)\s+([a-zA-Z_$][a-zA-Z0-9_$]*)\s*=""")
+        val bareAssignPat = Regex("""^(g\.[a-zA-Z0-9_$]+|[a-zA-Z_$][a-zA-Z0-9_$]*)\s*=""")
+        val fnDeclPat = Regex("""^function\s+([a-zA-Z_$][a-zA-Z0-9_$]*)\s*\(""")
+        val initializedVarPat = Regex("""(?:^var\s+|^let\s+|^const\s+|,)([a-zA-Z_$][a-zA-Z0-9_$]*)\s*=""")
+
+        fun recordStatement(start: Int, endExclusive: Int) {
+            var s = start
+            while (s < endExclusive && (js[s].isWhitespace() || js[s] == ';')) s++
+            if (s >= endExclusive) return
+            val rawStmt = js.substring(s, endExclusive).trim()
+            if (rawStmt.isEmpty()) return
+            val normalized = if (rawStmt.endsWith(";")) rawStmt else "$rawStmt;"
+            val stmt = TopLevelStatement(s, normalized)
+
+            fnDeclPat.find(rawStmt)?.let { m ->
+                map.putIfAbsent(m.groupValues[1], stmt)
+                return
+            }
+            if (rawStmt.startsWith("var ") || rawStmt.startsWith("let ") || rawStmt.startsWith("const ")) {
+                varAssignPat.find(rawStmt)?.let { m ->
+                    map.putIfAbsent(m.groupValues[1], stmt)
+                }
+                // Index ONLY initialized bindings inside `var a,b=1,c=2;` so uninitialized forward
+                // declarations like `var aa,ba,Ag,Cd,Dd;` never shadow actual definitions later.
+                val headPart = extractDepthZeroHeader(rawStmt)
+                for (m in initializedVarPat.findAll(headPart)) {
+                    map.putIfAbsent(m.groupValues[1], stmt)
+                }
+                return
+            }
+            bareAssignPat.find(rawStmt)?.let { m ->
+                map.putIfAbsent(m.groupValues[1], stmt)
+            }
+        }
+
+        while (i < js.length) {
+            val ch = js[i]
+            when (ch) {
+                '\'', '"', '`' -> {
+                    val q = ch
+                    i++
+                    while (i < js.length) {
+                        val c = js[i]
+                        if (c == '\\') {
+                            i += 2
+                        } else if (c == q) {
+                            i++
+                            break
+                        } else {
+                            i++
+                        }
+                    }
+                    continue
+                }
+                '/' -> {
+                    val next = js.getOrNull(i + 1)
+                    if (next == '/') {
+                        val nl = js.indexOf('\n', i + 2)
+                        i = if (nl == -1) js.length else nl + 1
+                        continue
+                    } else if (next == '*') {
+                        val end = js.indexOf("*/", i + 2)
+                        i = if (end == -1) js.length else end + 2
+                        continue
+                    } else if (isRegexStart(js, i)) {
+                        i++
+                        var inClass = false
+                        while (i < js.length) {
+                            val rc = js[i]
+                            if (rc == '\\') {
+                                i += 2
+                            } else if (rc == '[') {
+                                inClass = true
+                                i++
+                            } else if (rc == ']') {
+                                inClass = false
+                                i++
+                            } else if (rc == '/' && !inClass) {
+                                i++
+                                while (i < js.length && js[i].isLetter()) i++
+                                break
+                            } else if (rc == '\n' || rc == '\r') {
+                                break
+                            } else {
+                                i++
+                            }
+                        }
+                        continue
+                    }
+                }
+                '(' -> paren++
+                ')' -> if (paren > 0) paren--
+                '[' -> bracket++
+                ']' -> if (bracket > 0) bracket--
+                '{' -> brace++
+                '}' -> {
+                    if (brace > 0) {
+                        brace--
+                        if (brace == 0 && paren == 0 && bracket == 0) {
+                            // End of block / IIFE or function assignment if followed by ';' or statement start
+                            val peek = js.getOrNull(i + 1)
+                            if (peek == ';' || peek == '\n') {
+                                val endIdx = if (peek == ';') i + 2 else i + 1
+                                recordStatement(stmtStart, endIdx)
+                                stmtStart = endIdx
+                                i = endIdx
+                                continue
+                            }
+                        }
+                    } else if (paren == 0 && bracket == 0) {
+                        // Exiting outer `(function(g){ ... })`
+                        recordStatement(stmtStart, i)
+                        break
+                    }
+                }
+                ';' -> {
+                    if (brace == 0 && paren == 0 && bracket == 0) {
+                        recordStatement(stmtStart, i + 1)
+                        stmtStart = i + 1
+                    }
+                }
+            }
+            i++
+        }
+        return map
+    }
+
+    private fun extractDepthZeroHeader(stmt: String): String {
+        val sb = StringBuilder(minOf(stmt.length, 512))
+        var b = 0
+        var p = 0
+        var br = 0
+        var q: Char? = null
+        var esc = false
+        for (idx in stmt.indices) {
+            val ch = stmt[idx]
+            if (q != null) {
+                if (esc) esc = false
+                else if (ch == '\\') esc = true
+                else if (ch == q) q = null
+                continue
+            }
+            when (ch) {
+                '\'', '"', '`' -> q = ch
+                '{' -> b++
+                '}' -> if (b > 0) b--
+                '(' -> p++
+                ')' -> if (p > 0) p--
+                '[' -> br++
+                ']' -> if (br > 0) br--
+                else -> if (b == 0 && p == 0 && br == 0) sb.append(ch)
+            }
+        }
+        return sb.toString()
+    }
+
+    private fun stripLiteralsAndCommentsForIdentScan(code: String): String {
+        val sb = StringBuilder(code.length)
+        var i = 0
+        while (i < code.length) {
+            val ch = code[i]
+            when (ch) {
+                '\'', '"', '`' -> {
+                    sb.append(' ')
+                    val q = ch
+                    i++
+                    while (i < code.length) {
+                        val c = code[i]
+                        if (c == '\\') i += 2
+                        else if (c == q) { i++; break }
+                        else i++
+                    }
+                }
+                '/' -> {
+                    val next = code.getOrNull(i + 1)
+                    if (next == '/') {
+                        val nl = code.indexOf('\n', i + 2)
+                        i = if (nl == -1) code.length else nl + 1
+                        sb.append(' ')
+                    } else if (next == '*') {
+                        val end = code.indexOf("*/", i + 2)
+                        i = if (end == -1) code.length else end + 2
+                        sb.append(' ')
+                    } else if (isRegexStart(code, i)) {
+                        sb.append(' ')
+                        i++
+                        var inClass = false
+                        while (i < code.length) {
+                            val rc = code[i]
+                            if (rc == '\\') i += 2
+                            else if (rc == '[') { inClass = true; i++ }
+                            else if (rc == ']') { inClass = false; i++ }
+                            else if (rc == '/' && !inClass) {
+                                i++
+                                while (i < code.length && code[i].isLetter()) i++
+                                break
+                            } else if (rc == '\n' || rc == '\r') break
+                            else i++
+                        }
+                    } else {
+                        sb.append(ch)
+                        i++
+                    }
+                }
+                else -> {
+                    sb.append(ch)
+                    i++
+                }
+            }
+        }
+        return sb.toString()
+    }
+
+    private fun extractLocalBindingNames(cleanedCode: String): Set<String> {
+        val locals = HashSet<String>()
+        // Function parameters: function(...) { ... } and catch(e)
+        val paramPat = Regex("""(?:function(?:\s+[a-zA-Z_$][a-zA-Z0-9_$]*)?|catch)\s*\(([^)]*)\)""")
+        for (m in paramPat.findAll(cleanedCode)) {
+            for (rawP in m.groupValues[1].split(',')) {
+                val p = rawP.trim().substringBefore('=').trim()
+                if (p.isNotEmpty() && p.all { it.isLetterOrDigit() || it == '_' || it == '$' }) {
+                    locals.add(p)
+                }
+            }
+        }
+        // Local var/let/const declarations INSIDE function bodies (brace depth >= 1)
+        var brace = 0
+        var i = 0
+        val declKw = Regex("""^(?:var|let|const)(?![a-zA-Z0-9_$])""")
+        val namePat = Regex("""^([a-zA-Z_$][a-zA-Z0-9_$]*)""")
+        while (i < cleanedCode.length) {
+            val ch = cleanedCode[i]
+            if (ch == '{') {
+                brace++
+                i++
+                continue
+            }
+            if (ch == '}') {
+                if (brace > 0) brace--
+                i++
+                continue
+            }
+            if (brace > 0 && (i == 0 || (!cleanedCode[i - 1].isLetterOrDigit() && cleanedCode[i - 1] != '_' && cleanedCode[i - 1] != '$'))) {
+                val kw = declKw.find(cleanedCode, i)
+                if (kw != null && kw.range.first == i) {
+                    var j = kw.range.last + 1
+                    var depthP = 0
+                    var depthB = 0
+                    var depthBr = 0
+                    var expectName = true
+                    while (j < cleanedCode.length) {
+                        val c = cleanedCode[j]
+                        when {
+                            c == '(' -> { depthP++; j++ }
+                            c == ')' -> { if (depthP > 0) depthP--; j++ }
+                            c == '{' -> { depthB++; j++ }
+                            c == '}' -> {
+                                if (depthB > 0) { depthB--; j++ }
+                                else break
+                            }
+                            c == '[' -> { depthBr++; j++ }
+                            c == ']' -> { if (depthBr > 0) depthBr--; j++ }
+                            c == ';' && depthP == 0 && depthB == 0 && depthBr == 0 -> { j++; break }
+                            c == ',' && depthP == 0 && depthB == 0 && depthBr == 0 -> { expectName = true; j++ }
+                            expectName && depthP == 0 && depthB == 0 && depthBr == 0 && !c.isWhitespace() -> {
+                                val nm = namePat.find(cleanedCode, j)
+                                if (nm != null && nm.range.first == j) {
+                                    locals.add(nm.groupValues[1])
+                                    j = nm.range.last + 1
+                                } else {
+                                    j++
+                                }
+                                expectName = false
+                            }
+                            else -> j++
+                        }
+                    }
+                    i = j
+                    continue
+                }
+            }
+            i++
+        }
+        return locals
+    }
+
+    private fun buildPreludeFromIndex(
+        index: Map<String, TopLevelStatement>,
+        lookupTable: LookupTableInfo?,
+        rootNames: List<String>,
+        extraSnippets: List<String> = emptyList(),
+        seedText: String? = null,
+        maxChars: Int = 450_000
+    ): String {
+        val collected = LinkedHashMap<Int, String>()
+        val visited = HashSet<String>()
+        val queue = ArrayDeque<String>()
+        var totalChars = 0
+
+        lookupTable?.let {
+            visited.add(it.varName)
+        }
+
+        val freeIdentRegex =
+            Regex("""(?<![a-zA-Z0-9_$.])(g\.[a-zA-Z0-9_$]{1,16}|[a-zA-Z_$][a-zA-Z0-9_$]{0,16})(?![a-zA-Z0-9_$])""")
+
+        fun enqueueFrom(text: String) {
+            val cleaned = stripLiteralsAndCommentsForIdentScan(text)
+            val locals = extractLocalBindingNames(cleaned)
+            for (m in freeIdentRegex.findAll(cleaned)) {
+                val id = m.groupValues[1]
+                if (id in JS_BUILTINS || id in locals || id in visited) continue
+                // Skip object property keys `{ foo: bar }`
+                var after = m.range.last + 1
+                while (after < cleaned.length && cleaned[after].isWhitespace()) after++
+                if (after < cleaned.length && cleaned[after] == ':') continue
+                queue.add(id)
+            }
+        }
+
+        for (root in rootNames) queue.add(root)
+        seedText?.let(::enqueueFrom)
+        for (extra in extraSnippets) enqueueFrom(extra)
+
+        var limit = 0
+        while (queue.isNotEmpty() && limit < 1500 && totalChars < maxChars) {
+            val id = queue.removeFirst()
+            if (!visited.add(id)) continue
+            val stmt = index[id] ?: continue
+            if (stmt.text.length > 100_000 || totalChars + stmt.text.length > maxChars) continue
+            val existing = collected[stmt.pos]
+            if (existing == null) {
+                val emitted = if (!stmt.text.startsWith("var ") &&
+                    !stmt.text.startsWith("let ") &&
+                    !stmt.text.startsWith("const ") &&
+                    !stmt.text.startsWith("function ") &&
+                    !stmt.text.startsWith("g.")
+                ) {
+                    "var ${stmt.text}"
+                } else {
+                    stmt.text
+                }
+                collected[stmt.pos] = emitted
+                totalChars += emitted.length
+                limit++
+                enqueueFrom(emitted)
+            }
+        }
+
+        return buildString {
+            lookupTable?.let {
+                append(it.statement).append('\n')
+            }
+            for (pos in collected.keys.sorted()) {
+                append(collected[pos]).append('\n')
+            }
+            for (extra in extraSnippets) {
+                append(extra).append('\n')
+            }
+        }
+    }
+
+    private fun findGuardStatements(
+        js: String,
+        bodyOrStmt: String,
+        index: Map<String, TopLevelStatement>
+    ): List<String> {
+        val out = mutableListOf<String>()
+        val guardRegex = Regex("""typeof\s+([a-zA-Z_$][a-zA-Z0-9_$]*)\s*===\s*(?:"undefined"|'undefined'|[a-zA-Z_$][a-zA-Z0-9_$]*\[\d+\])""")
+        for (m in guardRegex.findAll(bodyOrStmt)) {
+            val guardVar = m.groupValues[1]
+            if (guardVar in JS_BUILTINS) continue
+            val indexed = index[guardVar]?.text
+            if (indexed != null && indexed.length < 256) {
+                val normalized = if (indexed.startsWith("var ")) indexed else "var $indexed"
+                out.add(normalized)
+            } else {
+                val rawMatch = Regex("""(?:^|[;,\n])\s*(?:var\s+)?${Regex.escape(guardVar)}\s*=\s*(-?\d+)\s*;""").find(js)
+                if (rawMatch != null) {
+                    out.add("var $guardVar=${rawMatch.groupValues[1]};")
+                } else {
+                    out.add("var $guardVar=1;")
+                }
+            }
+        }
+        return out
+    }
+
+    private fun extractModernSigFn(
+        js: String,
+        index: Map<String, TopLevelStatement>,
+        lookupTable: LookupTableInfo?
+    ): ModernSigSolver? {
+        val alrPat = Regex("""\.set\(\s*"alr"\s*,\s*"yes"\s*\)\s*;""")
+        val callPat = Regex("""[a-zA-Z_$][a-zA-Z0-9_$]*\s*&&\s*\(\s*[a-zA-Z_$][a-zA-Z0-9_$]*\s*=\s*([a-zA-Z_$][a-zA-Z0-9_$]{1,12})\s*\(\s*(\d+)\s*,\s*(\d+)\s*,""")
+        for (alr in alrPat.findAll(js)) {
+            val windowEnd = minOf(js.length, alr.range.last + 700)
+            val window = js.substring(alr.range.last, windowEnd)
+            val m = callPat.find(window) ?: continue
+            val fnName = m.groupValues[1]
+            val arg1 = m.groupValues[2].toIntOrNull() ?: continue
+            val arg2 = m.groupValues[3].toIntOrNull() ?: continue
+            val fnStmt = index[fnName]?.text ?: continue
+            val guards = findGuardStatements(js, fnStmt, index)
+            val prelude = buildPreludeFromIndex(
+                index = index,
+                lookupTable = lookupTable,
+                rootNames = listOf(fnName),
+                extraSnippets = guards
+            )
+            return ModernSigSolver(fnName, arg1, arg2, prelude)
+        }
+        return null
+    }
+
+    private fun extractModernNFn(
+        js: String,
+        index: Map<String, TopLevelStatement>,
+        lookupTable: LookupTableInfo?
+    ): ModernNSolver? {
+        if (lookupTable != null) {
+            val tbl = Regex.escape(lookupTable.varName)
+            val xorPat = Regex(
+                """([a-zA-Z_$][a-zA-Z0-9_$]{1,12})\(\s*(\d+)\s*,\s*(?:[a-zA-Z_$][a-zA-Z0-9_$]*\^(\d+)|(\d+)\^[a-zA-Z_$][a-zA-Z0-9_$]*)\s*,\s*[a-zA-Z_$][a-zA-Z0-9_$]*\s*\)\s*[;,][^;]{0,80}?\[\s*$tbl\[\s*(?:[a-zA-Z_$][a-zA-Z0-9_$]*\^(\d+)|(\d+)\^[a-zA-Z_$][a-zA-Z0-9_$]*)\s*\]\s*\]\s*\(\s*$tbl\[\s*(?:[a-zA-Z_$][a-zA-Z0-9_$]*\^(\d+)|(\d+)\^[a-zA-Z_$][a-zA-Z0-9_$]*)\s*\]"""
+            )
+            for (m in xorPat.findAll(js)) {
+                val fnName = m.groupValues[1]
+                val arg1 = m.groupValues[2].toIntOrNull() ?: continue
+                val c1 = (m.groupValues[3].ifEmpty { m.groupValues[4] }).toIntOrNull() ?: continue
+                val c2 = (m.groupValues[5].ifEmpty { m.groupValues[6] }).toIntOrNull() ?: continue
+                val c3 = (m.groupValues[7].ifEmpty { m.groupValues[8] }).toIntOrNull() ?: continue
+
+                var solvedF: Int? = null
+                val values = lookupTable.values
+                for (setIdx in values.indices) {
+                    if (values[setIdx] == "set") {
+                        val candidateF = setIdx xor c2
+                        if (values.getOrNull(candidateF xor c3) == "n") {
+                            solvedF = candidateF
+                            break
+                        }
+                    }
+                }
+                val f = solvedF ?: continue
+                val arg2 = f xor c1
+                val fnStmt = index[fnName]?.text ?: continue
+                val guards = findGuardStatements(js, fnStmt, index)
+                val prelude = buildPreludeFromIndex(
+                    index = index,
+                    lookupTable = lookupTable,
+                    rootNames = listOf(fnName),
+                    extraSnippets = guards
+                )
+                return ModernNSolver(fnName, arg1, arg2, prelude)
+            }
+        }
+
+        // Direct 3-argument call setting "n" without XOR indirection
+        val direct3Pat = Regex(
+            """([a-zA-Z_$][a-zA-Z0-9_$]{1,12})\(\s*(\d+)\s*,\s*(\d+)\s*,\s*[a-zA-Z_$][a-zA-Z0-9_$]*\s*\)\s*;[^;]{0,80}?\(\s*"n"\s*,"""
+        )
+        direct3Pat.find(js)?.let { m ->
+            val fnName = m.groupValues[1]
+            val arg1 = m.groupValues[2].toIntOrNull()
+            val arg2 = m.groupValues[3].toIntOrNull()
+            val fnStmt = index[fnName]?.text
+            if (arg1 != null && arg2 != null && fnStmt != null) {
+                val guards = findGuardStatements(js, fnStmt, index)
+                val prelude = buildPreludeFromIndex(index, lookupTable, listOf(fnName), guards)
+                return ModernNSolver(fnName, arg1, arg2, prelude)
+            }
+        }
+        return null
     }
 
     private fun extractSigOps(js: String): List<SigOperation> {
@@ -114,7 +689,11 @@ object CipherDecipherer {
         return ops
     }
 
-    private fun extractSigFallback(js: String): Triple<String, String, String>? {
+    private fun extractSigFallback(
+        js: String,
+        index: Map<String, TopLevelStatement>,
+        lookupTable: LookupTableInfo?
+    ): Triple<String, String, String>? {
         val candidates = listOf(
             Regex("""\b([a-zA-Z0-9_$]{2,})\s*=\s*function\s*\(([a-zA-Z_$][a-zA-Z0-9_$]*)\)\s*\{[^}]*\.split\s*\(\s*""\s*\)[^}]*\.join\s*\(\s*""\s*\)"""),
             Regex("""function\s+([a-zA-Z0-9_$]{2,})\s*\(([a-zA-Z_$][a-zA-Z0-9_$]*)\)\s*\{[^}]*\.split\s*\(\s*""\s*\)[^}]*\.join\s*\(\s*""\s*\)"""),
@@ -124,7 +703,8 @@ object CipherDecipherer {
             val m = pat.find(js) ?: continue
             val fnName = m.groupValues[1]
             val fnDef = findNamedFunction(js, fnName) ?: continue
-            val prelude = buildDependencyPrelude(js, fnDef.second)
+            val guards = findGuardStatements(js, fnDef.second, index)
+            val prelude = buildPreludeFromIndex(index, lookupTable, listOf(fnName), guards)
             return Triple(fnDef.first, fnDef.second, prelude)
         }
         return null
@@ -179,7 +759,7 @@ object CipherDecipherer {
     private fun findBalancedBraceBody(js: String, openBraceIdx: Int): String? =
         findBalancedDelimited(js, openBraceIdx, '{', '}')
 
-    private fun findNamedFunction(js: String, fnName: String): Pair<String, String>? {
+    private fun findNamedFunction(js: String, fnName: String): Triple<String, String, String>? {
         val escapedName = Regex.escape(fnName)
         val headerRegexes = listOf(
             Regex("""(?:var|let|const)?\s*$escapedName\s*=\s*function\s*\(([a-zA-Z_$][a-zA-Z0-9_$]*)\)\s*\{"""),
@@ -189,7 +769,7 @@ object CipherDecipherer {
             val match = regex.find(js) ?: continue
             val param = match.groupValues[1]
             val body = findBalancedBraceBody(js, match.range.last) ?: continue
-            return param to body
+            return Triple(fnName, param, body)
         }
         return null
     }
@@ -203,8 +783,7 @@ object CipherDecipherer {
         return candidate.takeIf { Regex("""^[a-zA-Z_$][a-zA-Z0-9_$]*$""").matches(it) }
     }
 
-    private fun extractNFn(js: String): Pair<String, String>? {
-        // 1. Direct & array-mapped call sites in base.js
+    private fun extractNFn(js: String): Triple<String?, String, String>? {
         val directPatterns = listOf(
             Regex("""\.get\("n"\)\)&&\(b=([a-zA-Z0-9_$]+)\([a-zA-Z0-9_$]+\)"""),
             Regex("""[a-z]=([a-zA-Z0-9_$]+)\([a-z]\);[^;]*enhanced_except"""),
@@ -215,7 +794,6 @@ object CipherDecipherer {
             findNamedFunction(js, fnName)?.let { return it }
         }
 
-        // 2. Modern 2025/2026 array-dispatched n-challenge: e.g. c=SDa[0](c)
         val arrayDispatchPatterns = listOf(
             Regex("""\.get\("n"\)\)&&\([a-z]=([a-zA-Z0-9_$]+)\[(\d+)\]\([a-z]\)"""),
             Regex(""""nn"\[\+[^\]]+\][\s\S]{0,120}?([a-zA-Z0-9_$]+)\[(\d+)\]\([a-z]\)""")
@@ -230,7 +808,6 @@ object CipherDecipherer {
             }
         }
 
-        // 3. Structural fallback: walk backward from enhanced_except_ error guard inside base.js
         val eeIdx = js.indexOf("enhanced_except_")
         if (eeIdx > 0) {
             val windowStart = (eeIdx - 12_000).coerceAtLeast(0)
@@ -239,113 +816,64 @@ object CipherDecipherer {
                 .findAll(window)
                 .toList()
             for (m in fnHeaderMatches.asReversed()) {
+                val fnName = m.groupValues[1].ifEmpty { m.groupValues[2] }.ifBlank { null }
                 val absBraceIdx = windowStart + m.range.last
                 val body = findBalancedBraceBody(js, absBraceIdx) ?: continue
                 if (body.contains("enhanced_except_") && body.contains(".split(")) {
                     val param = m.groupValues[3]
-                    return param to body
+                    return Triple(fnName, param, body)
                 }
             }
         }
         return null
     }
 
-    private fun extractStatementEnd(js: String, startIdx: Int): Int? {
-        var i = startIdx
-        var paren = 0
-        var brace = 0
-        var bracket = 0
-        var quote: Char? = null
-        var escaped = false
-        val limit = minOf(js.length, startIdx + 120_000)
-        while (i < limit) {
-            val ch = js[i]
-            if (quote != null) {
-                if (escaped) escaped = false
-                else if (ch == '\\') escaped = true
-                else if (ch == quote) quote = null
-                i++
-                continue
-            }
-            when (ch) {
-                '\'', '"', '`' -> quote = ch
-                '(' -> paren++
-                ')' -> if (paren > 0) paren--
-                '{' -> brace++
-                '}' -> {
-                    if (brace > 0) brace--
-                    if (paren == 0 && brace == 0 && bracket == 0 && js.getOrNull(i + 1) != ';') {
-                        return i + 1
-                    }
-                }
-                '[' -> bracket++
-                ']' -> if (bracket > 0) bracket--
-                ';' -> if (paren == 0 && brace == 0 && bracket == 0) return i + 1
-            }
-            i++
+    private fun parsePlayerScript(js: String): CipheredPlayerCache {
+        val lookupTable = extractLookupTable(js)
+        val topIndex = indexTopLevelStatements(js)
+
+        val sigOps = runCatching { extractSigOps(js) }.getOrNull()
+        val modernSig = if (sigOps == null) {
+            runCatching { extractModernSigFn(js, topIndex, lookupTable) }.getOrNull()
+        } else null
+        val sigFallback = if (sigOps == null && modernSig == null) {
+            runCatching { extractSigFallback(js, topIndex, lookupTable) }.getOrNull()
+        } else null
+
+        val modernN = runCatching { extractModernNFn(js, topIndex, lookupTable) }.getOrNull()
+        val legacyNFn = if (modernN == null) extractNFn(js) else null
+        val legacyNPrelude = legacyNFn?.let { (fnName, _, body) ->
+            val guards = findGuardStatements(js, body, topIndex)
+            buildPreludeFromIndex(
+                index = topIndex,
+                lookupTable = lookupTable,
+                rootNames = listOfNotNull(fnName),
+                extraSnippets = guards,
+                seedText = body
+            ).takeIf { it.isNotBlank() } ?: guards.joinToString("\n")
         }
-        return null
-    }
 
-    private fun buildDependencyPrelude(js: String, initialBody: String): String {
-        val visited = LinkedHashSet<String>()
-        val declarations = mutableListOf<String>()
-        var totalChars = 0
-        val maxPreludeChars = 180_000
+        val sts = Regex("""(?:signatureTimestamp|sts)\s*:\s*(\d{5,9})""")
+            .find(js)?.groupValues?.get(1)?.take(5)?.toIntOrNull()
 
-        // Extract top-level lookup string split table if present near the start of the player bundle
-        Regex("""(?:var|let|const)\s+([a-zA-Z0-9_$]{1,4})\s*=\s*"[^"]{200,}"\.split\("[^"]{1,4}"\)\s*;""")
-            .find(js.take(minOf(js.length, 250_000)))
-            ?.let { splitTable ->
-                val name = splitTable.groupValues[1]
-                visited.add(name)
-                declarations.add(splitTable.value)
-                totalChars += splitTable.value.length
-            }
-
-        val queue = ArrayDeque<String>()
-        val idRegex = Regex("""\b([a-zA-Z_$][a-zA-Z0-9_$]{1,12})\b""")
-        fun enqueueIds(source: String) {
-            for (m in idRegex.findAll(source)) {
-                val id = m.groupValues[1]
-                if (id !in JS_BUILTINS && id !in visited && id.length <= 12) {
-                    queue.add(id)
-                }
-            }
+        if (sigOps == null && modernSig == null && sigFallback == null &&
+            modernN == null && legacyNFn == null && sts == null
+        ) {
+            throw IllegalStateException("The player challenge format is unsupported.")
         }
-        enqueueIds(initialBody)
 
-        var depthBudget = 0
-        while (queue.isNotEmpty() && depthBudget < 60 && totalChars < maxPreludeChars) {
-            val id = queue.removeFirst()
-            if (!visited.add(id)) continue
-            val esc = Regex.escape(id)
-            val declPattern = Regex("""(?:^|[;,\n])\s*(?:(?:var|let|const)\s+$esc\s*=\s*|function\s+$esc\s*\()""")
-            val match = declPattern.find(js) ?: continue
-            val declStart = match.range.first + (if (js[match.range.first] in charArrayOf(';', ',', '\n')) 1 else 0)
-            var trimmedStart = declStart
-            while (trimmedStart < js.length && js[trimmedStart].isWhitespace()) {
-                trimmedStart++
-            }
-            val stmtEnd = extractStatementEnd(js, trimmedStart) ?: continue
-            val stmt = js.substring(trimmedStart, stmtEnd).trim().let {
-                if (it.endsWith(";")) it else "$it;"
-            }
-            if (stmt.length > 80_000 || totalChars + stmt.length > maxPreludeChars) continue
-            // Ensure var declaration if statement starts with `id=...` without var/function
-            val normalized = if (!stmt.startsWith("var ") && !stmt.startsWith("let ") &&
-                !stmt.startsWith("const ") && !stmt.startsWith("function ")
-            ) {
-                "var $stmt"
-            } else {
-                stmt
-            }
-            declarations.add(normalized)
-            totalChars += normalized.length
-            depthBudget++
-            enqueueIds(normalized)
-        }
-        return declarations.joinToString("\n")
+        return CipheredPlayerCache(
+            sigOps = sigOps,
+            modernSig = modernSig,
+            sigJsSnippet = sigFallback?.third,
+            sigParam = sigFallback?.first,
+            sigBody = sigFallback?.second,
+            modernN = modernN,
+            nFnParam = legacyNFn?.second,
+            nFnBody = legacyNFn?.third,
+            nPrelude = legacyNPrelude,
+            sts = sts
+        )
     }
 
     private suspend fun loadPlayerCache(httpClient: OkHttpClient, playerId: String): CipheredPlayerCache {
@@ -353,28 +881,60 @@ object CipherDecipherer {
             playerCache[playerId]?.let { return it }
         }
         val js = fetchText(httpClient, "https://www.youtube.com/s/player/$playerId/player_ias.vflset/en_US/base.js")
-        val sigOps = runCatching { extractSigOps(js) }.getOrNull()
-        val sigFallback = if (sigOps == null) runCatching { extractSigFallback(js) }.getOrNull() else null
-        val nFn = extractNFn(js)
-        val nPrelude = nFn?.second?.let { runCatching { buildDependencyPrelude(js, it) }.getOrNull() }
-        val sts = Regex("""(?:signatureTimestamp|sts)\s*:\s*(\d{5})""").find(js)?.groupValues?.get(1)?.toIntOrNull()
-        if (sigOps == null && sigFallback == null && nFn == null && sts == null) {
-            throw IllegalStateException("The player challenge format is unsupported.")
-        }
-        val entry = CipheredPlayerCache(
-            sigOps = sigOps,
-            sigJsSnippet = sigFallback?.third,
-            sigParam = sigFallback?.first,
-            sigBody = sigFallback?.second,
-            nFnParam = nFn?.first,
-            nFnBody = nFn?.second,
-            nPrelude = nPrelude,
-            sts = sts
-        )
+        val entry = parsePlayerScript(js)
         cacheMutex.withLock {
             playerCache[playerId] = entry
         }
         return entry
+    }
+
+    /**
+     * Exposed for deterministic JVM verification against live or captured player bundles.
+     */
+    internal fun decipherForTest(
+        playerJs: String,
+        s: String? = null,
+        n: String? = null
+    ): Pair<String?, String?> {
+        val cache = parsePlayerScript(playerJs)
+        val solvedSig = s?.let { sig ->
+            when {
+                cache.sigOps != null -> applySigOps(sig, cache.sigOps)
+                cache.modernSig != null -> evaluateRhinoModernCall(
+                    fnName = cache.modernSig.fnName,
+                    arg1 = cache.modernSig.arg1,
+                    arg2 = cache.modernSig.arg2,
+                    input = sig,
+                    prelude = cache.modernSig.prelude
+                )
+                cache.sigBody != null && cache.sigParam != null -> evaluateRhinoTransform(
+                    input = sig,
+                    paramName = cache.sigParam,
+                    fnBody = cache.sigBody,
+                    prelude = cache.sigJsSnippet
+                )
+                else -> null
+            }
+        }
+        val solvedN = n?.let { nVal ->
+            when {
+                cache.modernN != null -> evaluateRhinoModernCall(
+                    fnName = cache.modernN.fnName,
+                    arg1 = cache.modernN.arg1,
+                    arg2 = cache.modernN.arg2,
+                    input = nVal,
+                    prelude = cache.modernN.prelude
+                )
+                !cache.nFnBody.isNullOrBlank() -> evaluateRhinoTransform(
+                    input = nVal,
+                    paramName = cache.nFnParam?.takeIf { it.isNotBlank() } ?: "a",
+                    fnBody = cache.nFnBody,
+                    prelude = cache.nPrelude
+                )
+                else -> null
+            }
+        }
+        return solvedSig to solvedN
     }
 
     suspend fun getSignatureTimestamp(
@@ -407,6 +967,33 @@ object CipherDecipherer {
         return chars.joinToString("")
     }
 
+    private fun evaluateRhinoModernCall(
+        fnName: String,
+        arg1: Int,
+        arg2: Int,
+        input: String,
+        prelude: String
+    ): String {
+        val rhino = RhinoContext.enter()
+        return try {
+            rhino.optimizationLevel = -1
+            rhino.languageVersion = RhinoContext.VERSION_ES6
+            val scope = rhino.initStandardObjects()
+            val script = buildString {
+                append("(function(){\n")
+                append(RHINO_SAFE_SHIM).append('\n')
+                append(prelude).append('\n')
+                append("return ").append(fnName).append('(')
+                    .append(arg1).append(',').append(arg2).append(',')
+                    .append(JSONObject.quote(input)).append(");\n")
+                append("})();")
+            }
+            rhino.evaluateString(scope, script, "yt-modern-challenge-solver", 1, null)?.toString() ?: ""
+        } finally {
+            RhinoContext.exit()
+        }
+    }
+
     private fun evaluateRhinoTransform(
         input: String,
         paramName: String,
@@ -416,16 +1003,17 @@ object CipherDecipherer {
         val rhino = RhinoContext.enter()
         return try {
             rhino.optimizationLevel = -1
+            rhino.languageVersion = RhinoContext.VERSION_ES6
             val scope = rhino.initStandardObjects()
             val script = buildString {
-                append("(function(){")
-                append(RHINO_GLOBAL_SHIM)
+                append("(function(){\n")
+                append(RHINO_SAFE_SHIM).append('\n')
                 if (!prelude.isNullOrBlank()) {
-                    append('\n').append(prelude).append('\n')
+                    append(prelude).append('\n')
                 }
                 append("return (function(").append(paramName).append("){")
                 append(fnBody)
-                append("})(").append(JSONObject.quote(input)).append(");")
+                append("})(").append(JSONObject.quote(input)).append(");\n")
                 append("})();")
             }
             rhino.evaluateString(scope, script, "yt-challenge-solver", 1, null)?.toString() ?: ""
@@ -439,15 +1027,27 @@ object CipherDecipherer {
         n: String,
         cache: CipheredPlayerCache
     ): String {
-        val body = cache.nFnBody
-        if (body.isNullOrBlank()) throw IllegalStateException("The n challenge could not be resolved.")
         val cacheKey = "$playerId:$n"
         nSolutionMutex.withLock {
             nSolutionCache[cacheKey]?.let { return it }
         }
-        val param = cache.nFnParam?.takeIf { it.isNotBlank() } ?: "a"
-        val result = evaluateRhinoTransform(n, param, body, cache.nPrelude)
-        if (result.isBlank() || result.startsWith("enhanced_except_")) {
+        val result = when {
+            cache.modernN != null -> evaluateRhinoModernCall(
+                fnName = cache.modernN.fnName,
+                arg1 = cache.modernN.arg1,
+                arg2 = cache.modernN.arg2,
+                input = n,
+                prelude = cache.modernN.prelude
+            )
+            !cache.nFnBody.isNullOrBlank() -> evaluateRhinoTransform(
+                input = n,
+                paramName = cache.nFnParam?.takeIf { it.isNotBlank() } ?: "a",
+                fnBody = cache.nFnBody,
+                prelude = cache.nPrelude
+            )
+            else -> throw IllegalStateException("The n challenge could not be resolved.")
+        }
+        if (result.isBlank() || result.startsWith("enhanced_except_") || result == n) {
             throw IllegalStateException("Invalid n challenge result.")
         }
         nSolutionMutex.withLock {
@@ -478,19 +1078,18 @@ object CipherDecipherer {
     }
 
     fun extractPlayerId(playerResponse: JSONObject): String? {
-        val pattern = Regex("""/s/player/([a-zA-Z0-9_-]+)/""")
         playerResponse.optJSONObject("assets")?.optString("js")?.let { js ->
-            pattern.find(js)?.groupValues?.get(1)?.let { return it }
+            PLAYER_ID_REGEX.find(js)?.groupValues?.get(1)?.let { return it }
         }
         val streaming = playerResponse.optJSONObject("streamingData")
         streaming?.optString("hlsManifestUrl")?.let { hls ->
-            pattern.find(hls)?.groupValues?.get(1)?.let { return it }
+            PLAYER_ID_REGEX.find(hls)?.groupValues?.get(1)?.let { return it }
         }
         for (arrayKey in listOf("adaptiveFormats", "formats")) {
             val arr = streaming?.optJSONArray(arrayKey) ?: continue
             for (i in 0 until arr.length()) {
                 val url = arr.optJSONObject(i)?.optString("url") ?: continue
-                pattern.find(url)?.groupValues?.get(1)?.let { return it }
+                PLAYER_ID_REGEX.find(url)?.groupValues?.get(1)?.let { return it }
             }
         }
         return null
@@ -506,7 +1105,7 @@ object CipherDecipherer {
         cachedGlobalPlayerId?.let { return it }
         return runCatching {
             val text = fetchText(httpClient, "https://www.youtube.com/iframe_api")
-            Regex("""/s/player/([a-zA-Z0-9_-]+)/""").find(text)?.groupValues?.get(1)?.also {
+            PLAYER_ID_REGEX.find(text)?.groupValues?.get(1)?.also {
                 cachedGlobalPlayerId = it
             }
         }.getOrNull()
@@ -560,15 +1159,31 @@ object CipherDecipherer {
 
             val builder = httpUrl.newBuilder()
             if (isCiphered) {
+                val cipher = parsedCipher
+                val sVal = cipher.s
                 val signature = when {
-                    cache.sigOps != null -> applySigOps(parsedCipher!!.s!!, cache.sigOps)
+                    cache.sigOps != null -> applySigOps(sVal, cache.sigOps)
+                    cache.modernSig != null -> runCatching {
+                        evaluateRhinoModernCall(
+                            fnName = cache.modernSig.fnName,
+                            arg1 = cache.modernSig.arg1,
+                            arg2 = cache.modernSig.arg2,
+                            input = sVal,
+                            prelude = cache.modernSig.prelude
+                        )
+                    }.getOrNull().orEmpty()
                     cache.sigBody != null && cache.sigParam != null -> runCatching {
-                        evaluateRhinoTransform(parsedCipher!!.s!!, cache.sigParam, cache.sigBody, cache.sigJsSnippet)
+                        evaluateRhinoTransform(
+                            input = sVal,
+                            paramName = cache.sigParam,
+                            fnBody = cache.sigBody,
+                            prelude = cache.sigJsSnippet
+                        )
                     }.getOrNull().orEmpty()
                     else -> ""
                 }
                 if (signature.isEmpty()) return null
-                builder.setQueryParameter(parsedCipher!!.sp, signature)
+                builder.setQueryParameter(cipher.sp, signature)
             }
             if (nParam != null) {
                 val solved = runCatching { solveNParam(pid, nParam, cache) }.getOrNull()

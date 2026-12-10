@@ -87,8 +87,9 @@ class InnerTubeClient(
         private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
         private val API_KEY_REGEX = Regex(""""INNERTUBE_API_KEY"\s*:\s*"(AIza[0-9A-Za-z_-]{20,})"""")
         private val VISITOR_DATA_REGEX = Regex(""""(?:VISITOR_DATA|visitorData)"\s*:\s*"([^"]{10,})"""")
-        private val PLAYER_ID_REGEX = Regex("""/s/player/([a-zA-Z0-9_-]+)/""")
-        private val STS_REGEX = Regex(""""(?:STS|signatureTimestamp)"\s*:\s*(\d{5})""")
+        private val SW_VISITOR_DATA_REGEX = Regex(""""(Cg[st][A-Za-z0-9_%=-]{10,})"""")
+        private val PLAYER_ID_REGEX = Regex("""(?:\\/|/)s(?:\\/|/)player(?:\\/|/)([a-zA-Z0-9_-]+)(?:\\/|/)""")
+        private val STS_REGEX = Regex(""""(?:STS|signatureTimestamp)"\s*:\s*(\d{5,9})""")
     }
 
     fun cachedBootstrapSnapshot(): InnerTubeBootstrap = cachedBootstrap
@@ -110,11 +111,25 @@ class InnerTubeClient(
         }
     }
 
+    private fun normalizeVisitorData(raw: String?): String? {
+        val cleaned = raw?.trim()?.takeIf { it.length >= 10 } ?: return null
+        val unescaped = cleaned
+            .replace("\\u003d", "=", ignoreCase = true)
+            .replace("\\u0026", "&", ignoreCase = true)
+        return if ('%' in unescaped) {
+            runCatching { java.net.URLDecoder.decode(unescaped, "UTF-8") }.getOrDefault(unescaped)
+        } else {
+            unescaped
+        }
+    }
+
     private fun parseBootstrapFromText(text: String, base: InnerTubeBootstrap): InnerTubeBootstrap {
         val apiKey = API_KEY_REGEX.find(text)?.groupValues?.get(1) ?: base.apiKey
-        val visitor = VISITOR_DATA_REGEX.find(text)?.groupValues?.get(1) ?: base.visitorData
+        val parsedVisitor = VISITOR_DATA_REGEX.find(text)?.groupValues?.get(1)
+            ?: SW_VISITOR_DATA_REGEX.find(text)?.groupValues?.get(1)
+        val visitor = normalizeVisitorData(parsedVisitor) ?: base.visitorData
         val playerId = PLAYER_ID_REGEX.find(text)?.groupValues?.get(1) ?: base.playerId
-        val sts = STS_REGEX.find(text)?.groupValues?.get(1)?.toIntOrNull() ?: base.sts
+        val sts = STS_REGEX.find(text)?.groupValues?.get(1)?.take(5)?.toIntOrNull() ?: base.sts
         return InnerTubeBootstrap(
             apiKey = apiKey,
             visitorData = visitor,

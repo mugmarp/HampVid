@@ -1,43 +1,38 @@
 package com.hamp.vid.data.innertube
 
-import android.annotation.SuppressLint
 import android.content.Context
-import android.net.Uri
-import android.os.Build
 import android.util.Log
-import android.view.View
-import android.webkit.ConsoleMessage
-import android.webkit.CookieManager
-import android.webkit.JavascriptInterface
-import android.webkit.RenderProcessGoneDetail
-import android.webkit.WebChromeClient
-import android.webkit.WebResourceRequest
-import android.webkit.WebResourceResponse
-import android.webkit.WebSettings
-import android.webkit.WebView
-import android.webkit.WebViewClient
-import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
-import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
-import java.io.ByteArrayInputStream
-import java.util.UUID
-import java.util.concurrent.ConcurrentHashMap
+import org.mozilla.javascript.Context as RhinoContext
+import org.mozilla.javascript.Function as RhinoFunction
+import org.mozilla.javascript.NativeArray
+import org.mozilla.javascript.Scriptable
+import org.mozilla.javascript.ScriptableObject
+import org.mozilla.javascript.Undefined
+import java.security.SecureRandom
+import java.util.Base64
+import java.util.PriorityQueue
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 
+/**
+ * Generates BotGuard / WebPO Proof-of-Origin tokens using an in-process Mozilla Rhino VM
+ * with zero WebView / Chromium renderer dependency.
+ */
 class AndroidBotGuardPoTokenProvider(
-    context: Context,
+    @Suppress("UNUSED_PARAMETER") context: Context? = null,
     private val httpClient: OkHttpClient
 ) : PoTokenProvider {
 
-    private val appContext = context.applicationContext
     private val sessionMutex = Mutex()
 
     @Volatile
@@ -49,106 +44,224 @@ class AndroidBotGuardPoTokenProvider(
     @Volatile
     private var lastFailureAt: Long = 0L
 
+    @Volatile
+    private var cachedWaaApiKey: String? = null
+
     private data class BgChallenge(
         val program: String,
         val globalName: String,
-        val interpreterUrl: String
+        val interpreterUrl: String? = null,
+        val inlineInterpreterJs: String? = null,
+        val interpreterArgs: List<Any?> = emptyList()
     )
 
     private data class IntegrityTokenResult(
-        val integrityToken: String,
+        val integrityToken: String?,
         val estimatedTtlMs: Long,
         val fallbackToken: String?
     )
 
+    private data class TimerTask(
+        val id: Int,
+        val runAtMs: Long,
+        val seq: Long,
+        val intervalMs: Long?,
+        val fn: RhinoFunction,
+        val args: Array<Any?>
+    ) : Comparable<TimerTask> {
+        override fun compareTo(other: TimerTask): Int {
+            val timeCmp = runAtMs.compareTo(other.runAtMs)
+            return if (timeCmp != 0) timeCmp else seq.compareTo(other.seq)
+        }
+    }
+
+    class RhinoRuntime(
+        val scope: ScriptableObject
+    ) {
+        private val microtasks = ArrayDeque<Pair<RhinoFunction, Array<Any?>>>()
+        private val timers = PriorityQueue<TimerTask>()
+        private val cancelledIds = HashSet<Int>()
+        private val nextTimerId = AtomicInteger(1)
+        private val seqCounter = AtomicLong(0L)
+        private val startNano = System.nanoTime()
+        private val startWallMs = System.currentTimeMillis().toDouble()
+        private val secureRandom = SecureRandom()
+
+        fun perfNowMs(): Double = (System.nanoTime() - startNano) / 1_000_000.0
+        fun timeOriginMs(): Double = startWallMs
+
+        fun randomBytes(length: Int): IntArray {
+            val safeLen = length.coerceIn(0, 65_536)
+            val bytes = ByteArray(safeLen)
+            secureRandom.nextBytes(bytes)
+            return IntArray(safeLen) { bytes[it].toInt() and 0xFF }
+        }
+
+        fun encodeUtf8(text: String?): IntArray {
+            val bytes = (text ?: "").toByteArray(Charsets.UTF_8)
+            return IntArray(bytes.size) { bytes[it].toInt() and 0xFF }
+        }
+
+        fun decodeUtf8(values: Any?): String {
+            val bytes = extractByteArray(values)
+            return String(bytes, Charsets.UTF_8)
+        }
+
+        fun atob(encoded: String?): String {
+            val clean = (encoded ?: "").replace("\\s+".toRegex(), "")
+            val padded = when (clean.length % 4) {
+                2 -> "$clean=="
+                3 -> "$clean="
+                else -> clean
+            }
+            val bytes = Base64.getDecoder().decode(padded)
+            return String(bytes, Charsets.ISO_8859_1)
+        }
+
+        fun btoa(binary: String?): String {
+            val bytes = (binary ?: "").toByteArray(Charsets.ISO_8859_1)
+            return Base64.getEncoder().encodeToString(bytes)
+        }
+
+        fun extractByteArray(jsValue: Any?): ByteArray {
+            if (jsValue is ByteArray) return jsValue
+            if (jsValue is IntArray) return ByteArray(jsValue.size) { jsValue[it].toByte() }
+            if (jsValue is Scriptable) {
+                val lenVal = ScriptableObject.getProperty(jsValue, "length")
+                if (lenVal is Number) {
+                    val len = lenVal.toInt().coerceIn(0, 1_048_576)
+                    val out = ByteArray(len)
+                    for (i in 0 until len) {
+                        val item = ScriptableObject.getProperty(jsValue, i)
+                        if (item is Number) {
+                            out[i] = (item.toInt() and 0xFF).toByte()
+                        }
+                    }
+                    return out
+                }
+            }
+            return ByteArray(0)
+        }
+
+        fun queueMicrotask(fn: Any?) {
+            if (fn is RhinoFunction) {
+                microtasks.addLast(fn to emptyArray())
+            }
+        }
+
+        fun setTimer(fn: Any?, delayMs: Double, repeat: Boolean, jsArgs: Any?): Int {
+            val id = nextTimerId.getAndIncrement()
+            if (fn !is RhinoFunction) return id
+            val clampedDelay = delayMs.toLong().coerceIn(0L, 60_000L)
+            val argArray: Array<Any?> = if (jsArgs is Scriptable) {
+                val lenVal = ScriptableObject.getProperty(jsArgs, "length")
+                val len = if (lenVal is Number) lenVal.toInt().coerceIn(0, 32) else 0
+                Array(len) { idx -> ScriptableObject.getProperty(jsArgs, idx) }
+            } else {
+                emptyArray()
+            }
+            timers.add(
+                TimerTask(
+                    id = id,
+                    runAtMs = System.currentTimeMillis() + clampedDelay,
+                    seq = seqCounter.incrementAndGet(),
+                    intervalMs = if (repeat) maxOf(1L, clampedDelay) else null,
+                    fn = fn,
+                    args = argArray
+                )
+            )
+            return id
+        }
+
+        fun clearTimer(id: Int) {
+            cancelledIds.add(id)
+        }
+
+        fun drainUntil(
+            cx: RhinoContext,
+            timeoutMs: Long = 10_000L,
+            stopWhen: () -> Boolean
+        ) {
+            val deadline = System.currentTimeMillis() + timeoutMs
+            var steps = 0
+            while (!stopWhen() && System.currentTimeMillis() < deadline && steps < 20_000) {
+                if (microtasks.isNotEmpty()) {
+                    val (fn, args) = microtasks.removeFirst()
+                    steps++
+                    runCatching {
+                        fn.call(cx, scope, scope, args)
+                    }.onFailure { err ->
+                        Log.w(TAG, "Rhino microtask error: ${err.message}")
+                    }
+                    continue
+                }
+                while (timers.isNotEmpty() && timers.peek()!!.id in cancelledIds) {
+                    cancelledIds.remove(timers.poll()!!.id)
+                }
+                val nextTimer = timers.peek() ?: break
+                val now = System.currentTimeMillis()
+                if (nextTimer.runAtMs <= now) {
+                    timers.poll()
+                    if (nextTimer.id in cancelledIds) {
+                        cancelledIds.remove(nextTimer.id)
+                        continue
+                    }
+                    steps++
+                    runCatching {
+                        nextTimer.fn.call(cx, scope, scope, nextTimer.args)
+                    }.onFailure { err ->
+                        Log.w(TAG, "Rhino timer error: ${err.message}")
+                    }
+                    nextTimer.intervalMs?.let { interval ->
+                        if (nextTimer.id !in cancelledIds && !stopWhen()) {
+                            timers.add(
+                                nextTimer.copy(
+                                    runAtMs = System.currentTimeMillis() + interval,
+                                    seq = seqCounter.incrementAndGet()
+                                )
+                            )
+                        }
+                    }
+                } else {
+                    val sleepMs = minOf(nextTimer.runAtMs - now, minOf(deadline - now, 15L))
+                    if (sleepMs > 0L) {
+                        Thread.sleep(sleepMs)
+                    }
+                }
+            }
+            // Drain any remaining immediate microtasks queued by callbacks.
+            var postMicro = 0
+            while (microtasks.isNotEmpty() && postMicro < 256) {
+                val (fn, args) = microtasks.removeFirst()
+                postMicro++
+                runCatching { fn.call(cx, scope, scope, args) }
+            }
+        }
+    }
+
     private class WarmBotGuardSession(
         val visitorData: String?,
         val expiresAtMs: Long,
-        val webView: WebView,
-        val bridge: BgJsBridge,
+        val runtime: RhinoRuntime,
         val fallbackToken: String?,
+        val hasMinter: Boolean,
         var streamingPoToken: String?
     ) {
         fun isValid(requestedVisitorData: String?, now: Long): Boolean {
             if (now >= expiresAtMs) return false
             if (!requestedVisitorData.isNullOrBlank() && visitorData != requestedVisitorData) return false
-            return !bridge.rendererDead
-        }
-    }
-
-    private class BgJsBridge {
-        @Volatile
-        var rendererDead: Boolean = false
-
-        @Volatile
-        var snapshotDeferred: CompletableDeferred<Pair<String, Boolean>>? = null
-
-        @Volatile
-        var minterReadyDeferred: CompletableDeferred<Boolean>? = null
-
-        val mintDeferreds = ConcurrentHashMap<String, CompletableDeferred<String>>()
-
-        @JavascriptInterface
-        fun onSnapshotReady(bgResponse: String?, hasMinter: Boolean) {
-            val res = bgResponse.orEmpty()
-            val d = snapshotDeferred
-            if (res.isBlank()) {
-                d?.completeExceptionally(IllegalStateException("BotGuard VM returned an empty response."))
-            } else {
-                d?.complete(res to hasMinter)
-            }
-        }
-
-        @JavascriptInterface
-        fun onSnapshotError(error: String?) {
-            snapshotDeferred?.completeExceptionally(
-                IllegalStateException(error?.takeIf { it.isNotBlank() } ?: "BotGuard VM execution failed.")
-            )
-        }
-
-        @JavascriptInterface
-        fun onMinterReady(ok: Boolean, error: String?) {
-            val d = minterReadyDeferred
-            if (ok) {
-                d?.complete(true)
-            } else {
-                d?.completeExceptionally(
-                    IllegalStateException(error?.takeIf { it.isNotBlank() } ?: "WebPO minter initialization failed.")
-                )
-            }
-        }
-
-        @JavascriptInterface
-        fun onTokenMinted(requestId: String?, token: String?, error: String?) {
-            val id = requestId ?: return
-            val d = mintDeferreds.remove(id) ?: return
-            if (!token.isNullOrBlank()) {
-                d.complete(token)
-            } else {
-                d.completeExceptionally(
-                    IllegalStateException(error?.takeIf { it.isNotBlank() } ?: "PO token minting failed.")
-                )
-            }
-        }
-
-        fun failAll(reason: String) {
-            rendererDead = true
-            val ex = IllegalStateException(reason)
-            snapshotDeferred?.completeExceptionally(ex)
-            minterReadyDeferred?.completeExceptionally(ex)
-            mintDeferreds.values.forEach { it.completeExceptionally(ex) }
-            mintDeferreds.clear()
+            return true
         }
     }
 
     companion object {
         private const val TAG = "HampBotGuard"
         private const val WAA_REQUEST_KEY = "O43z0dpjhgX20SCx4KAo"
-        private const val VIRTUAL_HTML_URL = "https://www.youtube.com/__hampvid_bg.html"
-        private const val VIRTUAL_JS_URL = "https://www.youtube.com/__hampvid_bg.js"
+        private const val DEFAULT_WAA_API_KEY = "AIzaSyDyT5W0Jh49F30Pqqtyfdf7pDLFKLJoAnw"
         private const val FAILURE_COOLDOWN_MS = 15_000L
         private val PROTOBUF_JSON_MEDIA_TYPE = "application/json+protobuf; charset=utf-8".toMediaType()
         private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
+        private val WAA_API_KEY_REGEX = Regex(""""X-Goog-Api-Key"\]="(AIza[0-9A-Za-z_-]{20,})"""")
     }
 
     override fun lastErrorMessage(): String? = lastError
@@ -163,8 +276,8 @@ class AndroidBotGuardPoTokenProvider(
             val now = System.currentTimeMillis()
             val existing = cachedSession?.takeIf { it.isValid(visitorData, now) }
             if (existing != null) {
-                val playerToken = if (!videoId.isNullOrBlank()) {
-                    mintBoundToken(existing, videoId) ?: existing.streamingPoToken ?: existing.fallbackToken
+                val playerToken = if (!videoId.isNullOrBlank() && existing.hasMinter) {
+                    mintBoundToken(existing.runtime, videoId) ?: existing.streamingPoToken ?: existing.fallbackToken
                 } else {
                     existing.streamingPoToken ?: existing.fallbackToken
                 }
@@ -175,10 +288,9 @@ class AndroidBotGuardPoTokenProvider(
                         playerPoToken = playerToken,
                         streamingPoToken = streamingToken,
                         visitorData = existing.visitorData,
-                        source = "botguard-cached"
+                        source = "botguard-rhino-cached"
                     )
                 }
-                destroySession(existing)
                 cachedSession = null
             }
 
@@ -189,19 +301,22 @@ class AndroidBotGuardPoTokenProvider(
             return@withLock runCatching {
                 val created = createWarmSession(visitorData, apiKey, region)
                 cachedSession = created
-                val playerToken = if (!videoId.isNullOrBlank()) {
-                    mintBoundToken(created, videoId) ?: created.streamingPoToken ?: created.fallbackToken
+                val playerToken = if (!videoId.isNullOrBlank() && created.hasMinter) {
+                    mintBoundToken(created.runtime, videoId) ?: created.streamingPoToken ?: created.fallbackToken
                 } else {
                     created.streamingPoToken ?: created.fallbackToken
                 }
                 val streamingToken = created.streamingPoToken ?: created.fallbackToken ?: playerToken
+                if (playerToken.isNullOrBlank() && streamingToken.isNullOrBlank()) {
+                    throw IllegalStateException("BotGuard generated no integrity or fallback PO token.")
+                }
                 lastError = null
                 lastFailureAt = 0L
                 PoTokenBundle(
                     playerPoToken = playerToken,
                     streamingPoToken = streamingToken,
                     visitorData = created.visitorData,
-                    source = "botguard-live"
+                    source = "botguard-rhino"
                 )
             }.getOrElse { err ->
                 lastError = err.message ?: "BotGuard attestation failed."
@@ -218,59 +333,533 @@ class AndroidBotGuardPoTokenProvider(
         region: String
     ): WarmBotGuardSession {
         val challenge = fetchChallenge(visitorData, apiKey, region)
-        val interpreterJs = fetchInterpreterScript(challenge.interpreterUrl)
+        val interpreterJs = challenge.inlineInterpreterJs?.takeIf { it.isNotBlank() }
+            ?: challenge.interpreterUrl?.let { fetchInterpreterScript(it) }
+            ?: throw IllegalStateException("BotGuard challenge missing interpreter script.")
 
-        val bridge = BgJsBridge()
-        val webView = createHeadlessWebView(bridge, interpreterJs)
-        try {
-            val (bgResponse, hasMinter) = runSnapshotInWebView(webView, bridge, challenge)
-            val integrity = requestIntegrityToken(bgResponse)
+        val runtime = createRhinoRuntime(interpreterJs)
+        val (bgResponse, signalReady) = runSnapshotInRhino(runtime, challenge)
+        val waaKey = resolveWaaApiKey()
+        val integrity = requestIntegrityToken(bgResponse, waaKey)
 
-            var streamingPoToken: String? = integrity.fallbackToken
-            if (hasMinter) {
-                val minterOk = initializeMinterInWebView(webView, bridge, integrity.integrityToken)
-                if (minterOk && !visitorData.isNullOrBlank()) {
-                    mintInWebView(webView, bridge, visitorData)?.let {
-                        streamingPoToken = it
-                    }
+        var streamingPoToken: String? = integrity.fallbackToken
+        var minterReady = false
+        if (signalReady && !integrity.integrityToken.isNullOrBlank()) {
+            minterReady = initializeMinterInRhino(runtime, integrity.integrityToken)
+            if (minterReady && !visitorData.isNullOrBlank()) {
+                mintBoundToken(runtime, visitorData)?.let { minted ->
+                    streamingPoToken = minted
                 }
             }
+        }
 
-            val ttlMs = integrity.estimatedTtlMs.coerceIn(60_000L, 12L * 60L * 60L * 1000L)
-            return WarmBotGuardSession(
-                visitorData = visitorData,
-                expiresAtMs = System.currentTimeMillis() + ttlMs - 30_000L,
-                webView = webView,
-                bridge = bridge,
-                fallbackToken = integrity.fallbackToken,
-                streamingPoToken = streamingPoToken
-            )
-        } catch (t: Throwable) {
-            withContext(Dispatchers.Main) {
-                runCatching { webView.destroy() }
+        val ttlMs = integrity.estimatedTtlMs.coerceIn(60_000L, 12L * 60L * 60L * 1000L)
+        return WarmBotGuardSession(
+            visitorData = visitorData,
+            expiresAtMs = System.currentTimeMillis() + ttlMs - 30_000L,
+            runtime = runtime,
+            fallbackToken = integrity.fallbackToken,
+            hasMinter = minterReady,
+            streamingPoToken = streamingPoToken
+        )
+    }
+
+    private suspend fun createRhinoRuntime(interpreterJs: String): RhinoRuntime = withContext(Dispatchers.Default) {
+        val cx = RhinoContext.enter()
+        try {
+            cx.optimizationLevel = -1
+            cx.languageVersion = RhinoContext.VERSION_ES6
+            val scope = cx.initStandardObjects()
+            val runtime = RhinoRuntime(scope)
+            ScriptableObject.putProperty(scope, "__hampHost", RhinoContext.javaToJS(runtime, scope))
+            val envShim = buildRhinoEnvironmentShim()
+            cx.evaluateString(scope, envShim, "hampvid-bg-env.js", 1, null)
+            cx.evaluateString(scope, interpreterJs, "botguard-vm.js", 1, null)
+            runtime.drainUntil(cx, timeoutMs = 150L) { false }
+            runtime
+        } finally {
+            RhinoContext.exit()
+        }
+    }
+
+    private fun buildRhinoEnvironmentShim(): String {
+        val ua = JSONObject.quote(InnerTubeConstants.WATCH_WEB_USER_AGENT)
+        return """
+            (function(global) {
+              global.window = global;
+              global.self = global;
+              global.globalThis = global;
+              if (typeof global.console === 'undefined') {
+                global.console = { log: function(){}, warn: function(){}, error: function(){}, info: function(){}, debug: function(){} };
+              }
+              global.atob = function(s) { return String(__hampHost.atob(String(s || ''))); };
+              global.btoa = function(s) { return String(__hampHost.btoa(String(s || ''))); };
+              global.queueMicrotask = function(fn) { __hampHost.queueMicrotask(fn); };
+              global.setTimeout = function(fn, delay) {
+                var args = Array.prototype.slice.call(arguments, 2);
+                return Number(__hampHost.setTimer(fn, Number(delay || 0), false, args));
+              };
+              global.setInterval = function(fn, delay) {
+                var args = Array.prototype.slice.call(arguments, 2);
+                return Number(__hampHost.setTimer(fn, Number(delay || 16), true, args));
+              };
+              global.clearTimeout = function(id) { __hampHost.clearTimer(Number(id || 0)); };
+              global.clearInterval = function(id) { __hampHost.clearTimer(Number(id || 0)); };
+              if (typeof global.TextEncoder === 'undefined') {
+                global.TextEncoder = function() {};
+                global.TextEncoder.prototype.encode = function(str) {
+                  var raw = __hampHost.encodeUtf8(str == null ? '' : String(str));
+                  var u8 = new Uint8Array(raw.length);
+                  for (var i = 0; i < raw.length; i++) u8[i] = raw[i];
+                  return u8;
+                };
+              }
+              if (typeof global.TextDecoder === 'undefined') {
+                global.TextDecoder = function() {};
+                global.TextDecoder.prototype.decode = function(arr) {
+                  if (!arr) return '';
+                  if (arr instanceof ArrayBuffer) return String(__hampHost.decodeUtf8(new Uint8Array(arr)));
+                  if (ArrayBuffer.isView(arr)) {
+                    return String(__hampHost.decodeUtf8(new Uint8Array(arr.buffer, arr.byteOffset, arr.byteLength)));
+                  }
+                  return String(__hampHost.decodeUtf8(arr));
+                };
+              }
+              if (typeof global.Promise === 'undefined') {
+                var HampPromise = function(executor) {
+                  var state = 0, value, handlers = [];
+                  function resolve(v) {
+                    if (state !== 0) return;
+                    if (v && (typeof v === 'object' || typeof v === 'function')) {
+                      try {
+                        var then = v.then;
+                        if (typeof then === 'function') { then.call(v, resolve, reject); return; }
+                      } catch (e) { reject(e); return; }
+                    }
+                    state = 1; value = v; scheduleDrain();
+                  }
+                  function reject(r) {
+                    if (state !== 0) return;
+                    state = 2; value = r; scheduleDrain();
+                  }
+                  function handle(h) {
+                    if (state === 0) { handlers.push(h); return; }
+                    global.queueMicrotask(function() {
+                      var cb = state === 1 ? h.onFulfilled : h.onRejected;
+                      if (typeof cb !== 'function') {
+                        if (state === 1) h.resolve(value); else h.reject(value);
+                        return;
+                      }
+                      try { h.resolve(cb(value)); } catch (err) { h.reject(err); }
+                    });
+                  }
+                  function scheduleDrain() {
+                    while (handlers.length) handle(handlers.shift());
+                  }
+                  this.then = function(onF, onR) {
+                    return new HampPromise(function(res, rej) {
+                      handle({ onFulfilled: onF, onRejected: onR, resolve: res, reject: rej });
+                    });
+                  };
+                  this['catch'] = function(onR) { return this.then(undefined, onR); };
+                  try { executor(resolve, reject); } catch (ex) { reject(ex); }
+                };
+                HampPromise.resolve = function(v) {
+                  return v instanceof HampPromise ? v : new HampPromise(function(res) { res(v); });
+                };
+                HampPromise.reject = function(r) {
+                  return new HampPromise(function(_, rej) { rej(r); });
+                };
+                HampPromise.all = function(arr) {
+                  return new HampPromise(function(res, rej) {
+                    var list = Array.prototype.slice.call(arr || []);
+                    if (!list.length) { res([]); return; }
+                    var out = new Array(list.length), rem = list.length;
+                    list.forEach(function(item, idx) {
+                      HampPromise.resolve(item).then(function(val) {
+                        out[idx] = val;
+                        if (--rem === 0) res(out);
+                      }, rej);
+                    });
+                  });
+                };
+                global.Promise = HampPromise;
+              }
+              global.crypto = {
+                getRandomValues: function(typedArray) {
+                  if (!typedArray || !typedArray.length) return typedArray;
+                  var rnd = __hampHost.randomBytes(typedArray.length);
+                  for (var i = 0; i < typedArray.length; i++) typedArray[i] = rnd[i];
+                  return typedArray;
+                }
+              };
+              global.performance = {
+                now: function() { return Number(__hampHost.perfNowMs()); },
+                timeOrigin: Number(__hampHost.timeOriginMs()),
+                mark: function(){},
+                measure: function(){},
+                getEntriesByType: function(){ return []; }
+              };
+              global.navigator = {
+                userAgent: $ua,
+                appVersion: '5.0 (Windows)',
+                platform: 'Win32',
+                language: 'en-US',
+                languages: ['en-US', 'en'],
+                hardwareConcurrency: 4,
+                deviceMemory: 8,
+                maxTouchPoints: 0,
+                cookieEnabled: true,
+                onLine: true,
+                webdriver: false,
+                plugins: [],
+                mimeTypes: [],
+                vendor: 'Google Inc.'
+              };
+              global.location = {
+                href: 'https://www.youtube.com/',
+                origin: 'https://www.youtube.com',
+                protocol: 'https:',
+                host: 'www.youtube.com',
+                hostname: 'www.youtube.com',
+                port: '',
+                pathname: '/',
+                search: '',
+                hash: ''
+              };
+              global.screen = {
+                width: 1920,
+                height: 1080,
+                availWidth: 1920,
+                availHeight: 1040,
+                colorDepth: 24,
+                pixelDepth: 24
+              };
+              global.innerWidth = 1920;
+              global.innerHeight = 1080;
+              global.outerWidth = 1920;
+              global.outerHeight = 1080;
+              global.devicePixelRatio = 1;
+              global.history = { length: 1, pushState: function(){}, replaceState: function(){} };
+              var noop = function(){};
+              var fakeEl = function(tag) {
+                return {
+                  tagName: String(tag || 'DIV').toUpperCase(),
+                  style: {},
+                  setAttribute: noop,
+                  getAttribute: function() { return null; },
+                  appendChild: function(c) { return c; },
+                  removeChild: noop,
+                  addEventListener: noop,
+                  removeEventListener: noop,
+                  getContext: function() { return null; },
+                  toDataURL: function() { return ''; },
+                  width: 300,
+                  height: 150
+                };
+              };
+              global.document = {
+                cookie: '',
+                hidden: false,
+                visibilityState: 'visible',
+                URL: 'https://www.youtube.com/',
+                documentURI: 'https://www.youtube.com/',
+                domain: 'www.youtube.com',
+                referrer: '',
+                title: 'YouTube',
+                readyState: 'complete',
+                compatMode: 'CSS1Compat',
+                defaultView: global,
+                head: fakeEl('head'),
+                body: fakeEl('body'),
+                documentElement: fakeEl('html'),
+                createElement: fakeEl,
+                createElementNS: function(_, t) { return fakeEl(t); },
+                getElementsByTagName: function() { return []; },
+                getElementById: function() { return null; },
+                querySelector: function() { return null; },
+                querySelectorAll: function() { return []; },
+                addEventListener: noop,
+                removeEventListener: noop
+              };
+              var eventListeners = {};
+              global.addEventListener = function(type, fn) {
+                if (typeof fn !== 'function') return;
+                var list = eventListeners[type] || (eventListeners[type] = []);
+                if (list.indexOf(fn) === -1) list.push(fn);
+              };
+              global.removeEventListener = function(type, fn) {
+                var list = eventListeners[type];
+                if (!list) return;
+                var idx = list.indexOf(fn);
+                if (idx !== -1) list.splice(idx, 1);
+              };
+              global.dispatchEvent = function(ev) {
+                var type = ev && ev.type;
+                var list = (eventListeners[type] || []).slice();
+                for (var i = 0; i < list.length; i++) {
+                  try { list[i].call(global, ev); } catch (_) {}
+                }
+                return true;
+              };
+              global.postMessage = function(data) {
+                global.queueMicrotask(function() {
+                  global.dispatchEvent({ type: 'message', data: data, origin: 'https://www.youtube.com', source: global });
+                });
+              };
+              if (typeof global.MessageChannel === 'undefined') {
+                global.MessageChannel = function() {
+                  var p1 = { onmessage: null };
+                  var p2 = { onmessage: null };
+                  p1.postMessage = function(msg) {
+                    global.queueMicrotask(function() {
+                      if (typeof p2.onmessage === 'function') p2.onmessage({ data: msg });
+                    });
+                  };
+                  p2.postMessage = function(msg) {
+                    global.queueMicrotask(function() {
+                      if (typeof p1.onmessage === 'function') p1.onmessage({ data: msg });
+                    });
+                  };
+                  this.port1 = p1;
+                  this.port2 = p2;
+                };
+              }
+              global.requestAnimationFrame = function(cb) {
+                return global.setTimeout(function() { cb(global.performance.now()); }, 16);
+              };
+              global.cancelAnimationFrame = function(id) { global.clearTimeout(id); };
+              global.matchMedia = function(q) {
+                return { matches: false, media: String(q || ''), addListener: noop, removeListener: noop };
+              };
+            })(this);
+        """.trimIndent()
+    }
+
+    private suspend fun runSnapshotInRhino(
+        runtime: RhinoRuntime,
+        challenge: BgChallenge
+    ): Pair<String, Boolean> = withContext(Dispatchers.Default) {
+        val cx = RhinoContext.enter()
+        try {
+            cx.optimizationLevel = -1
+            cx.languageVersion = RhinoContext.VERSION_ES6
+            val scope = runtime.scope
+            ScriptableObject.deleteProperty(scope, "__hampSnapshotDone")
+            ScriptableObject.deleteProperty(scope, "__hampSnapshotResp")
+            ScriptableObject.deleteProperty(scope, "__hampSnapshotErr")
+            ScriptableObject.deleteProperty(scope, "__hampWebPoSignals")
+
+            val fArgJson = challenge.interpreterArgs.getOrNull(0)?.let(::toJsLiteral) ?: "undefined"
+            val qArgJson = challenge.interpreterArgs.getOrNull(1)?.let(::toJsLiteral) ?: "undefined"
+            val runnerScript = """
+                (function() {
+                  window.__hampSnapshotDone = false;
+                  window.__hampSnapshotResp = null;
+                  window.__hampSnapshotErr = null;
+                  window.__hampWebPoSignals = [];
+                  try {
+                    var globalName = ${JSONObject.quote(challenge.globalName)};
+                    var program = ${JSONObject.quote(challenge.program)};
+                    var bgObj = window[globalName];
+                    if (!bgObj) {
+                      window.__hampSnapshotErr = 'BotGuard global not initialized: ' + globalName;
+                      window.__hampSnapshotDone = true;
+                      return;
+                    }
+                    var runner = bgObj.a || bgObj.bg || (typeof bgObj === 'function' ? bgObj : null);
+                    if (typeof runner !== 'function') {
+                      window.__hampSnapshotErr = 'BotGuard runner entrypoint missing';
+                      window.__hampSnapshotDone = true;
+                      return;
+                    }
+                    var signals = window.__hampWebPoSignals;
+                    runner.call(
+                      bgObj,
+                      program,
+                      function(vmArg) {
+                        try {
+                          var snapshotFn = typeof vmArg === 'function'
+                            ? vmArg
+                            : (Array.isArray(vmArg) ? vmArg[0] : (vmArg && vmArg.a));
+                          if (typeof snapshotFn !== 'function') {
+                            window.__hampSnapshotErr = 'BotGuard asyncSnapshotFunction unavailable';
+                            window.__hampSnapshotDone = true;
+                            return;
+                          }
+                          snapshotFn(
+                            function(bgResponse) {
+                              window.__hampSnapshotResp = bgResponse == null ? '' : String(bgResponse);
+                              window.__hampSnapshotDone = true;
+                            },
+                            [{}, undefined, signals, undefined]
+                          );
+                        } catch (innerErr) {
+                          window.__hampSnapshotErr = String(innerErr);
+                          window.__hampSnapshotDone = true;
+                        }
+                      },
+                      true,
+                      undefined,
+                      function() {},
+                      [[], signals],
+                      $fArgJson,
+                      $qArgJson
+                    );
+                  } catch (outerErr) {
+                    window.__hampSnapshotErr = String(outerErr);
+                    window.__hampSnapshotDone = true;
+                  }
+                })();
+            """.trimIndent()
+
+            cx.evaluateString(scope, runnerScript, "hampvid-bg-snapshot.js", 1, null)
+            runtime.drainUntil(cx, timeoutMs = 12_000L) {
+                ScriptableObject.getProperty(scope, "__hampSnapshotDone") == true
             }
-            throw t
+
+            val done = ScriptableObject.getProperty(scope, "__hampSnapshotDone") == true
+            val errObj = ScriptableObject.getProperty(scope, "__hampSnapshotErr")
+            if (errObj != null && errObj !is Undefined) {
+                throw IllegalStateException(errObj.toString())
+            }
+            if (!done) {
+                throw IllegalStateException("Timed out executing BotGuard VM snapshot in Rhino.")
+            }
+            val resp = ScriptableObject.getProperty(scope, "__hampSnapshotResp")?.toString().orEmpty()
+            if (resp.isBlank()) {
+                throw IllegalStateException("BotGuard VM returned an empty response.")
+            }
+            val signals = ScriptableObject.getProperty(scope, "__hampWebPoSignals")
+            val hasSignalFn = signals is Scriptable &&
+                ScriptableObject.getProperty(signals, 0) is RhinoFunction
+            resp to hasSignalFn
+        } finally {
+            RhinoContext.exit()
+        }
+    }
+
+    private suspend fun initializeMinterInRhino(
+        runtime: RhinoRuntime,
+        integrityToken: String
+    ): Boolean = withContext(Dispatchers.Default) {
+        val cx = RhinoContext.enter()
+        try {
+            cx.optimizationLevel = -1
+            cx.languageVersion = RhinoContext.VERSION_ES6
+            val scope = runtime.scope
+            ScriptableObject.deleteProperty(scope, "__hampMinterDone")
+            ScriptableObject.deleteProperty(scope, "__hampMinterReady")
+            ScriptableObject.deleteProperty(scope, "__hampMinter")
+
+            val script = """
+                (function() {
+                  window.__hampMinterDone = false;
+                  window.__hampMinterReady = false;
+                  try {
+                    var signals = window.__hampWebPoSignals;
+                    if (!Array.isArray(signals) || typeof signals[0] !== 'function') {
+                      window.__hampMinterDone = true;
+                      return;
+                    }
+                    var tokenStr = ${JSONObject.quote(integrityToken)};
+                    var b64 = tokenStr.replace(/-/g, '+').replace(/_/g, '/');
+                    while (b64.length % 4 !== 0) b64 += '=';
+                    var bin = atob(b64);
+                    var bytes = new Uint8Array(bin.length);
+                    for (var i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+                    Promise.resolve(signals[0](bytes)).then(function(minter) {
+                      window.__hampMinter = minter || null;
+                      window.__hampMinterReady = !!minter;
+                      window.__hampMinterDone = true;
+                    }, function() {
+                      window.__hampMinterDone = true;
+                    });
+                  } catch (e) {
+                    window.__hampMinterDone = true;
+                  }
+                })();
+            """.trimIndent()
+
+            cx.evaluateString(scope, script, "hampvid-bg-minter-init.js", 1, null)
+            runtime.drainUntil(cx, timeoutMs = 8_000L) {
+                ScriptableObject.getProperty(scope, "__hampMinterDone") == true
+            }
+            ScriptableObject.getProperty(scope, "__hampMinterReady") == true
+        } finally {
+            RhinoContext.exit()
         }
     }
 
     private suspend fun mintBoundToken(
-        session: WarmBotGuardSession,
+        runtime: RhinoRuntime,
         binding: String
-    ): String? {
-        if (session.bridge.rendererDead) return null
-        return runCatching {
-            mintInWebView(session.webView, session.bridge, binding)
-        }.getOrNull()
+    ): String? = withContext(Dispatchers.Default) {
+        val cx = RhinoContext.enter()
+        try {
+            cx.optimizationLevel = -1
+            cx.languageVersion = RhinoContext.VERSION_ES6
+            val scope = runtime.scope
+            val minter = ScriptableObject.getProperty(scope, "__hampMinter")
+            if (minter == null || minter is Undefined) return@withContext null
+
+            ScriptableObject.deleteProperty(scope, "__hampMintDone")
+            ScriptableObject.deleteProperty(scope, "__hampMintValue")
+
+            val script = """
+                (function() {
+                  window.__hampMintDone = false;
+                  window.__hampMintValue = null;
+                  try {
+                    var minter = window.__hampMinter;
+                    if (!minter) { window.__hampMintDone = true; return; }
+                    var encoded = new TextEncoder().encode(${JSONObject.quote(binding)});
+                    var outP;
+                    if (typeof minter === 'function') {
+                      outP = Promise.resolve(minter(encoded));
+                    } else if (typeof minter.mintAsWebsafeString === 'function') {
+                      outP = Promise.resolve(minter.mintAsWebsafeString(encoded));
+                    } else if (typeof minter.a === 'function') {
+                      outP = Promise.resolve(minter.a(encoded));
+                    } else {
+                      window.__hampMintDone = true;
+                      return;
+                    }
+                    outP.then(function(raw) {
+                      if (typeof raw === 'string') {
+                        window.__hampMintValue = raw;
+                      } else if (raw && typeof raw.length === 'number') {
+                        var bin = '';
+                        for (var i = 0; i < raw.length; i++) bin += String.fromCharCode(raw[i] & 0xFF);
+                        window.__hampMintValue = btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+                      }
+                      window.__hampMintDone = true;
+                    }, function() {
+                      window.__hampMintDone = true;
+                    });
+                  } catch (e) {
+                    window.__hampMintDone = true;
+                  }
+                })();
+            """.trimIndent()
+
+            cx.evaluateString(scope, script, "hampvid-bg-mint.js", 1, null)
+            runtime.drainUntil(cx, timeoutMs = 5_000L) {
+                ScriptableObject.getProperty(scope, "__hampMintDone") == true
+            }
+            val minted = ScriptableObject.getProperty(scope, "__hampMintValue")
+            if (minted != null && minted !is Undefined) minted.toString().takeIf { it.isNotBlank() } else null
+        } finally {
+            RhinoContext.exit()
+        }
     }
 
-    private suspend fun destroySession(session: WarmBotGuardSession) {
-        session.bridge.failAll("Session replaced")
-        withContext(Dispatchers.Main) {
-            runCatching {
-                session.webView.stopLoading()
-                session.webView.destroy()
-            }
-        }
+    private fun toJsLiteral(value: Any?): String = when (value) {
+        null -> "null"
+        is JSONArray -> value.toString()
+        is JSONObject -> value.toString()
+        is Number, is Boolean -> value.toString()
+        else -> JSONObject.quote(value.toString())
     }
 
     private suspend fun fetchChallenge(
@@ -335,9 +924,10 @@ class AndroidBotGuardPoTokenProvider(
 
     private fun fetchChallengeViaWaaCreate(): BgChallenge? {
         val endpoints = listOf(
-            "https://www.youtube.com/api/jnn/v1/Create",
-            "https://jnn-pa.googleapis.com/\$rpc/google.internal.waa.v1.Waa/Create"
+            "https://jnn-pa.googleapis.com/\$rpc/google.internal.waa.v1.Waa/Create",
+            "https://www.youtube.com/api/jnn/v1/Create"
         )
+        val waaKey = resolveWaaApiKey()
         val payload = JSONArray().put(WAA_REQUEST_KEY).toString()
         for (url in endpoints) {
             val parsed = runCatching {
@@ -347,6 +937,8 @@ class AndroidBotGuardPoTokenProvider(
                     .header("Origin", "https://www.youtube.com")
                     .header("Referer", "https://www.youtube.com/")
                     .header("Content-Type", "application/json+protobuf")
+                    .header("X-Goog-Api-Key", waaKey)
+                    .header("X-User-Agent", "grpc-web-javascript/0.1")
                     .post(payload.toRequestBody(PROTOBUF_JSON_MEDIA_TYPE))
                     .build()
                 httpClient.newCall(req).execute().use { resp ->
@@ -360,6 +952,35 @@ class AndroidBotGuardPoTokenProvider(
         return null
     }
 
+    private fun decodeShiftedWaaChallenge(encoded: String): BgChallenge? {
+        return runCatching {
+            val bytes = Base64.getDecoder().decode(encoded)
+            val shifted = ByteArray(bytes.size) { ((bytes[it].toInt() and 0xFF) + 97).toByte() }
+            val text = String(shifted, Charsets.UTF_8).trim()
+            if (!text.startsWith("[")) return@runCatching null
+            val cArr = JSONArray(text)
+            val slot1 = cArr.optJSONArray(1)
+            val inlineJs = slot1?.optString(5)?.takeIf { it.isNotBlank() && it != "null" }
+            val interpUrl = slot1?.optString(4)?.takeIf { it.isNotBlank() && it != "null" }?.let(::normalizeUrl)
+            val program = cArr.optString(4).takeIf { it.isNotBlank() && it != "null" } ?: return@runCatching null
+            val globalName = cArr.optString(5).takeIf { it.isNotBlank() && it != "null" } ?: return@runCatching null
+            if (inlineJs == null && interpUrl == null) return@runCatching null
+            val extra = cArr.optJSONArray(7)
+            val extraArgs = if (extra != null) {
+                listOf(extra.opt(1), extra.opt(2))
+            } else {
+                emptyList()
+            }
+            BgChallenge(
+                program = program,
+                globalName = globalName,
+                interpreterUrl = interpUrl,
+                inlineInterpreterJs = inlineJs,
+                interpreterArgs = extraArgs
+            )
+        }.getOrNull()
+    }
+
     private fun parseWaaCreatePayload(raw: String): BgChallenge? {
         if (raw.startsWith("{")) {
             val obj = JSONObject(raw)
@@ -370,7 +991,7 @@ class AndroidBotGuardPoTokenProvider(
                 ?: return null
             val program = obj.optString("program").takeIf { it.isNotBlank() } ?: return null
             val globalName = obj.optString("globalName").takeIf { it.isNotBlank() } ?: return null
-            return BgChallenge(program, globalName, normalizeUrl(interp))
+            return BgChallenge(program, globalName, interpreterUrl = normalizeUrl(interp))
         }
         if (raw.startsWith("[")) {
             val arr = JSONArray(raw)
@@ -382,15 +1003,47 @@ class AndroidBotGuardPoTokenProvider(
                 }
             }
             collectStrings(arr)
-            val interp = strings.firstOrNull { it.contains("botguard") || it.contains("/_/js/") || it.startsWith("https://") || it.startsWith("//") }
-                ?: return null
+            for (candidate in strings) {
+                if (candidate.length > 100 && !candidate.contains("http")) {
+                    decodeShiftedWaaChallenge(candidate)?.let { return it }
+                }
+            }
+            val interp = strings.firstOrNull {
+                it.contains("botguard") || it.contains("/_/js/") || it.startsWith("https://") || it.startsWith("//")
+            } ?: return null
             val program = strings.filter { it != interp }.maxByOrNull { it.length } ?: return null
             val globalName = strings.firstOrNull {
                 it != interp && it != program && it.length in 2..48 && !it.contains('/') && !it.contains(' ')
             } ?: return null
-            return BgChallenge(program, globalName, normalizeUrl(interp))
+            return BgChallenge(program, globalName, interpreterUrl = normalizeUrl(interp))
         }
         return null
+    }
+
+    private fun resolveWaaApiKey(): String {
+        cachedWaaApiKey?.let { return it }
+        val discovered = runCatching {
+            val iframeReq = Request.Builder()
+                .url("https://www.youtube.com/iframe_api")
+                .header("User-Agent", InnerTubeConstants.WATCH_WEB_USER_AGENT)
+                .build()
+            val pid = httpClient.newCall(iframeReq).execute().use { resp ->
+                if (!resp.isSuccessful) null
+                else Regex("""(?:\\/|/)s(?:\\/|/)player(?:\\/|/)([a-zA-Z0-9_-]+)(?:\\/|/)""")
+                    .find(resp.body?.string().orEmpty())?.groupValues?.get(1)
+            } ?: return@runCatching null
+            val baseReq = Request.Builder()
+                .url("https://www.youtube.com/s/player/$pid/player_ias.vflset/en_US/base.js")
+                .header("User-Agent", InnerTubeConstants.WATCH_WEB_USER_AGENT)
+                .build()
+            httpClient.newCall(baseReq).execute().use { resp ->
+                if (!resp.isSuccessful) null
+                else WAA_API_KEY_REGEX.find(resp.body?.string().orEmpty())?.groupValues?.get(1)
+            }
+        }.getOrNull()
+        val resolved = discovered ?: DEFAULT_WAA_API_KEY
+        cachedWaaApiKey = resolved
+        return resolved
     }
 
     private suspend fun fetchInterpreterScript(url: String): String = withContext(Dispatchers.IO) {
@@ -409,334 +1062,74 @@ class AndroidBotGuardPoTokenProvider(
         }
     }
 
-    private suspend fun requestIntegrityToken(botguardResponse: String): IntegrityTokenResult =
-        withContext(Dispatchers.IO) {
-            val endpoints = listOf(
-                "https://www.youtube.com/api/jnn/v1/GenerateIT",
-                "https://jnn-pa.googleapis.com/\$rpc/google.internal.waa.v1.Waa/GenerateIT"
-            )
-            val payload = JSONArray()
-                .put(WAA_REQUEST_KEY)
-                .put(botguardResponse)
-                .toString()
+    private suspend fun requestIntegrityToken(
+        botguardResponse: String,
+        waaApiKey: String
+    ): IntegrityTokenResult = withContext(Dispatchers.IO) {
+        val endpoints = listOf(
+            "https://www.youtube.com/api/jnn/v1/GenerateIT",
+            "https://jnn-pa.googleapis.com/\$rpc/google.internal.waa.v1.Waa/GenerateIT"
+        )
+        val payload = JSONArray()
+            .put(WAA_REQUEST_KEY)
+            .put(botguardResponse)
+            .toString()
 
-            var lastErr: Throwable? = null
-            for (url in endpoints) {
-                val result = runCatching {
-                    val req = Request.Builder()
-                        .url(url)
-                        .header("User-Agent", InnerTubeConstants.WATCH_WEB_USER_AGENT)
-                        .header("Origin", "https://www.youtube.com")
-                        .header("Referer", "https://www.youtube.com/")
-                        .header("Content-Type", "application/json+protobuf")
-                        .post(payload.toRequestBody(PROTOBUF_JSON_MEDIA_TYPE))
-                        .build()
-                    httpClient.newCall(req).execute().use { resp ->
-                        if (!resp.isSuccessful) {
-                            throw IllegalStateException("GenerateIT failed (HTTP ${resp.code})")
-                        }
-                        val raw = resp.body?.string()?.trim().orEmpty()
-                        parseIntegrityTokenResponse(raw)
-                            ?: throw IllegalStateException("GenerateIT response missing integrityToken")
+        var lastErr: Throwable? = null
+        for (url in endpoints) {
+            val result = runCatching {
+                val req = Request.Builder()
+                    .url(url)
+                    .header("User-Agent", InnerTubeConstants.WATCH_WEB_USER_AGENT)
+                    .header("Origin", "https://www.youtube.com")
+                    .header("Referer", "https://www.youtube.com/")
+                    .header("Content-Type", "application/json+protobuf")
+                    .header("X-Goog-Api-Key", waaApiKey)
+                    .header("X-User-Agent", "grpc-web-javascript/0.1")
+                    .post(payload.toRequestBody(PROTOBUF_JSON_MEDIA_TYPE))
+                    .build()
+                httpClient.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) {
+                        throw IllegalStateException("GenerateIT failed (HTTP ${resp.code})")
                     }
+                    val raw = resp.body?.string()?.trim().orEmpty()
+                    parseIntegrityTokenResponse(raw)
+                        ?: throw IllegalStateException("GenerateIT response missing integrity and fallback tokens.")
                 }
-                result.getOrNull()?.let { return@withContext it }
-                lastErr = result.exceptionOrNull()
             }
-            throw (lastErr ?: IllegalStateException("All GenerateIT endpoints failed."))
+            result.getOrNull()?.let { return@withContext it }
+            lastErr = result.exceptionOrNull()
         }
+        throw (lastErr ?: IllegalStateException("All GenerateIT endpoints failed."))
+    }
 
     private fun parseIntegrityTokenResponse(raw: String): IntegrityTokenResult? {
         if (raw.startsWith("{")) {
             val obj = JSONObject(raw)
-            val token = obj.optString("integrityToken").takeIf { it.isNotBlank() } ?: return null
+            val token = if (obj.isNull("integrityToken")) null
+            else obj.optString("integrityToken").takeIf { it.isNotBlank() && it != "null" }
+            val fallback = if (obj.isNull("websafeFallbackToken")) null
+            else obj.optString("websafeFallbackToken").takeIf { it.isNotBlank() && it != "null" }
+            if (token == null && fallback == null) return null
             val ttlSecs = obj.optLong("estimatedTtlSecs", 21_600L).takeIf { it > 0L } ?: 21_600L
-            val fallback = obj.optString("websafeFallbackToken").takeIf { it.isNotBlank() }
             return IntegrityTokenResult(token, ttlSecs * 1000L, fallback)
         }
         if (raw.startsWith("[")) {
             val arr = JSONArray(raw)
-            val token = arr.optString(0).takeIf { it.isNotBlank() } ?: return null
+            val token = if (arr.isNull(0)) null
+            else arr.optString(0).takeIf { it.isNotBlank() && it != "null" }
+            val fallback = if (arr.length() <= 3 || arr.isNull(3)) null
+            else arr.optString(3).takeIf { it.isNotBlank() && it != "null" }
+            if (token == null && fallback == null) return null
             val ttlSecs = arr.optLong(1, 21_600L).takeIf { it > 0L } ?: 21_600L
-            val fallback = arr.optString(3).takeIf { it.isNotBlank() }
             return IntegrityTokenResult(token, ttlSecs * 1000L, fallback)
         }
         return null
     }
 
-    @SuppressLint("SetJavaScriptEnabled")
-    private suspend fun createHeadlessWebView(
-        bridge: BgJsBridge,
-        interpreterJs: String
-    ): WebView = withContext(Dispatchers.Main) {
-        val pageLoaded = CompletableDeferred<Boolean>()
-        val wv = WebView(appContext).apply {
-            // Avoid hardware GPU rendernode allocation on headless cloud emulators.
-            setLayerType(View.LAYER_TYPE_SOFTWARE, null)
-            layout(0, 0, 1, 1)
-            settings.apply {
-                javaScriptEnabled = true
-                domStorageEnabled = true
-                cacheMode = WebSettings.LOAD_NO_CACHE
-                userAgentString = InnerTubeConstants.WATCH_WEB_USER_AGENT
-                mediaPlaybackRequiresUserGesture = true
-            }
-            runCatching { CookieManager.getInstance().setAcceptCookie(true) }
-            addJavascriptInterface(bridge, "HampBgBridge")
-            webChromeClient = object : WebChromeClient() {
-                override fun onConsoleMessage(consoleMessage: ConsoleMessage?): Boolean {
-                    if (consoleMessage?.messageLevel() == ConsoleMessage.MessageLevel.ERROR) {
-                        Log.w(TAG, "WebView JS error: ${consoleMessage.message()}")
-                    }
-                    return true
-                }
-            }
-            webViewClient = object : WebViewClient() {
-                override fun shouldInterceptRequest(
-                    view: WebView?,
-                    request: WebResourceRequest?
-                ): WebResourceResponse? {
-                    val reqUrl = request?.url?.toString().orEmpty()
-                    return when {
-                        reqUrl == VIRTUAL_JS_URL -> WebResourceResponse(
-                            "application/javascript",
-                            "utf-8",
-                            200,
-                            "OK",
-                            mapOf("Cache-Control" to "no-store"),
-                            ByteArrayInputStream(interpreterJs.toByteArray(Charsets.UTF_8))
-                        )
-                        reqUrl == VIRTUAL_HTML_URL -> {
-                            val html = """
-                                <!doctype html>
-                                <html>
-                                  <head><meta charset="utf-8"></head>
-                                  <body>
-                                    <script src="$VIRTUAL_JS_URL"></script>
-                                  </body>
-                                </html>
-                            """.trimIndent()
-                            WebResourceResponse(
-                                "text/html",
-                                "utf-8",
-                                200,
-                                "OK",
-                                mapOf("Cache-Control" to "no-store"),
-                                ByteArrayInputStream(html.toByteArray(Charsets.UTF_8))
-                            )
-                        }
-                        else -> super.shouldInterceptRequest(view, request)
-                    }
-                }
-
-                override fun onPageFinished(view: WebView?, url: String?) {
-                    if (!pageLoaded.isCompleted) pageLoaded.complete(true)
-                }
-
-                override fun onRenderProcessGone(
-                    view: WebView?,
-                    detail: RenderProcessGoneDetail?
-                ): Boolean {
-                    val reason = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && detail?.didCrash() == true) {
-                        "WebView renderer crashed during BotGuard execution"
-                    } else {
-                        "WebView renderer terminated"
-                    }
-                    bridge.failAll(reason)
-                    if (!pageLoaded.isCompleted) {
-                        pageLoaded.completeExceptionally(IllegalStateException(reason))
-                    }
-                    return true
-                }
-            }
-            loadUrl(VIRTUAL_HTML_URL)
-        }
-
-        val loaded = withTimeoutOrNull(10_000L) { pageLoaded.await() }
-        if (loaded != true) {
-            runCatching { wv.destroy() }
-            throw IllegalStateException("Timed out loading BotGuard interpreter in headless WebView.")
-        }
-        wv
-    }
-
-    private suspend fun runSnapshotInWebView(
-        webView: WebView,
-        bridge: BgJsBridge,
-        challenge: BgChallenge
-    ): Pair<String, Boolean> {
-        val deferred = CompletableDeferred<Pair<String, Boolean>>()
-        bridge.snapshotDeferred = deferred
-        val js = """
-            (function() {
-              try {
-                var globalName = ${JSONObject.quote(challenge.globalName)};
-                var program = ${JSONObject.quote(challenge.program)};
-                var bgObj = window[globalName];
-                if (!bgObj) {
-                  HampBgBridge.onSnapshotError('BotGuard global not initialized: ' + globalName);
-                  return;
-                }
-                var runner = bgObj.a || bgObj.bg || (typeof bgObj === 'function' ? bgObj : null);
-                if (typeof runner !== 'function') {
-                  HampBgBridge.onSnapshotError('BotGuard runner entrypoint missing');
-                  return;
-                }
-                var webPoSignalOutput = [];
-                window.__hampWebPoSignals = webPoSignalOutput;
-                var sent = false;
-                runner.call(
-                  bgObj,
-                  program,
-                  function(vmArg) {
-                    try {
-                      var snapshotFn = typeof vmArg === 'function'
-                        ? vmArg
-                        : (Array.isArray(vmArg) ? vmArg[0] : (vmArg && vmArg.a));
-                      if (typeof snapshotFn !== 'function') {
-                        if (!sent) {
-                          sent = true;
-                          HampBgBridge.onSnapshotError('BotGuard asyncSnapshotFunction unavailable');
-                        }
-                        return;
-                      }
-                      snapshotFn(function(bgResponse) {
-                        if (sent) return;
-                        sent = true;
-                        var hasMinter = Array.isArray(window.__hampWebPoSignals) &&
-                          typeof window.__hampWebPoSignals[0] === 'function';
-                        HampBgBridge.onSnapshotReady(String(bgResponse || ''), hasMinter);
-                      }, [undefined, undefined, undefined, webPoSignalOutput]);
-                    } catch (err) {
-                      if (!sent) {
-                        sent = true;
-                        HampBgBridge.onSnapshotError(String(err));
-                      }
-                    }
-                  },
-                  true,
-                  undefined,
-                  function() {},
-                  [[], webPoSignalOutput]
-                );
-              } catch (outerErr) {
-                HampBgBridge.onSnapshotError(String(outerErr));
-              }
-            })();
-        """.trimIndent()
-
-        withContext(Dispatchers.Main) {
-            webView.evaluateJavascript(js, null)
-        }
-        return withTimeoutOrNull(12_000L) { deferred.await() }
-            ?: throw IllegalStateException("Timed out executing BotGuard VM snapshot.")
-    }
-
-    private suspend fun initializeMinterInWebView(
-        webView: WebView,
-        bridge: BgJsBridge,
-        integrityToken: String
-    ): Boolean {
-        val deferred = CompletableDeferred<Boolean>()
-        bridge.minterReadyDeferred = deferred
-        val js = """
-            (async function() {
-              try {
-                var signals = window.__hampWebPoSignals;
-                if (!Array.isArray(signals) || typeof signals[0] !== 'function') {
-                  HampBgBridge.onMinterReady(false, 'webPoSignalOutput[0] missing');
-                  return;
-                }
-                var tokenStr = ${JSONObject.quote(integrityToken)};
-                var b64 = tokenStr.replace(/-/g, '+').replace(/_/g, '/');
-                while (b64.length % 4 !== 0) b64 += '=';
-                var bin = atob(b64);
-                var bytes = new Uint8Array(bin.length);
-                for (var i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-                var minter = await Promise.resolve(signals[0](bytes));
-                if (!minter) {
-                  HampBgBridge.onMinterReady(false, 'Minter factory returned empty');
-                  return;
-                }
-                window.__hampMinter = minter;
-                HampBgBridge.onMinterReady(true, null);
-              } catch (err) {
-                HampBgBridge.onMinterReady(false, String(err));
-              }
-            })();
-        """.trimIndent()
-
-        withContext(Dispatchers.Main) {
-            webView.evaluateJavascript(js, null)
-        }
-        return withTimeoutOrNull(8_000L) {
-            runCatching { deferred.await() }.getOrDefault(false)
-        } ?: false
-    }
-
-    private suspend fun mintInWebView(
-        webView: WebView,
-        bridge: BgJsBridge,
-        binding: String
-    ): String? {
-        val reqId = UUID.randomUUID().toString()
-        val deferred = CompletableDeferred<String>()
-        bridge.mintDeferreds[reqId] = deferred
-        val js = """
-            (async function() {
-              var reqId = ${JSONObject.quote(reqId)};
-              try {
-                var minter = window.__hampMinter;
-                if (!minter) {
-                  HampBgBridge.onTokenMinted(reqId, null, 'Minter not initialized');
-                  return;
-                }
-                var encoded = new TextEncoder().encode(${JSONObject.quote(binding)});
-                var raw;
-                if (typeof minter === 'function') {
-                  raw = await Promise.resolve(minter(encoded));
-                } else if (typeof minter.mintAsWebsafeString === 'function') {
-                  raw = await Promise.resolve(minter.mintAsWebsafeString(encoded));
-                } else if (typeof minter.a === 'function') {
-                  raw = await Promise.resolve(minter.a(encoded));
-                } else {
-                  HampBgBridge.onTokenMinted(reqId, null, 'No callable mint method');
-                  return;
-                }
-                if (typeof raw === 'string') {
-                  HampBgBridge.onTokenMinted(reqId, raw, null);
-                  return;
-                }
-                if (raw && (raw instanceof Uint8Array || ArrayBuffer.isView(raw))) {
-                  var u8 = new Uint8Array(raw.buffer, raw.byteOffset, raw.byteLength);
-                  var bin = '';
-                  for (var i = 0; i < u8.length; i++) bin += String.fromCharCode(u8[i]);
-                  var token = btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
-                  HampBgBridge.onTokenMinted(reqId, token, null);
-                  return;
-                }
-                HampBgBridge.onTokenMinted(reqId, null, 'Unsupported token output');
-              } catch (err) {
-                HampBgBridge.onTokenMinted(reqId, null, String(err));
-              }
-            })();
-        """.trimIndent()
-
-        withContext(Dispatchers.Main) {
-            webView.evaluateJavascript(js, null)
-        }
-        return try {
-            withTimeoutOrNull(5_000L) {
-                runCatching { deferred.await() }.getOrNull()
-            }
-        } finally {
-            bridge.mintDeferreds.remove(reqId)
-        }
-    }
-
     private fun normalizeUrl(url: String): String = when {
         url.startsWith("//") -> "https:$url"
         url.startsWith("/") -> "https://www.youtube.com$url"
-        else -> Uri.parse(url).toString()
+        else -> url
     }
 }
