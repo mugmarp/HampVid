@@ -1,0 +1,421 @@
+package com.hamp.vid.data.account
+
+import android.app.Activity
+import android.content.Context
+import android.content.Intent
+import android.content.MutableContextWrapper
+import android.util.Base64
+import androidx.activity.result.IntentSenderRequest
+import androidx.annotation.VisibleForTesting
+import androidx.credentials.ClearCredentialStateRequest
+import androidx.credentials.CredentialManager
+import androidx.credentials.CustomCredential
+import androidx.credentials.GetCredentialRequest
+import androidx.credentials.exceptions.GetCredentialCancellationException
+import androidx.credentials.exceptions.GetCredentialException
+import androidx.credentials.exceptions.NoCredentialException
+import com.google.android.gms.auth.api.identity.AuthorizationRequest
+import com.google.android.gms.auth.api.identity.Identity
+import com.google.android.gms.common.api.ApiException
+import com.google.android.gms.common.api.Scope
+import com.google.android.gms.tasks.Task
+import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption
+import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
+import com.hamp.vid.BuildConfig
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withTimeoutOrNull
+import java.security.SecureRandom
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
+
+data class GoogleAuthState(
+    val isSignedIn: Boolean = false,
+    val email: String? = null,
+    val displayName: String? = null,
+    val avatarUrl: String? = null,
+    val hasYouTubeScope: Boolean = false,
+    val isAuthorizing: Boolean = false,
+    val isSyncing: Boolean = false,
+    val lastSyncedAt: Long? = null,
+    val statusMessage: String? = null,
+    val errorMessage: String? = null
+)
+
+class GoogleAuthManager(
+    context: Context,
+    private val api: YouTubeAccountApi
+) {
+    private val appContext = context.applicationContext
+    private val prefs = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+
+    @Volatile
+    private var accessToken: String? = null
+
+    private val _state = MutableStateFlow(loadPersistedState())
+    val state: StateFlow<GoogleAuthState> = _state.asStateFlow()
+
+    private fun loadPersistedState(): GoogleAuthState {
+        val signedIn = prefs.getBoolean(KEY_SIGNED_IN, false)
+        return GoogleAuthState(
+            isSignedIn = signedIn,
+            email = prefs.getString(KEY_EMAIL, null),
+            displayName = prefs.getString(KEY_DISPLAY_NAME, null),
+            avatarUrl = prefs.getString(KEY_AVATAR_URL, null),
+            hasYouTubeScope = false,
+            lastSyncedAt = prefs.getLong(KEY_LAST_SYNCED_AT, 0L).takeIf { it > 0L }
+        )
+    }
+
+    private fun persistProfile(
+        signedIn: Boolean,
+        email: String?,
+        displayName: String?,
+        avatarUrl: String?,
+        lastSyncedAt: Long? = _state.value.lastSyncedAt
+    ) {
+        prefs.edit().apply {
+            putBoolean(KEY_SIGNED_IN, signedIn)
+            if (email != null) putString(KEY_EMAIL, email) else remove(KEY_EMAIL)
+            if (displayName != null) putString(KEY_DISPLAY_NAME, displayName) else remove(KEY_DISPLAY_NAME)
+            if (avatarUrl != null) putString(KEY_AVATAR_URL, avatarUrl) else remove(KEY_AVATAR_URL)
+            if (lastSyncedAt != null) putLong(KEY_LAST_SYNCED_AT, lastSyncedAt) else remove(KEY_LAST_SYNCED_AT)
+        }.apply()
+    }
+
+    fun currentAccessToken(): String? = accessToken
+
+    @VisibleForTesting
+    internal fun setSessionForTesting(token: String?, signedIn: Boolean = !token.isNullOrBlank()) {
+        accessToken = token
+        _state.update {
+            it.copy(
+                isSignedIn = signedIn,
+                hasYouTubeScope = !token.isNullOrBlank()
+            )
+        }
+    }
+
+    fun markSyncing(syncing: Boolean, statusMessage: String? = null) {
+        _state.update {
+            it.copy(
+                isSyncing = syncing,
+                statusMessage = statusMessage ?: it.statusMessage,
+                errorMessage = if (syncing) null else it.errorMessage
+            )
+        }
+    }
+
+    fun markSyncSuccess(message: String) {
+        val now = System.currentTimeMillis()
+        persistProfile(
+            signedIn = _state.value.isSignedIn,
+            email = _state.value.email,
+            displayName = _state.value.displayName,
+            avatarUrl = _state.value.avatarUrl,
+            lastSyncedAt = now
+        )
+        _state.update {
+            it.copy(
+                isSyncing = false,
+                lastSyncedAt = now,
+                statusMessage = message,
+                errorMessage = null
+            )
+        }
+    }
+
+    fun markSyncError(message: String, expired: Boolean = false) {
+        if (expired) {
+            accessToken = null
+        }
+        _state.update {
+            it.copy(
+                isSyncing = false,
+                hasYouTubeScope = if (expired) false else it.hasYouTubeScope,
+                errorMessage = message
+            )
+        }
+    }
+
+    fun clearMessages() {
+        _state.update { it.copy(statusMessage = null, errorMessage = null) }
+    }
+
+    suspend fun signInAndAuthorize(
+        activity: Activity,
+        onResolutionNeeded: (IntentSenderRequest) -> Unit
+    ): Boolean {
+        _state.update { it.copy(isAuthorizing = true, errorMessage = null, statusMessage = null) }
+        val credentialManager = CredentialManager.create(activity)
+        val signInOption = GetSignInWithGoogleOption.Builder(BuildConfig.GOOGLE_OAUTH_WEB_CLIENT_ID)
+            .setNonce(generateNonce())
+            .build()
+        val request = GetCredentialRequest.Builder()
+            .addCredentialOption(signInOption)
+            .build()
+
+        try {
+            val response = credentialManager.getCredential(
+                context = MutableContextWrapper(activity),
+                request = request
+            )
+            val cred = response.credential
+            if (cred is CustomCredential && cred.type == GoogleIdTokenCredential.TYPE_GOOGLE_ID_TOKEN_CREDENTIAL) {
+                val googleCred = GoogleIdTokenCredential.createFrom(cred.data)
+                val email = googleCred.id
+                val name = googleCred.displayName ?: googleCred.givenName ?: email
+                val avatar = googleCred.profilePictureUri?.toString()
+                persistProfile(signedIn = true, email = email, displayName = name, avatarUrl = avatar)
+                _state.update {
+                    it.copy(
+                        isSignedIn = true,
+                        email = email,
+                        displayName = name,
+                        avatarUrl = avatar,
+                        statusMessage = "Signed in as $email. Checking YouTube sync permissions…"
+                    )
+                }
+            } else {
+                _state.update {
+                    it.copy(
+                        isAuthorizing = false,
+                        errorMessage = "Unsupported credential type returned."
+                    )
+                }
+                return false
+            }
+        } catch (_: GetCredentialCancellationException) {
+            _state.update {
+                it.copy(
+                    isAuthorizing = false,
+                    errorMessage = "Google Sign-In was cancelled. Anonymous local mode remains active."
+                )
+            }
+            return false
+        } catch (_: NoCredentialException) {
+            _state.update {
+                it.copy(
+                    isAuthorizing = false,
+                    errorMessage = "No Google account found on this device. Add one in Android Settings or keep using local mode."
+                )
+            }
+            return false
+        } catch (err: GetCredentialException) {
+            _state.update {
+                it.copy(
+                    isAuthorizing = false,
+                    errorMessage = err.errorMessage?.toString()
+                        ?: err.message
+                        ?: "Google Sign-In could not be started on this device."
+                )
+            }
+            return false
+        } catch (err: Exception) {
+            _state.update {
+                it.copy(
+                    isAuthorizing = false,
+                    errorMessage = err.message ?: "Google Sign-In failed."
+                )
+            }
+            return false
+        }
+
+        return authorizeYouTubeScopes(activity, onResolutionNeeded)
+    }
+
+    suspend fun authorizeYouTubeScopes(
+        activity: Activity,
+        onResolutionNeeded: (IntentSenderRequest) -> Unit
+    ): Boolean {
+        _state.update { it.copy(isAuthorizing = true, errorMessage = null) }
+        return try {
+            val authRequest = AuthorizationRequest.builder()
+                .setRequestedScopes(YOUTUBE_SCOPES)
+                .build()
+            val result = Identity.getAuthorizationClient(activity)
+                .authorize(authRequest)
+                .awaitResult()
+            val pending = result.pendingIntent
+            if (result.hasResolution() && pending != null) {
+                onResolutionNeeded(IntentSenderRequest.Builder(pending.intentSender).build())
+                false
+            } else {
+                completeAuthorization(result.accessToken, result.grantedScopes)
+            }
+        } catch (err: ApiException) {
+            _state.update {
+                it.copy(
+                    isAuthorizing = false,
+                    errorMessage = "YouTube OAuth authorization failed (code ${err.statusCode}). Ensure Google Play Services and OAuth client configuration are active for this device."
+                )
+            }
+            false
+        } catch (err: Exception) {
+            _state.update {
+                it.copy(
+                    isAuthorizing = false,
+                    errorMessage = err.message ?: "Could not authorize YouTube access."
+                )
+            }
+            false
+        }
+    }
+
+    suspend fun handleAuthorizationIntentResult(data: Intent?): Boolean {
+        return try {
+            val result = Identity.getAuthorizationClient(appContext)
+                .getAuthorizationResultFromIntent(data)
+            completeAuthorization(result.accessToken, result.grantedScopes)
+        } catch (err: ApiException) {
+            _state.update {
+                it.copy(
+                    isAuthorizing = false,
+                    errorMessage = if (err.statusCode == 16) {
+                        "YouTube permission prompt was cancelled."
+                    } else {
+                        "YouTube permission failed (code ${err.statusCode})."
+                    }
+                )
+            }
+            false
+        } catch (err: Exception) {
+            _state.update {
+                it.copy(
+                    isAuthorizing = false,
+                    errorMessage = err.message ?: "Could not complete YouTube authorization."
+                )
+            }
+            false
+        }
+    }
+
+    suspend fun tryRefreshSilentAccessToken(): String? {
+        accessToken?.takeIf { it.isNotBlank() }?.let { return it }
+        if (!_state.value.isSignedIn) return null
+        return runCatching {
+            val authRequest = AuthorizationRequest.builder()
+                .setRequestedScopes(YOUTUBE_SCOPES)
+                .build()
+            val result = withTimeoutOrNull(2_000L) {
+                Identity.getAuthorizationClient(appContext)
+                    .authorize(authRequest)
+                    .awaitResult()
+            } ?: return null
+            if (!result.hasResolution() && !result.accessToken.isNullOrBlank()) {
+                val granted = result.grantedScopes
+                val hasYt = granted.isEmpty() || YOUTUBE_SCOPE in granted
+                if (hasYt) {
+                    accessToken = result.accessToken
+                    _state.update { it.copy(hasYouTubeScope = true, errorMessage = null) }
+                    result.accessToken
+                } else {
+                    null
+                }
+            } else {
+                null
+            }
+        }.getOrNull()
+    }
+
+    private suspend fun completeAuthorization(
+        token: String?,
+        grantedScopes: List<String>
+    ): Boolean {
+        val cleanToken = token?.takeIf { it.isNotBlank() }
+        val hasYouTube = cleanToken != null && (grantedScopes.isEmpty() || YOUTUBE_SCOPE in grantedScopes)
+        if (!hasYouTube) {
+            accessToken = null
+            _state.update {
+                it.copy(
+                    isAuthorizing = false,
+                    hasYouTubeScope = false,
+                    errorMessage = "YouTube read/write permission was not granted."
+                )
+            }
+            return false
+        }
+
+        accessToken = cleanToken
+        val existing = _state.value
+        val userInfo = if (existing.email.isNullOrBlank() || existing.displayName.isNullOrBlank()) {
+            runCatching { api.fetchUserInfo(cleanToken) }.getOrNull()
+        } else {
+            null
+        }
+        val finalEmail = userInfo?.email ?: existing.email
+        val finalName = userInfo?.name ?: existing.displayName ?: finalEmail ?: "Google Account"
+        val finalAvatar = userInfo?.pictureUrl ?: existing.avatarUrl
+
+        persistProfile(
+            signedIn = true,
+            email = finalEmail,
+            displayName = finalName,
+            avatarUrl = finalAvatar
+        )
+        _state.update {
+            it.copy(
+                isSignedIn = true,
+                email = finalEmail,
+                displayName = finalName,
+                avatarUrl = finalAvatar,
+                hasYouTubeScope = true,
+                isAuthorizing = false,
+                statusMessage = "Connected to YouTube sync",
+                errorMessage = null
+            )
+        }
+        return true
+    }
+
+    suspend fun signOut() {
+        accessToken = null
+        persistProfile(signedIn = false, email = null, displayName = null, avatarUrl = null, lastSyncedAt = null)
+        withTimeoutOrNull(1_500L) {
+            runCatching {
+                CredentialManager.create(appContext).clearCredentialState(ClearCredentialStateRequest())
+            }
+        }
+        _state.value = GoogleAuthState(
+            isSignedIn = false,
+            statusMessage = "Signed out. Anonymous local mode is active."
+        )
+    }
+
+    private suspend fun <T> Task<T>.awaitResult(): T = suspendCancellableCoroutine { cont ->
+        addOnSuccessListener { res ->
+            if (cont.isActive) cont.resume(res)
+        }
+        addOnFailureListener { err ->
+            if (cont.isActive) cont.resumeWithException(err)
+        }
+        addOnCanceledListener {
+            if (cont.isActive) cont.cancel()
+        }
+    }
+
+    private fun generateNonce(): String {
+        val bytes = ByteArray(24)
+        SecureRandom().nextBytes(bytes)
+        return Base64.encodeToString(bytes, Base64.NO_WRAP or Base64.URL_SAFE or Base64.NO_PADDING)
+    }
+
+    companion object {
+        private const val PREFS_NAME = "hampvid_google_account_prefs"
+        private const val KEY_SIGNED_IN = "signed_in"
+        private const val KEY_EMAIL = "email"
+        private const val KEY_DISPLAY_NAME = "display_name"
+        private const val KEY_AVATAR_URL = "avatar_url"
+        private const val KEY_LAST_SYNCED_AT = "last_synced_at"
+
+        const val YOUTUBE_SCOPE = "https://www.googleapis.com/auth/youtube"
+        private val YOUTUBE_SCOPES = listOf(
+            Scope(YOUTUBE_SCOPE),
+            Scope("https://www.googleapis.com/auth/userinfo.profile"),
+            Scope("https://www.googleapis.com/auth/userinfo.email")
+        )
+    }
+}

@@ -1,0 +1,266 @@
+package com.hamp.vid.domain
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class MediaSelectionTest {
+
+    private val now = 1_700_000_000_000L
+
+    private fun src(
+        uri: String,
+        type: ContentType,
+        container: MediaContainer = MediaContainer.MP4,
+        mime: String = container.mimeType,
+        codecs: List<String> = emptyList(),
+        height: Int? = null,
+        bitrate: Long? = null,
+        expiresAt: Long? = now + 600_000L,
+        formatId: String = "f1"
+    ) = PlaybackSource(
+        uri = uri,
+        contentType = type,
+        qualityLabel = height?.let { "${it}p" } ?: type.name,
+        formatId = formatId,
+        mimeType = mime,
+        codecs = codecs,
+        container = container,
+        expiresAt = expiresAt,
+        bitrate = bitrate,
+        height = height
+    )
+
+    @Test
+    fun `selectDownloadSource prefers paired adaptive avc1 1080p MP4 plus m4a over progressive 360p`() {
+        val progressive360 = src(
+            uri = "https://cdn.example.com/prog360.mp4",
+            type = ContentType.PROGRESSIVE,
+            height = 360,
+            bitrate = 500_000L,
+            formatId = "18"
+        )
+        val adaptive1080Avc = src(
+            uri = "https://cdn.example.com/vid1080.mp4",
+            type = ContentType.ADAPTIVE_VIDEO,
+            codecs = listOf("avc1.640028"),
+            height = 1080,
+            bitrate = 3_200_000L,
+            formatId = "137"
+        )
+        val adaptive2160Av1 = src(
+            uri = "https://cdn.example.com/vid2160.mp4",
+            type = ContentType.ADAPTIVE_VIDEO,
+            codecs = listOf("av01.0.12M.08"),
+            height = 2160,
+            bitrate = 8_000_000L,
+            formatId = "401"
+        )
+        val audioMp4a = src(
+            uri = "https://cdn.example.com/audio128.m4a",
+            type = ContentType.AUDIO,
+            mime = "audio/mp4",
+            codecs = listOf("mp4a.40.2"),
+            bitrate = 128_000L,
+            formatId = "140"
+        )
+
+        val selection = MediaSelection.selectDownloadSource(
+            sources = listOf(progressive360, adaptive2160Av1, adaptive1080Avc, audioMp4a),
+            format = DownloadFormat.MP4,
+            now = now
+        )
+
+        assertNotNull(selection)
+        assertTrue(selection!!.requiresMux)
+        assertEquals("mp4", selection.extension)
+        assertEquals("video/mp4", selection.mimeType)
+        assertEquals("137", selection.source.formatId)
+        assertEquals("140", selection.audioSource?.formatId)
+    }
+
+    @Test
+    fun `selectDownloadSource falls back to progressive MP4 when adaptive has no audio track`() {
+        val progressive360 = src(
+            uri = "https://cdn.example.com/prog360.mp4",
+            type = ContentType.PROGRESSIVE,
+            height = 360,
+            bitrate = 500_000L,
+            formatId = "18"
+        )
+        val adaptive720 = src(
+            uri = "https://cdn.example.com/vid720.mp4",
+            type = ContentType.ADAPTIVE_VIDEO,
+            codecs = listOf("avc1.4d401f"),
+            height = 720,
+            bitrate = 1_500_000L,
+            formatId = "136"
+        )
+        val webmAudioOnly = src(
+            uri = "https://cdn.example.com/audio.webm",
+            type = ContentType.AUDIO,
+            container = MediaContainer.WEBM,
+            mime = "audio/webm",
+            codecs = listOf("opus"),
+            bitrate = 160_000L,
+            formatId = "251"
+        )
+
+        val selection = MediaSelection.selectDownloadSource(
+            sources = listOf(progressive360, adaptive720, webmAudioOnly),
+            format = DownloadFormat.MP4,
+            now = now
+        )
+
+        assertNotNull(selection)
+        assertFalse(selection!!.requiresMux)
+        assertNull(selection.audioSource)
+        assertEquals("18", selection.source.formatId)
+    }
+
+    @Test
+    fun `selectDownloadSource keeps progressive MP4 when resolution matches or beats adaptive`() {
+        val progressive720 = src(
+            uri = "https://cdn.example.com/prog720.mp4",
+            type = ContentType.PROGRESSIVE,
+            height = 720,
+            bitrate = 1_800_000L,
+            formatId = "22"
+        )
+        val adaptive720 = src(
+            uri = "https://cdn.example.com/vid720.mp4",
+            type = ContentType.ADAPTIVE_VIDEO,
+            codecs = listOf("avc1.4d401f"),
+            height = 720,
+            bitrate = 1_500_000L,
+            formatId = "136"
+        )
+        val audioMp4a = src(
+            uri = "https://cdn.example.com/audio128.m4a",
+            type = ContentType.AUDIO,
+            mime = "audio/mp4",
+            codecs = listOf("mp4a.40.2"),
+            bitrate = 128_000L,
+            formatId = "140"
+        )
+
+        val selection = MediaSelection.selectDownloadSource(
+            sources = listOf(progressive720, adaptive720, audioMp4a),
+            format = DownloadFormat.MP4,
+            now = now
+        )
+
+        assertNotNull(selection)
+        assertFalse(selection!!.requiresMux)
+        assertEquals("22", selection.source.formatId)
+    }
+
+    @Test
+    fun `selectDownloadSource filters expired and non-https candidates and prefers m4a mp4a for audio`() {
+        val expiredM4a = src(
+            uri = "https://cdn.example.com/expired.m4a",
+            type = ContentType.AUDIO,
+            mime = "audio/mp4",
+            codecs = listOf("mp4a.40.2"),
+            bitrate = 256_000L,
+            expiresAt = now - 10_000L,
+            formatId = "exp"
+        )
+        val insecureM4a = src(
+            uri = "http://cdn.example.com/insecure.m4a",
+            type = ContentType.AUDIO,
+            mime = "audio/mp4",
+            codecs = listOf("mp4a.40.2"),
+            bitrate = 256_000L,
+            formatId = "http"
+        )
+        val lowM4a = src(
+            uri = "https://cdn.example.com/low.m4a",
+            type = ContentType.AUDIO,
+            mime = "audio/mp4",
+            codecs = listOf("mp4a.40.5"),
+            bitrate = 48_000L,
+            formatId = "139"
+        )
+        val highM4a = src(
+            uri = "https://cdn.example.com/high.m4a",
+            type = ContentType.AUDIO,
+            mime = "audio/mp4",
+            codecs = listOf("mp4a.40.2"),
+            bitrate = 128_000L,
+            formatId = "140"
+        )
+        val webmOpus = src(
+            uri = "https://cdn.example.com/opus.webm",
+            type = ContentType.AUDIO,
+            container = MediaContainer.WEBM,
+            mime = "audio/webm",
+            codecs = listOf("opus"),
+            bitrate = 160_000L,
+            formatId = "251"
+        )
+
+        val selection = MediaSelection.selectDownloadSource(
+            sources = listOf(expiredM4a, insecureM4a, lowM4a, highM4a, webmOpus),
+            format = DownloadFormat.AUDIO,
+            now = now
+        )
+
+        assertNotNull(selection)
+        assertEquals("m4a", selection!!.extension)
+        assertEquals("audio/mp4", selection.mimeType)
+        assertEquals("140", selection.source.formatId)
+        assertFalse(selection.requiresMux)
+    }
+
+    @Test
+    fun `selectPlaybackCandidates pairs matching containers and falls back gracefully`() {
+        val mp4Video = src(
+            uri = "https://cdn.example.com/v1080.mp4",
+            type = ContentType.ADAPTIVE_VIDEO,
+            container = MediaContainer.MP4,
+            height = 1080,
+            bitrate = 3_000_000L
+        )
+        val webmVideo = src(
+            uri = "https://cdn.example.com/v720.webm",
+            type = ContentType.ADAPTIVE_VIDEO,
+            container = MediaContainer.WEBM,
+            mime = "video/webm",
+            height = 720,
+            bitrate = 1_800_000L
+        )
+        val mp4Audio = src(
+            uri = "https://cdn.example.com/a.m4a",
+            type = ContentType.AUDIO,
+            container = MediaContainer.MP4,
+            mime = "audio/mp4",
+            bitrate = 128_000L
+        )
+        val webmAudio = src(
+            uri = "https://cdn.example.com/a.webm",
+            type = ContentType.AUDIO,
+            container = MediaContainer.WEBM,
+            mime = "audio/webm",
+            bitrate = 160_000L
+        )
+
+        val paired = MediaSelection.selectPlaybackCandidates(
+            sources = listOf(mp4Video, webmVideo, mp4Audio, webmAudio),
+            now = now
+        )
+        assertEquals(2, paired.size)
+        assertEquals("https://cdn.example.com/a.m4a", paired[0].audioUri)
+        assertEquals("https://cdn.example.com/a.webm", paired[1].audioUri)
+
+        val noAudioFallback = MediaSelection.selectPlaybackCandidates(
+            sources = listOf(mp4Video),
+            now = now
+        )
+        assertEquals(1, noAudioFallback.size)
+        assertTrue(noAudioFallback[0].qualityLabel.endsWith("(No Audio)"))
+    }
+}

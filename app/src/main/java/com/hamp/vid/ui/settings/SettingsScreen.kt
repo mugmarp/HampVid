@@ -23,6 +23,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.automirrored.filled.Logout
+import androidx.compose.material.icons.outlined.AccountCircle
 import androidx.compose.material.icons.outlined.Code
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.History
@@ -31,6 +33,7 @@ import androidx.compose.material.icons.outlined.PeopleOutline
 import androidx.compose.material.icons.outlined.PhoneAndroid
 import androidx.compose.material.icons.outlined.Security
 import androidx.compose.material.icons.outlined.Storage
+import androidx.compose.material.icons.outlined.Sync
 import androidx.compose.material.icons.outlined.Widgets
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.HorizontalDivider
@@ -62,11 +65,13 @@ fun SettingsScreen(
     onBack: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val authState by viewModel.authState.collectAsStateWithLifecycle()
     val history by viewModel.history.collectAsStateWithLifecycle()
     val subscriptions by viewModel.subscriptions.collectAsStateWithLifecycle()
 
     var confirmClearHistory by remember { mutableStateOf(false) }
     var confirmClearAll by remember { mutableStateOf(false) }
+    var confirmSignOut by remember { mutableStateOf(false) }
 
     Column(
         modifier = modifier
@@ -111,13 +116,48 @@ fun SettingsScreen(
                 contentPadding = PaddingValues(horizontal = 14.dp, vertical = 20.dp),
                 verticalArrangement = Arrangement.spacedBy(22.dp)
             ) {
+                item(key = "section_google_account") {
+                    SettingsSection(title = "GOOGLE ACCOUNT & YOUTUBE SYNC") {
+                        SettingsRow(
+                            icon = Icons.Outlined.AccountCircle,
+                            label = if (authState.isSignedIn) "Connected Google account" else "Anonymous local mode",
+                            value = authState.email?.takeIf { authState.isSignedIn } ?: "Not signed in",
+                            detail = when {
+                                authState.hasYouTubeScope -> "YouTube subscriptions and playlists sync in two-way mode."
+                                authState.isSignedIn -> "Open Profile tab and tap Authorize YouTube to grant read/write sync."
+                                else -> "Sign in optionally on the Profile tab to sync your YouTube subscriptions and playlists."
+                            }
+                        )
+                        if (authState.hasYouTubeScope) {
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant, thickness = 0.5.dp)
+                            SettingsRow(
+                                icon = Icons.Outlined.Sync,
+                                label = if (authState.isSyncing) "Syncing with YouTube…" else "Sync subscriptions & playlists",
+                                detail = authState.statusMessage ?: "Refresh subscriptions and playlists now.",
+                                onClick = if (!authState.isSyncing) ({ viewModel.syncNow() }) else null,
+                                testTag = "settings_sync_youtube_row"
+                            )
+                        }
+                        if (authState.isSignedIn) {
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant, thickness = 0.5.dp)
+                            SettingsRow(
+                                icon = Icons.AutoMirrored.Filled.Logout,
+                                label = "Sign out & keep local data",
+                                detail = "Clears OAuth token and synced cache while preserving local playlists & history.",
+                                onClick = { confirmSignOut = true },
+                                testTag = "settings_sign_out_row"
+                            )
+                        }
+                    }
+                }
+
                 item(key = "section_local_data") {
                     SettingsSection(title = "LOCAL DATA & SUBSCRIPTIONS") {
                         SettingsRow(
                             icon = Icons.Outlined.PeopleOutline,
                             label = "Subscribed channels",
                             value = subscriptions.size.toString(),
-                            detail = "Stored locally in isolated Room SQLite database."
+                            detail = "Local and synced subscriptions stored in Room SQLite."
                         )
                         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant, thickness = 0.5.dp)
                         SettingsRow(
@@ -151,8 +191,8 @@ fun SettingsScreen(
                         SettingsRow(
                             icon = Icons.Outlined.Security,
                             label = "Privacy model",
-                            value = "100% On-Device",
-                            detail = "No mandatory account or tracking. Direct stream deciphering."
+                            value = if (authState.isSignedIn) "Optional YouTube OAuth" else "100% On-Device",
+                            detail = "Anonymous local use by default; OAuth access tokens remain in memory only."
                         )
                     }
                 }
@@ -232,6 +272,32 @@ fun SettingsScreen(
             },
             dismissButton = {
                 TextButton(onClick = { confirmClearAll = false }) {
+                    Text("Cancel")
+                }
+            }
+        )
+    }
+
+    if (confirmSignOut) {
+        AlertDialog(
+            onDismissRequest = { confirmSignOut = false },
+            containerColor = MaterialTheme.colorScheme.surface,
+            title = { Text("Sign out of Google?") },
+            text = {
+                Text("Synced YouTube playlists and subscriptions will be cleared from cache while your local playlists, history, and offline media remain on this device.")
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        viewModel.signOut()
+                        confirmSignOut = false
+                    }
+                ) {
+                    Text("Sign out", color = HampVidColors.Destructive)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmSignOut = false }) {
                     Text("Cancel")
                 }
             }

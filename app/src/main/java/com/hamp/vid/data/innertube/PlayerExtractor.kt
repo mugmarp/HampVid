@@ -114,9 +114,7 @@ object PlayerExtractor {
                     InnerTubeConstants.ANDROID,
                     InnerTubeConstants.WEB_SAFARI,
                     InnerTubeConstants.WEB,
-                    InnerTubeConstants.VISIONOS,
-                    InnerTubeConstants.TV_EMBEDDED,
-                    InnerTubeConstants.WEB_EMBEDDED
+                    InnerTubeConstants.VISIONOS
                 ),
                 awaitVisitorBootstrap = true
             ) { res, clientConfig ->

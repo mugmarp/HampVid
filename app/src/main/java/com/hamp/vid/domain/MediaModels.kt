@@ -134,7 +134,9 @@ data class DiscoveryResult(
 data class DownloadSourceSelection(
     val source: PlaybackSource,
     val extension: String,
-    val mimeType: String
+    val mimeType: String,
+    val audioSource: PlaybackSource? = null,
+    val requiresMux: Boolean = false
 )
 
 object MediaSelection {
@@ -145,6 +147,12 @@ object MediaSelection {
         } catch (_: Exception) {
             false
         }
+    }
+
+    private fun isMp4Container(source: PlaybackSource): Boolean {
+        val mime = source.mimeType?.substringBefore(';')?.trim()?.lowercase()
+        return source.container == MediaContainer.MP4 ||
+            (source.container == null && (mime == "video/mp4" || mime == "audio/mp4"))
     }
 
     fun selectPlaybackCandidates(
@@ -196,29 +204,98 @@ object MediaSelection {
                 false
             }
         }
+
+        if (format == DownloadFormat.MP4) {
+            val bestProgressive = valid
+                .filter { candidate ->
+                    val mime = candidate.mimeType?.substringBefore(';')?.trim()?.lowercase()
+                    candidate.contentType == ContentType.PROGRESSIVE &&
+                        isMp4Container(candidate) &&
+                        (mime == null || mime == "video/mp4")
+                }
+                .sortedWith(
+                    compareByDescending<PlaybackSource> { it.height ?: 0 }
+                        .thenByDescending { it.bitrate ?: 0L }
+                )
+                .firstOrNull()
+
+            val bestAudio = valid
+                .filter { candidate ->
+                    val mime = candidate.mimeType?.substringBefore(';')?.trim()?.lowercase()
+                    candidate.contentType == ContentType.AUDIO &&
+                        isMp4Container(candidate) &&
+                        (mime == null || mime == "audio/mp4")
+                }
+                .sortedWith(
+                    compareByDescending<PlaybackSource> { src ->
+                        src.codecs.any { it.startsWith("mp4a", ignoreCase = true) }
+                    }.thenByDescending { it.bitrate ?: 0L }
+                )
+                .firstOrNull()
+
+            val bestAdaptiveVideo = valid
+                .filter { candidate ->
+                    val mime = candidate.mimeType?.substringBefore(';')?.trim()?.lowercase()
+                    candidate.contentType == ContentType.ADAPTIVE_VIDEO &&
+                        isMp4Container(candidate) &&
+                        (mime == null || mime == "video/mp4")
+                }
+                .sortedWith(
+                    compareByDescending<PlaybackSource> { src ->
+                        src.codecs.any { it.startsWith("avc1", ignoreCase = true) } || src.codecs.isEmpty()
+                    }
+                        .thenByDescending { (it.height ?: 0) in 1..1080 }
+                        .thenByDescending { it.height ?: 0 }
+                        .thenByDescending { it.bitrate ?: 0L }
+                )
+                .firstOrNull()
+
+            if (bestAdaptiveVideo != null && bestAudio != null) {
+                val adaptiveBetterThanProgressive = bestProgressive == null ||
+                    (bestAdaptiveVideo.height ?: 0) > (bestProgressive.height ?: 0)
+                if (adaptiveBetterThanProgressive) {
+                    return DownloadSourceSelection(
+                        source = bestAdaptiveVideo,
+                        extension = "mp4",
+                        mimeType = "video/mp4",
+                        audioSource = bestAudio,
+                        requiresMux = true
+                    )
+                }
+            }
+
+            if (bestProgressive != null) {
+                return DownloadSourceSelection(bestProgressive, "mp4", "video/mp4")
+            }
+            return null
+        }
+
         data class OutputSpec(
             val container: MediaContainer,
             val extension: String,
             val mimeType: String,
             val type: ContentType
         )
-        val outputs = if (format == DownloadFormat.MP4) {
-            listOf(OutputSpec(MediaContainer.MP4, "mp4", "video/mp4", ContentType.PROGRESSIVE))
-        } else {
-            listOf(
-                OutputSpec(MediaContainer.MP4, "m4a", "audio/mp4", ContentType.AUDIO),
-                OutputSpec(MediaContainer.WEBM, "webm", "audio/webm", ContentType.AUDIO),
-                OutputSpec(MediaContainer.MP3, "mp3", "audio/mpeg", ContentType.AUDIO),
-                OutputSpec(MediaContainer.OGG, "ogg", "audio/ogg", ContentType.AUDIO)
-            )
-        }
+        val outputs = listOf(
+            OutputSpec(MediaContainer.MP4, "m4a", "audio/mp4", ContentType.AUDIO),
+            OutputSpec(MediaContainer.WEBM, "webm", "audio/webm", ContentType.AUDIO),
+            OutputSpec(MediaContainer.MP3, "mp3", "audio/mpeg", ContentType.AUDIO),
+            OutputSpec(MediaContainer.OGG, "ogg", "audio/ogg", ContentType.AUDIO)
+        )
         for (output in outputs) {
-            val match = valid.firstOrNull { candidate ->
-                val mime = candidate.mimeType?.substringBefore(';')?.trim()?.lowercase()
-                candidate.contentType == output.type &&
-                    (candidate.container == output.container || (candidate.container == null && mime == output.mimeType)) &&
-                    (mime == null || mime == output.mimeType)
-            }
+            val match = valid
+                .filter { candidate ->
+                    val mime = candidate.mimeType?.substringBefore(';')?.trim()?.lowercase()
+                    candidate.contentType == output.type &&
+                        (candidate.container == output.container || (candidate.container == null && mime == output.mimeType)) &&
+                        (mime == null || mime == output.mimeType)
+                }
+                .sortedWith(
+                    compareByDescending<PlaybackSource> { src ->
+                        src.codecs.any { it.startsWith("mp4a", ignoreCase = true) }
+                    }.thenByDescending { it.bitrate ?: 0L }
+                )
+                .firstOrNull()
             if (match != null) {
                 return DownloadSourceSelection(match, output.extension, output.mimeType)
             }

@@ -265,7 +265,12 @@ private fun HampVidAppShell(widthSizeClass: WindowWidthSizeClass) {
                         val args = entry.toRoute<LibraryRoute>()
                         val vm: LibraryViewModel = viewModel(
                             factory = hampVidViewModelFactory { app ->
-                                LibraryViewModel(app.libraryRepository, app.downloadRepository, args.initialTab)
+                                LibraryViewModel(
+                                    libraryRepository = app.libraryRepository,
+                                    downloadRepository = app.downloadRepository,
+                                    youTubeSyncRepository = app.youTubeSyncRepository,
+                                    initialTab = args.initialTab
+                                )
                             }
                         )
                         LaunchedEffect(args.initialTab, args.tabRequestId) {
@@ -290,7 +295,11 @@ private fun HampVidAppShell(widthSizeClass: WindowWidthSizeClass) {
                     composable<ProfileRoute> {
                         val vm: ProfileSettingsViewModel = viewModel(
                             factory = hampVidViewModelFactory { app ->
-                                ProfileSettingsViewModel(app.libraryRepository, app.downloadRepository)
+                                ProfileSettingsViewModel(
+                                    libraryRepository = app.libraryRepository,
+                                    downloadRepository = app.downloadRepository,
+                                    youTubeSyncRepository = app.youTubeSyncRepository
+                                )
                             }
                         )
                         ProfileScreen(
@@ -310,7 +319,11 @@ private fun HampVidAppShell(widthSizeClass: WindowWidthSizeClass) {
                     composable<SettingsRoute> {
                         val vm: ProfileSettingsViewModel = viewModel(
                             factory = hampVidViewModelFactory { app ->
-                                ProfileSettingsViewModel(app.libraryRepository, app.downloadRepository)
+                                ProfileSettingsViewModel(
+                                    libraryRepository = app.libraryRepository,
+                                    downloadRepository = app.downloadRepository,
+                                    youTubeSyncRepository = app.youTubeSyncRepository
+                                )
                             }
                         )
                         SettingsScreen(
@@ -331,7 +344,8 @@ private fun HampVidAppShell(widthSizeClass: WindowWidthSizeClass) {
                                     localUri = args.localUri,
                                     youTubeRepository = app.youTubeRepository,
                                     libraryRepository = app.libraryRepository,
-                                    downloadRepository = app.downloadRepository
+                                    downloadRepository = app.downloadRepository,
+                                    youTubeSyncRepository = app.youTubeSyncRepository
                                 )
                             }
                         )

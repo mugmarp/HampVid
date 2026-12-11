@@ -1,7 +1,12 @@
 package com.hamp.vid.ui.profile
 
+import android.app.Activity
+import android.content.Intent
+import androidx.activity.result.IntentSenderRequest
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.hamp.vid.data.account.GoogleAuthState
+import com.hamp.vid.data.account.YouTubeSyncRepository
 import com.hamp.vid.data.db.HistoryEntity
 import com.hamp.vid.data.db.LibraryRepository
 import com.hamp.vid.data.db.PlaylistModel
@@ -14,8 +19,11 @@ import kotlinx.coroutines.launch
 
 class ProfileSettingsViewModel(
     private val libraryRepository: LibraryRepository,
-    private val downloadRepository: DownloadRepository
+    private val downloadRepository: DownloadRepository,
+    private val youTubeSyncRepository: YouTubeSyncRepository
 ) : ViewModel() {
+
+    val authState: StateFlow<GoogleAuthState> = youTubeSyncRepository.authManager.state
 
     val history: StateFlow<List<HistoryEntity>> = libraryRepository.history
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
@@ -32,9 +40,54 @@ class ProfileSettingsViewModel(
     val subscriptions: StateFlow<List<SubscriptionEntity>> = libraryRepository.subscriptions
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
+    fun signInAndAuthorize(
+        activity: Activity,
+        onResolutionNeeded: (IntentSenderRequest) -> Unit
+    ) {
+        viewModelScope.launch {
+            val authorized = youTubeSyncRepository.authManager.signInAndAuthorize(activity, onResolutionNeeded)
+            if (authorized) {
+                youTubeSyncRepository.syncAll()
+            }
+        }
+    }
+
+    fun authorizeYouTube(
+        activity: Activity,
+        onResolutionNeeded: (IntentSenderRequest) -> Unit
+    ) {
+        viewModelScope.launch {
+            val authorized = youTubeSyncRepository.authManager.authorizeYouTubeScopes(activity, onResolutionNeeded)
+            if (authorized) {
+                youTubeSyncRepository.syncAll()
+            }
+        }
+    }
+
+    fun handleAuthorizationResult(data: Intent?) {
+        viewModelScope.launch {
+            val authorized = youTubeSyncRepository.authManager.handleAuthorizationIntentResult(data)
+            if (authorized) {
+                youTubeSyncRepository.syncAll()
+            }
+        }
+    }
+
+    fun syncNow() {
+        viewModelScope.launch {
+            youTubeSyncRepository.syncAll()
+        }
+    }
+
+    fun signOut() {
+        viewModelScope.launch {
+            youTubeSyncRepository.signOutAndClearRemoteCache()
+        }
+    }
+
     fun unsubscribe(channelId: String, name: String) {
         viewModelScope.launch {
-            libraryRepository.toggleSubscription(
+            youTubeSyncRepository.toggleSubscriptionWithSync(
                 channelId = channelId,
                 name = name,
                 thumbnail = "",
@@ -51,6 +104,7 @@ class ProfileSettingsViewModel(
 
     fun clearAllLocalData() {
         viewModelScope.launch {
+            youTubeSyncRepository.signOutAndClearRemoteCache()
             downloadRepository.clearAllDownloads()
             libraryRepository.resetAllLocalData()
         }

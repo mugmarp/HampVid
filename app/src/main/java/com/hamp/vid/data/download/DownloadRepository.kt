@@ -98,7 +98,12 @@ class DownloadRepository(
         val expectedMimeType: String,
         val expectedBytes: Long?,
         val processing: String?,
-        val catalogueMimeType: String
+        val catalogueMimeType: String,
+        val audioUri: String? = null,
+        val audioHeaders: Map<String, String> = emptyMap(),
+        val audioExpiresAt: Long? = null,
+        val audioExpectedMimeType: String? = null,
+        val audioExpectedBytes: Long? = null
     ) {
         fun toSourceMap(): Map<String, Any?> = mapOf(
             "uri" to uri,
@@ -106,7 +111,12 @@ class DownloadRepository(
             "expectedBytes" to expectedBytes,
             "expectedMimeType" to expectedMimeType,
             "processing" to processing,
-            "expiresAt" to expiresAt
+            "expiresAt" to expiresAt,
+            "audioUri" to audioUri,
+            "audioHeaders" to audioHeaders.takeIf { audioUri != null },
+            "audioExpectedBytes" to audioExpectedBytes,
+            "audioExpectedMimeType" to audioExpectedMimeType,
+            "audioExpiresAt" to audioExpiresAt
         )
     }
 
@@ -134,6 +144,25 @@ class DownloadRepository(
         if (selection != null) {
             val ext = selection.extension
             val expectedBytes = selection.source.contentLength?.toLongOrNull()?.takeIf { it > 0 }
+            val pairedAudio = selection.audioSource
+            if (selection.requiresMux && pairedAudio != null) {
+                val audioBytes = pairedAudio.contentLength?.toLongOrNull()?.takeIf { it > 0 }
+                return TransferPlan(
+                    fileName = suggestFileName(videoId, ext),
+                    uri = selection.source.uri,
+                    headers = selection.source.headers,
+                    expiresAt = selection.source.expiresAt,
+                    expectedMimeType = selection.mimeType,
+                    expectedBytes = expectedBytes,
+                    processing = "mux-av",
+                    catalogueMimeType = selection.mimeType,
+                    audioUri = pairedAudio.uri,
+                    audioHeaders = pairedAudio.headers,
+                    audioExpiresAt = pairedAudio.expiresAt,
+                    audioExpectedMimeType = pairedAudio.mimeType ?: "audio/mp4",
+                    audioExpectedBytes = audioBytes
+                )
+            }
             return TransferPlan(
                 fileName = suggestFileName(videoId, ext),
                 uri = selection.source.uri,
@@ -157,15 +186,17 @@ class DownloadRepository(
                 }
             }
             if (mp4 != null) {
-                val expectedBytes = mp4.source.contentLength?.toLongOrNull()?.takeIf { it > 0 }
+                val audioOnlyCandidate = mp4.audioSource ?: mp4.source
+                val usesDirectAudio = mp4.audioSource != null
+                val expectedBytes = audioOnlyCandidate.contentLength?.toLongOrNull()?.takeIf { it > 0 }
                 return TransferPlan(
                     fileName = "$videoId.m4a",
-                    uri = mp4.source.uri,
-                    headers = mp4.source.headers,
-                    expiresAt = mp4.source.expiresAt,
-                    expectedMimeType = "video/mp4",
+                    uri = audioOnlyCandidate.uri,
+                    headers = audioOnlyCandidate.headers,
+                    expiresAt = audioOnlyCandidate.expiresAt,
+                    expectedMimeType = if (usesDirectAudio) (audioOnlyCandidate.mimeType ?: "audio/mp4") else "video/mp4",
                     expectedBytes = expectedBytes,
-                    processing = "extract-audio",
+                    processing = if (usesDirectAudio) null else "extract-audio",
                     catalogueMimeType = "audio/mp4"
                 )
             }
@@ -190,6 +221,13 @@ class DownloadRepository(
                     put("expectedMimeType", plan.expectedMimeType)
                     if (plan.processing != null) put("processing", plan.processing)
                     if (plan.expiresAt != null) put("expiresAt", plan.expiresAt)
+                    if (plan.audioUri != null) {
+                        put("audioUri", plan.audioUri)
+                        if (plan.audioHeaders.isNotEmpty()) put("audioHeaders", JSONObject(plan.audioHeaders))
+                        if (plan.audioExpectedBytes != null) put("audioExpectedBytes", plan.audioExpectedBytes)
+                        if (plan.audioExpectedMimeType != null) put("audioExpectedMimeType", plan.audioExpectedMimeType)
+                        if (plan.audioExpiresAt != null) put("audioExpiresAt", plan.audioExpiresAt)
+                    }
                     put(
                         "catalogue",
                         JSONObject().apply {

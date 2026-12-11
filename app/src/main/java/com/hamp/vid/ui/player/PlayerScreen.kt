@@ -44,6 +44,7 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.CloudDone
 import androidx.compose.material.icons.filled.FastForward
 import androidx.compose.material.icons.filled.FastRewind
 import androidx.compose.material.icons.filled.Favorite
@@ -79,6 +80,7 @@ import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -666,19 +668,27 @@ fun PlayerScreen(
                         if (activeSource != null) {
                             Box(
                                 modifier = Modifier
+                                    .minimumInteractiveComponentSize()
                                     .clip(RoundedCornerShape(8.dp))
-                                    .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.28f))
-                                    .border(1.dp, MaterialTheme.colorScheme.primary, RoundedCornerShape(8.dp))
                                     .clickable(role = Role.Button) { showQualitySheet = true }
-                                    .padding(horizontal = 8.dp, vertical = 4.dp)
-                                    .testTag("player_quality_button")
+                                    .testTag("player_quality_button"),
+                                contentAlignment = Alignment.Center
                             ) {
-                                Text(
-                                    text = activeSource.qualityLabel,
-                                    color = Color.White,
-                                    style = MaterialTheme.typography.labelMedium,
-                                    fontWeight = FontWeight.SemiBold
-                                )
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.28f))
+                                        .border(1.dp, MaterialTheme.colorScheme.primary, RoundedCornerShape(8.dp))
+                                        .padding(horizontal = 8.dp, vertical = 4.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        text = activeSource.qualityLabel,
+                                        color = Color.White,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                }
                             }
                         }
                     }
@@ -831,7 +841,7 @@ fun PlayerScreen(
                                 ),
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .height(24.dp)
+                                    .minimumInteractiveComponentSize()
                                     .testTag("player_seek_slider")
                             )
                         }
@@ -931,7 +941,7 @@ fun PlayerScreen(
                                             "${d.views} views · ${if (d.livestream) "Live" else d.publishedAt}"
                                         }
                                         state.detailsLoading -> "Loading video details…"
-                                        else -> state.detailsError ?: "Video details unavailable"
+                                        else -> "Video details unavailable"
                                     }
                                     Text(
                                         text = subtitle,
@@ -1465,7 +1475,7 @@ fun PlayerScreen(
                     icon = Icons.Filled.Videocam,
                     iconTint = MaterialTheme.colorScheme.primary,
                     title = "Video + Audio (MP4)",
-                    subtitle = "Optimal for offline video playback",
+                    subtitle = "Downloads MP4 video (muxes HD video + audio on device)",
                     onClick = {
                         showDownloadSheet = false
                         viewModel.startDownload(DownloadFormat.MP4)
@@ -1737,7 +1747,7 @@ fun PlayerScreen(
                 SheetHeader("Add to playlist") { showPlaylistSheet = false }
                 if (playlists.isEmpty()) {
                     Text(
-                        text = "Create a local playlist to organize this video.",
+                        text = "Create a playlist in Library to organize this video.",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -1758,6 +1768,7 @@ fun PlayerScreen(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .minimumInteractiveComponentSize()
                                 .clip(RoundedCornerShape(10.dp))
                                 .clickable {
                                     viewModel.togglePlaylistMembership(playlist.id, playlist.name, added)
@@ -1773,11 +1784,20 @@ fun PlayerScreen(
                                     .background(MaterialTheme.colorScheme.background),
                                 contentAlignment = Alignment.Center
                             ) {
-                                Icon(Icons.Filled.Lock, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                                Icon(
+                                    imageVector = if (playlist.isSyncedWithYouTube) Icons.Filled.CloudDone else Icons.Filled.Lock,
+                                    contentDescription = if (playlist.isSyncedWithYouTube) "Synced with YouTube" else "Local playlist",
+                                    tint = MaterialTheme.colorScheme.primary
+                                )
                             }
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(playlist.name, style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onBackground)
-                                Text("${playlist.videoIds.size} videos", style = MaterialTheme.typography.labelMedium, color = HampVidColors.ForegroundMuted)
+                                val syncLabel = if (playlist.isSyncedWithYouTube) "Synced with YouTube" else "Private to this device"
+                                Text(
+                                    "${playlist.videoIds.size} videos · $syncLabel",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = HampVidColors.ForegroundMuted
+                                )
                             }
                             Icon(
                                 imageVector = if (added) Icons.Filled.CheckCircle else Icons.Outlined.AddCircleOutline,
@@ -1800,16 +1820,23 @@ private fun PlayerControlPill(
 ) {
     Box(
         modifier = Modifier
-            .padding(end = 6.dp)
+            .padding(end = 2.dp)
+            .minimumInteractiveComponentSize()
             .clip(RoundedCornerShape(8.dp))
-            .background(Color.White.copy(alpha = 0.14f))
-            .border(1.dp, Color.White.copy(alpha = 0.22f), RoundedCornerShape(8.dp))
             .clickable(role = Role.Button, onClick = onClick)
-            .padding(horizontal = 8.dp, vertical = 4.dp)
             .testTag(testTag),
         contentAlignment = Alignment.Center
     ) {
-        content()
+        Box(
+            modifier = Modifier
+                .clip(RoundedCornerShape(8.dp))
+                .background(Color.White.copy(alpha = 0.14f))
+                .border(1.dp, Color.White.copy(alpha = 0.22f), RoundedCornerShape(8.dp))
+                .padding(horizontal = 8.dp, vertical = 4.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            content()
+        }
     }
 }
 

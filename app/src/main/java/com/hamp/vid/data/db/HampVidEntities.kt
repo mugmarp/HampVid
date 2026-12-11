@@ -38,8 +38,16 @@ data class PlaylistEntity(
     @PrimaryKey val id: String,
     val name: String,
     val isPrivate: Boolean,
-    val createdAt: Long
-)
+    val createdAt: Long,
+    val source: String = SOURCE_LOCAL,
+    val remoteId: String? = null,
+    val syncedAt: Long? = null
+) {
+    companion object {
+        const val SOURCE_LOCAL = "local"
+        const val SOURCE_YOUTUBE = "youtube"
+    }
+}
 
 @Entity(
     tableName = "playlist_items",
@@ -57,7 +65,8 @@ data class PlaylistEntity(
 data class PlaylistItemEntity(
     val playlistId: String,
     val videoId: String,
-    val position: Long
+    val position: Long,
+    val remoteItemId: String? = null
 )
 
 @Entity(tableName = "subscriptions")
@@ -65,8 +74,13 @@ data class SubscriptionEntity(
     @PrimaryKey val channelId: String,
     val name: String,
     val thumbnail: String,
-    val subscribedAt: Long
-)
+    val subscribedAt: Long,
+    val source: String = PlaylistEntity.SOURCE_LOCAL,
+    val remoteSubscriptionId: String? = null
+) {
+    val isSyncedWithYouTube: Boolean
+        get() = source == PlaylistEntity.SOURCE_YOUTUBE && !remoteSubscriptionId.isNullOrBlank()
+}
 
 @Entity(tableName = "video_catalog")
 data class VideoCatalogEntity(
@@ -82,5 +96,11 @@ data class PlaylistModel(
     val name: String,
     val isPrivate: Boolean,
     val createdAt: Long,
-    val videoIds: List<String>
-)
+    val videoIds: List<String>,
+    val source: String = PlaylistEntity.SOURCE_LOCAL,
+    val remoteId: String? = null,
+    val syncedAt: Long? = null
+) {
+    val isSyncedWithYouTube: Boolean
+        get() = source == PlaylistEntity.SOURCE_YOUTUBE && !remoteId.isNullOrBlank()
+}

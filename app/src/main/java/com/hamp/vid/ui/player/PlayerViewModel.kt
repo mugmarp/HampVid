@@ -3,6 +3,7 @@ package com.hamp.vid.ui.player
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.hamp.vid.data.YouTubeRepository
+import com.hamp.vid.data.account.YouTubeSyncRepository
 import com.hamp.vid.data.captions.CaptionsService
 import com.hamp.vid.data.db.LibraryRepository
 import com.hamp.vid.data.db.LocalVideoMetadata
@@ -82,7 +83,8 @@ class PlayerViewModel(
     private val localUri: String?,
     private val youTubeRepository: YouTubeRepository,
     private val libraryRepository: LibraryRepository,
-    private val downloadRepository: DownloadRepository
+    private val downloadRepository: DownloadRepository,
+    private val youTubeSyncRepository: YouTubeSyncRepository
 ) : ViewModel() {
 
     private val offlineCandidate: List<PlaybackSource> =
@@ -365,12 +367,16 @@ class PlayerViewModel(
         if (channelId.isBlank()) return false
         val currentlySubscribed = subscriptions.value.any { it.channelId == channelId }
         viewModelScope.launch {
-            libraryRepository.toggleSubscription(
+            youTubeSyncRepository.toggleSubscriptionWithSync(
                 channelId = channelId,
                 name = state.channel.ifBlank { channelId },
                 thumbnail = state.thumbnail,
                 currentlySubscribed = currentlySubscribed
-            )
+            ).onSuccess { msg ->
+                _uiState.update { it.copy(feedbackMessage = msg) }
+            }.onFailure { err ->
+                _uiState.update { it.copy(feedbackMessage = err.message ?: "Saved locally; YouTube sync failed.") }
+            }
         }
         return !currentlySubscribed
     }
@@ -386,11 +392,21 @@ class PlayerViewModel(
         val meta = LocalVideoMetadata(state.title, state.channel, state.thumbnail)
         viewModelScope.launch {
             if (currentlyAdded) {
-                libraryRepository.removeVideoFromPlaylist(playlistId, videoId)
-                _uiState.update { it.copy(feedbackMessage = "Removed from $playlistName") }
+                youTubeSyncRepository.removeVideoFromPlaylistWithSync(playlistId, videoId)
+                    .onSuccess { msg ->
+                        _uiState.update { it.copy(feedbackMessage = "$msg ($playlistName)") }
+                    }
+                    .onFailure { err ->
+                        _uiState.update { it.copy(feedbackMessage = err.message ?: "Could not update playlist.") }
+                    }
             } else {
-                libraryRepository.addVideoToPlaylist(playlistId, videoId, meta)
-                _uiState.update { it.copy(feedbackMessage = "Added to $playlistName") }
+                youTubeSyncRepository.addVideoToPlaylistWithSync(playlistId, videoId, meta)
+                    .onSuccess { msg ->
+                        _uiState.update { it.copy(feedbackMessage = "$msg ($playlistName)") }
+                    }
+                    .onFailure { err ->
+                        _uiState.update { it.copy(feedbackMessage = err.message ?: "Could not add to playlist.") }
+                    }
             }
         }
     }

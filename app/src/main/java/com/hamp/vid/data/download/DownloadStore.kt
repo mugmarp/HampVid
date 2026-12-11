@@ -15,6 +15,7 @@ internal data class DownloadRow(
     val data: JSONObject,
     val status: String,
     val checkpoint: TransferCheckpoint,
+    val audioCheckpoint: TransferCheckpoint,
     val run: String?,
     val failures: Int,
     val nextRetry: Long,
@@ -49,7 +50,7 @@ data class OfflineDownloadItem(
         }
 }
 
-internal class DownloadStore(context: Context) : SQLiteOpenHelper(context, "hampvid_download_jobs.db", null, 1) {
+internal class DownloadStore(context: Context) : SQLiteOpenHelper(context, "hampvid_download_jobs.db", null, 2) {
     val root: File = File(context.filesDir, "hampvid-downloads").apply {
         check(isDirectory || mkdirs())
     }
@@ -75,6 +76,10 @@ internal class DownloadStore(context: Context) : SQLiteOpenHelper(context, "hamp
                 total INTEGER NOT NULL DEFAULT -1,
                 etag TEXT,
                 modified TEXT,
+                audioBytes INTEGER NOT NULL DEFAULT 0,
+                audioTotal INTEGER NOT NULL DEFAULT -1,
+                audioEtag TEXT,
+                audioModified TEXT,
                 run TEXT,
                 failures INTEGER NOT NULL DEFAULT 0,
                 nextRetry INTEGER NOT NULL DEFAULT 0,
@@ -85,7 +90,12 @@ internal class DownloadStore(context: Context) : SQLiteOpenHelper(context, "hamp
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
-        error("Unsupported job database migration")
+        if (oldVersion < 2) {
+            db.execSQL("ALTER TABLE jobs ADD COLUMN audioBytes INTEGER NOT NULL DEFAULT 0")
+            db.execSQL("ALTER TABLE jobs ADD COLUMN audioTotal INTEGER NOT NULL DEFAULT -1")
+            db.execSQL("ALTER TABLE jobs ADD COLUMN audioEtag TEXT")
+            db.execSQL("ALTER TABLE jobs ADD COLUMN audioModified TEXT")
+        }
     }
 
     @Synchronized
@@ -121,6 +131,12 @@ internal class DownloadStore(context: Context) : SQLiteOpenHelper(context, "hamp
                             total = number("total"),
                             etag = optText("etag"),
                             modified = optText("modified")
+                        ),
+                        audioCheckpoint = TransferCheckpoint(
+                            bytes = number("audioBytes"),
+                            total = number("audioTotal"),
+                            etag = optText("audioEtag"),
+                            modified = optText("audioModified")
                         ),
                         run = optText("run"),
                         failures = number("failures").toInt(),
@@ -216,11 +232,27 @@ internal class DownloadStore(context: Context) : SQLiteOpenHelper(context, "hamp
     }
 
     @Synchronized
+    fun audioCheckpoint(id: Int, run: String?, state: TransferCheckpoint) {
+        if (!owns(id, run)) throw TransferStopped()
+        update(
+            id,
+            ContentValues().apply {
+                put("audioBytes", state.bytes)
+                put("audioTotal", state.total)
+                if (state.etag == null) putNull("audioEtag") else put("audioEtag", state.etag)
+                if (state.modified == null) putNull("audioModified") else put("audioModified", state.modified)
+            }
+        )
+    }
+
+    @Synchronized
     fun complete(id: Int) {
         val row = requireNotNull(row(id))
         val data = JSONObject(row.data.toString()).apply {
             remove("uri")
             remove("headers")
+            remove("audioUri")
+            remove("audioHeaders")
         }
         update(
             id,
@@ -239,15 +271,28 @@ internal class DownloadStore(context: Context) : SQLiteOpenHelper(context, "hamp
     }
 
     fun part(row: DownloadRow) = File(root, ".job-${row.id}.part")
+    fun audioPart(row: DownloadRow) = File(root, ".job-${row.id}.audio.part")
     fun processed(row: DownloadRow) = File(root, ".job-${row.id}.processed.part")
     fun output(row: DownloadRow) = File(root, "job-${row.id}-${row.name}")
 
     fun snapshot(row: DownloadRow): OfflineDownloadItem {
         val meta = row.data.optJSONObject("catalogue") ?: JSONObject()
         fun optMeta(key: String): String? = if (meta.has(key) && !meta.isNull(key)) meta.optString(key).takeIf { it.isNotBlank() } else null
+        val processingMode = row.data.optString("processing")
+        val isMux = processingMode == "mux-av"
+        val combinedBytes = if (isMux) row.checkpoint.bytes + row.audioCheckpoint.bytes else row.checkpoint.bytes
+        val combinedTotal = if (isMux) {
+            if (row.checkpoint.total > 0 && row.audioCheckpoint.total > 0) {
+                row.checkpoint.total + row.audioCheckpoint.total
+            } else {
+                -1L
+            }
+        } else {
+            row.checkpoint.total
+        }
         val progress = when {
             row.status == "completed" -> 1f
-            row.checkpoint.total > 0 -> (row.checkpoint.bytes.toFloat() / row.checkpoint.total).coerceIn(0f, 0.99f)
+            combinedTotal > 0 -> (combinedBytes.toFloat() / combinedTotal).coerceIn(0f, 0.99f)
             else -> 0f
         }
         return OfflineDownloadItem(
@@ -262,13 +307,13 @@ internal class DownloadStore(context: Context) : SQLiteOpenHelper(context, "hamp
             mimeType = optMeta("mimeType"),
             status = row.status,
             progress = progress,
-            bytes = row.checkpoint.bytes,
-            total = row.checkpoint.total,
+            bytes = combinedBytes,
+            total = combinedTotal,
             sizeBytes = if (row.status == "completed") row.outputSize else null,
             uri = if (row.status == "completed") Uri.fromFile(output(row)).toString() else null,
             error = row.error,
             nextRetryAt = row.nextRetry,
-            processing = row.data.optString("processing") == "extract-audio"
+            processing = processingMode in setOf("extract-audio", "mux-av")
         )
     }
 }

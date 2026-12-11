@@ -71,9 +71,19 @@ class NativeDownloads private constructor(private val context: Context) {
             "Invalid expected size."
         }
         val processing = if (data.isNull("processing")) "" else data.optString("processing")
-        require(processing in listOf("", "extract-audio")) { "Unsupported media processing." }
+        require(processing in listOf("", "extract-audio", "mux-av")) { "Unsupported media processing." }
         require(processing != "extract-audio" || name.endsWith(".m4a")) {
             "AAC extraction requires M4A."
+        }
+        if (processing == "mux-av") {
+            require(name.endsWith(".mp4")) { "Adaptive video/audio muxing requires MP4." }
+            require(data.optString("audioUri").toHttpUrlOrNull()?.isHttps == true) {
+                "A secure audio stream URL is required for MP4 muxing."
+            }
+            val audioSize = data.optDouble("audioExpectedBytes", -1.0)
+            require(audioSize == -1.0 || (audioSize > 0 && audioSize <= 9007199254740991.0 && audioSize % 1 == 0.0)) {
+                "Invalid expected audio size."
+            }
         }
     }
 
@@ -94,8 +104,13 @@ class NativeDownloads private constructor(private val context: Context) {
             builder.setUserInitiated(true)
         }
         builder.setRequiresStorageNotLow(true)
-        if (Build.VERSION.SDK_INT >= 28 && row.data.optLong("expectedBytes", -1) > 0) {
-            builder.setEstimatedNetworkBytes(row.data.getLong("expectedBytes"), 0)
+        if (Build.VERSION.SDK_INT >= 28) {
+            val videoEst = row.data.optLong("expectedBytes", -1L).coerceAtLeast(0L)
+            val audioEst = row.data.optLong("audioExpectedBytes", -1L).coerceAtLeast(0L)
+            val totalEst = videoEst + audioEst
+            if (totalEst > 0L) {
+                builder.setEstimatedNetworkBytes(totalEst, 0L)
+            }
         }
         val result = try {
             scheduler().schedule(builder.build())
@@ -182,7 +197,7 @@ class NativeDownloads private constructor(private val context: Context) {
     }
 
     private fun cleanup(row: DownloadRow) {
-        for (file in listOf(store.part(row), store.processed(row), store.output(row))) {
+        for (file in listOf(store.part(row), store.audioPart(row), store.processed(row), store.output(row))) {
             check(!file.exists() || file.delete()) { "A download file could not be removed." }
         }
     }
@@ -258,7 +273,10 @@ class NativeDownloads private constructor(private val context: Context) {
                 "The transfer no longer needs a replacement source."
             }
             val data = JSONObject(current.data.toString())
-            for (key in listOf("uri", "headers", "expectedBytes", "expectedMimeType", "processing", "expiresAt")) {
+            for (key in listOf(
+                "uri", "headers", "expectedBytes", "expectedMimeType", "processing", "expiresAt",
+                "audioUri", "audioHeaders", "audioExpectedBytes", "audioExpectedMimeType", "audioExpiresAt"
+            )) {
                 data.remove(key)
                 if (source[key] != null) data.put(key, JSONObject.wrap(source[key]))
             }
@@ -272,6 +290,10 @@ class NativeDownloads private constructor(private val context: Context) {
                     put("total", -1)
                     putNull("etag")
                     putNull("modified")
+                    put("audioBytes", 0)
+                    put("audioTotal", -1)
+                    putNull("audioEtag")
+                    putNull("audioModified")
                     put("failures", 0)
                     put("nextRetry", 0)
                     putNull("run")

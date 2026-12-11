@@ -79,6 +79,7 @@ class NativeDownloadService : JobService() {
                         ownedRun = current.run
                         val saved = current.checkpoint
                         val data = current.data
+                        val processing = data.optString("processing")
                         val alreadyTransferred = saved.total > 0 && saved.bytes == saved.total &&
                             downloads.store.part(current).length() == saved.total
                         val expiry = data.optDouble("expiresAt", Double.POSITIVE_INFINITY)
@@ -98,34 +99,97 @@ class NativeDownloadService : JobService() {
                             expectedBytes = data.optLong("expectedBytes", -1),
                             mime = data.optString("expectedMimeType").takeIf { it.isNotBlank() && it != "null" }
                         )
-                        work.engine.transfer(
+                        var latestVideoState = saved
+                        var latestAudioState = current.audioCheckpoint
+                        fun combinedProgressText(): String {
+                            return if (processing == "mux-av") {
+                                val done = latestVideoState.bytes + latestAudioState.bytes
+                                val total = if (latestVideoState.total > 0 && latestAudioState.total > 0) {
+                                    latestVideoState.total + latestAudioState.total
+                                } else {
+                                    -1L
+                                }
+                                if (total > 0) "${done * 100 / total}% downloaded" else "$done bytes downloaded"
+                            } else {
+                                if (latestVideoState.total > 0) {
+                                    "${latestVideoState.bytes * 100 / latestVideoState.total}% downloaded"
+                                } else {
+                                    "${latestVideoState.bytes} bytes downloaded"
+                                }
+                            }
+                        }
+
+                        latestVideoState = work.engine.transfer(
                             source = source,
                             file = downloads.store.part(current),
                             saved = saved,
                             active = { !work.stopped.get() && !Thread.currentThread().isInterrupted },
                             checkpoint = { state ->
+                                latestVideoState = state
                                 downloads.store.checkpoint(id, current.run, state)
-                                val text = if (state.total > 0) {
-                                    "${state.bytes * 100 / state.total}% downloaded"
-                                } else {
-                                    "${state.bytes} bytes downloaded"
-                                }
-                                notify(params, current, text, true)
+                                notify(params, current, combinedProgressText(), true)
                             }
                         )
                         if (work.stopped.get()) throw TransferStopped()
+
+                        if (processing == "mux-av") {
+                            val audioPartFile = downloads.store.audioPart(current)
+                            val savedAudio = current.audioCheckpoint
+                            val alreadyAudioTransferred = savedAudio.total > 0 && savedAudio.bytes == savedAudio.total &&
+                                audioPartFile.length() == savedAudio.total
+                            val audioExpiry = data.optDouble("audioExpiresAt", Double.POSITIVE_INFINITY)
+                            if (!alreadyAudioTransferred && audioExpiry.isFinite() && audioExpiry <= System.currentTimeMillis() + 5000) {
+                                throw SourceRequired(403)
+                            }
+                            val audioHeaders = mutableMapOf(
+                                "Referer" to "https://www.youtube.com/",
+                                "Origin" to "https://www.youtube.com"
+                            )
+                            data.optJSONObject("audioHeaders")?.let { values ->
+                                values.keys().forEach { key -> audioHeaders[key] = values.getString(key) }
+                            }
+                            val audioSource = TransferSource(
+                                url = data.getString("audioUri"),
+                                headers = audioHeaders,
+                                expectedBytes = data.optLong("audioExpectedBytes", -1),
+                                mime = data.optString("audioExpectedMimeType").takeIf { it.isNotBlank() && it != "null" }
+                            )
+                            latestAudioState = work.engine.transfer(
+                                source = audioSource,
+                                file = audioPartFile,
+                                saved = savedAudio,
+                                active = { !work.stopped.get() && !Thread.currentThread().isInterrupted },
+                                checkpoint = { audioState ->
+                                    latestAudioState = audioState
+                                    downloads.store.audioCheckpoint(id, current.run, audioState)
+                                    notify(params, current, combinedProgressText(), true)
+                                }
+                            )
+                            if (work.stopped.get()) throw TransferStopped()
+                        }
+
                         var publish = downloads.store.part(current)
-                        if (data.optString("processing") == "extract-audio") {
+                        if (processing == "extract-audio" || processing == "mux-av") {
                             downloads.lock(latestRow.name).withLockValue {
                                 if (work.stopped.get() || !downloads.store.owns(id, current.run)) {
                                     throw TransferStopped()
                                 }
                                 downloads.store.state(id, "processing")
                             }
-                            notify(params, current, "Processing audio", true)
+                            val statusText = if (processing == "mux-av") "Muxing video and audio" else "Processing audio"
+                            notify(params, current, statusText, true)
                             val output = downloads.store.processed(current)
-                            check(!output.exists() || output.delete()) { "Could not reset temporary audio." }
-                            PlatformAudioProcessor.extractAudio(publish, output)
+                            check(!output.exists() || output.delete()) { "Could not reset temporary media." }
+                            if (processing == "mux-av") {
+                                PlatformVideoAudioMuxer.muxVideoAndAudio(
+                                    videoFile = downloads.store.part(current),
+                                    audioFile = downloads.store.audioPart(current),
+                                    output = output,
+                                    active = { !work.stopped.get() && !Thread.currentThread().isInterrupted }
+                                )
+                            } else {
+                                PlatformAudioProcessor.extractAudio(publish, output)
+                            }
                             publish = output
                         }
                         MediaValidation.check(
@@ -151,6 +215,7 @@ class NativeDownloadService : JobService() {
                             downloads.store.complete(id)
                         }
                         downloads.store.part(current).delete()
+                        downloads.store.audioPart(current).delete()
                         downloads.store.processed(current).delete()
                         notify(params, current, "Ready offline", false)
                     } catch (_: TransferStopped) {
@@ -170,7 +235,10 @@ class NativeDownloadService : JobService() {
                         downloads.lock(latestRow.name).withLockValue {
                             if (!work.stopped.get() && downloads.store.owns(id, runToken)) {
                                 val latest = downloads.store.row(id)
-                                val failures = if ((latest?.checkpoint?.bytes ?: 0) > latestRow.checkpoint.bytes) {
+                                val madeProgress = latest != null &&
+                                    (latest.checkpoint.bytes + latest.audioCheckpoint.bytes) >
+                                    (latestRow.checkpoint.bytes + latestRow.audioCheckpoint.bytes)
+                                val failures = if (madeProgress) {
                                     1
                                 } else {
                                     (latest?.failures ?: 0) + 1

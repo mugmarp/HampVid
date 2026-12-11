@@ -27,11 +27,13 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.outlined.List
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.CloudDone
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.outlined.AddCircleOutline
 import androidx.compose.material.icons.outlined.BookmarkBorder
 import androidx.compose.material.icons.outlined.Cancel
 import androidx.compose.material.icons.outlined.CloudDownload
+import androidx.compose.material.icons.outlined.CloudUpload
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.FavoriteBorder
 import androidx.compose.material.icons.outlined.History
@@ -40,9 +42,11 @@ import androidx.compose.material.icons.outlined.Movie
 import androidx.compose.material.icons.outlined.Pause
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Share
+import androidx.compose.material.icons.outlined.Sync
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -53,6 +57,7 @@ import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -89,6 +94,7 @@ fun LibraryScreen(
     modifier: Modifier = Modifier
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
+    val authState by viewModel.authState.collectAsStateWithLifecycle()
     val history by viewModel.history.collectAsStateWithLifecycle()
     val likedIds by viewModel.likedVideoIds.collectAsStateWithLifecycle()
     val savedIds by viewModel.savedVideoIds.collectAsStateWithLifecycle()
@@ -178,15 +184,34 @@ fun LibraryScreen(
                         color = MaterialTheme.colorScheme.onBackground,
                         modifier = Modifier.padding(start = 4.dp)
                     )
-                    IconButton(
-                        onClick = { viewModel.openCreatePlaylist() },
-                        modifier = Modifier.testTag("library_create_playlist_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Outlined.AddCircleOutline,
-                            contentDescription = "Create playlist",
-                            tint = MaterialTheme.colorScheme.onBackground
-                        )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        if (authState.hasYouTubeScope) {
+                            IconButton(
+                                onClick = { viewModel.syncYouTubeLibrary() },
+                                enabled = !authState.isSyncing,
+                                modifier = Modifier.testTag("library_sync_youtube_button")
+                            ) {
+                                if (authState.isSyncing) {
+                                    CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                                } else {
+                                    Icon(
+                                        imageVector = Icons.Outlined.Sync,
+                                        contentDescription = "Sync YouTube playlists",
+                                        tint = MaterialTheme.colorScheme.primary
+                                    )
+                                }
+                            }
+                        }
+                        IconButton(
+                            onClick = { viewModel.openCreatePlaylist() },
+                            modifier = Modifier.testTag("library_create_playlist_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.AddCircleOutline,
+                                contentDescription = "Create playlist",
+                                tint = MaterialTheme.colorScheme.onBackground
+                            )
+                        }
                     }
                 }
             }
@@ -220,6 +245,50 @@ fun LibraryScreen(
                 ) {
                     val activePlaylist = selectedPlaylist
                     if (activePlaylist != null) {
+                        if (!activePlaylist.isSyncedWithYouTube && authState.hasYouTubeScope) {
+                            item(key = "playlist_upload_banner") {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(bottom = 10.dp)
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .background(MaterialTheme.colorScheme.surface)
+                                        .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(12.dp))
+                                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.CloudUpload,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary
+                                    )
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = "Device-only playlist",
+                                            style = MaterialTheme.typography.titleSmall,
+                                            color = MaterialTheme.colorScheme.onBackground
+                                        )
+                                        Text(
+                                            text = "Upload to sync with your YouTube account.",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = HampVidColors.ForegroundMuted
+                                        )
+                                    }
+                                    TextButton(
+                                        onClick = { viewModel.pushPlaylistToYouTube(activePlaylist.id) },
+                                        enabled = state.promotingPlaylistId == null,
+                                        modifier = Modifier.testTag("library_upload_playlist_button")
+                                    ) {
+                                        if (state.promotingPlaylistId == activePlaylist.id) {
+                                            CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
+                                        } else {
+                                            Text("Upload")
+                                        }
+                                    }
+                                }
+                            }
+                        }
                         if (activePlaylist.videoIds.isEmpty()) {
                             item(key = "playlist_empty") {
                                 LibraryEmptyState(
@@ -310,8 +379,8 @@ fun LibraryScreen(
                                                 contentAlignment = Alignment.Center
                                             ) {
                                                 Icon(
-                                                    imageVector = Icons.Filled.Lock,
-                                                    contentDescription = null,
+                                                    imageVector = if (pl.isSyncedWithYouTube) Icons.Filled.CloudDone else Icons.Filled.Lock,
+                                                    contentDescription = if (pl.isSyncedWithYouTube) "Synced with YouTube" else "Local playlist",
                                                     tint = MaterialTheme.colorScheme.primary,
                                                     modifier = Modifier.size(20.dp)
                                                 )
@@ -323,8 +392,13 @@ fun LibraryScreen(
                                                     fontWeight = FontWeight.SemiBold,
                                                     color = MaterialTheme.colorScheme.onBackground
                                                 )
+                                                val badgeText = if (pl.isSyncedWithYouTube) {
+                                                    "Synced with YouTube"
+                                                } else {
+                                                    "Private to this device"
+                                                }
                                                 Text(
-                                                    text = "${pl.videoIds.size} videos · Private to this device",
+                                                    text = "${pl.videoIds.size} videos · $badgeText",
                                                     style = MaterialTheme.typography.labelMedium,
                                                     color = HampVidColors.ForegroundMuted
                                                 )
@@ -418,31 +492,55 @@ fun LibraryScreen(
             containerColor = MaterialTheme.colorScheme.surface,
             title = {
                 Column {
-                    Text("New local playlist", style = MaterialTheme.typography.titleLarge)
+                    Text("New playlist", style = MaterialTheme.typography.titleLarge)
                     Spacer(modifier = Modifier.height(4.dp))
                     Text(
-                        text = "Stored on this device; not synced to YouTube.",
+                        text = if (state.syncToYouTube && authState.hasYouTubeScope) {
+                            "Creates a private playlist on your YouTube account."
+                        } else {
+                            "Stored on this device; not synced to YouTube."
+                        },
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
             },
             text = {
-                OutlinedTextField(
-                    value = state.playlistNameInput,
-                    onValueChange = { if (it.length <= 60) viewModel.updatePlaylistNameInput(it) },
-                    placeholder = { Text("Playlist name", color = HampVidColors.ForegroundMuted) },
-                    singleLine = true,
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedContainerColor = MaterialTheme.colorScheme.background,
-                        unfocusedContainerColor = MaterialTheme.colorScheme.background,
-                        focusedBorderColor = MaterialTheme.colorScheme.primary,
-                        unfocusedBorderColor = MaterialTheme.colorScheme.outline
-                    ),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("playlist_name_input")
-                )
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    OutlinedTextField(
+                        value = state.playlistNameInput,
+                        onValueChange = { if (it.length <= 60) viewModel.updatePlaylistNameInput(it) },
+                        placeholder = { Text("Playlist name", color = HampVidColors.ForegroundMuted) },
+                        singleLine = true,
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedContainerColor = MaterialTheme.colorScheme.background,
+                            unfocusedContainerColor = MaterialTheme.colorScheme.background,
+                            focusedBorderColor = MaterialTheme.colorScheme.primary,
+                            unfocusedBorderColor = MaterialTheme.colorScheme.outline
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("playlist_name_input")
+                    )
+                    if (authState.hasYouTubeScope) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = "Sync to YouTube account",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onBackground
+                            )
+                            Switch(
+                                checked = state.syncToYouTube,
+                                onCheckedChange = { viewModel.updateSyncToYouTube(it) },
+                                modifier = Modifier.testTag("playlist_sync_toggle")
+                            )
+                        }
+                    }
+                }
             },
             confirmButton = {
                 Button(
@@ -467,7 +565,15 @@ fun LibraryScreen(
             onDismissRequest = { playlistToDelete = null },
             containerColor = MaterialTheme.colorScheme.surface,
             title = { Text("Delete playlist?") },
-            text = { Text("This removes the local playlist \"${target.name}\" only. It does not delete your watch history.") },
+            text = {
+                Text(
+                    if (target.isSyncedWithYouTube) {
+                        "This removes \"${target.name}\" from your YouTube account and this device."
+                    } else {
+                        "This removes the local playlist \"${target.name}\" only. It does not delete your watch history."
+                    }
+                )
+            },
             confirmButton = {
                 TextButton(
                     onClick = {

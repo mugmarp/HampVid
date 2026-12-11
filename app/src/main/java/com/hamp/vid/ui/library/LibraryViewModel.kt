@@ -3,6 +3,8 @@ package com.hamp.vid.ui.library
 import android.content.Context
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.hamp.vid.data.account.GoogleAuthState
+import com.hamp.vid.data.account.YouTubeSyncRepository
 import com.hamp.vid.data.db.HistoryEntity
 import com.hamp.vid.data.db.LibraryRepository
 import com.hamp.vid.data.db.LocalVideoMetadata
@@ -35,17 +37,22 @@ data class LibraryUiState(
     val selectedPlaylistId: String? = null,
     val createDialogOpen: Boolean = false,
     val playlistNameInput: String = "",
+    val syncToYouTube: Boolean = false,
+    val promotingPlaylistId: String? = null,
     val snackbarMessage: String? = null
 )
 
 class LibraryViewModel(
     private val libraryRepository: LibraryRepository,
     private val downloadRepository: DownloadRepository,
+    private val youTubeSyncRepository: YouTubeSyncRepository,
     initialTab: String?
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(LibraryUiState(activeTab = LibraryTab.fromKey(initialTab)))
     val uiState: StateFlow<LibraryUiState> = _uiState.asStateFlow()
+
+    val authState: StateFlow<GoogleAuthState> = youTubeSyncRepository.authManager.state
 
     val history: StateFlow<List<HistoryEntity>> = libraryRepository.history
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
@@ -95,50 +102,111 @@ class LibraryViewModel(
                 activeTab = LibraryTab.PLAYLISTS,
                 selectedPlaylistId = null,
                 createDialogOpen = true,
-                playlistNameInput = ""
+                playlistNameInput = "",
+                syncToYouTube = authState.value.hasYouTubeScope
             )
         }
     }
 
     fun closeCreatePlaylist() {
-        _uiState.update { it.copy(createDialogOpen = false, playlistNameInput = "") }
+        _uiState.update { it.copy(createDialogOpen = false, playlistNameInput = "", syncToYouTube = false) }
     }
 
     fun updatePlaylistNameInput(name: String) {
         _uiState.update { it.copy(playlistNameInput = name) }
     }
 
+    fun updateSyncToYouTube(enabled: Boolean) {
+        _uiState.update { it.copy(syncToYouTube = enabled) }
+    }
+
     fun submitCreatePlaylist() {
-        val name = _uiState.value.playlistNameInput.trim()
+        val current = _uiState.value
+        val name = current.playlistNameInput.trim()
         if (name.isEmpty()) return
+        val wantsSync = current.syncToYouTube && authState.value.hasYouTubeScope
         viewModelScope.launch {
-            val newId = libraryRepository.createPlaylist(name)
-            if (newId != null) {
-                _uiState.update {
-                    it.copy(
-                        createDialogOpen = false,
-                        playlistNameInput = "",
-                        selectedPlaylistId = newId
-                    )
+            youTubeSyncRepository.createPlaylist(name = name, syncToYouTube = wantsSync)
+                .onSuccess { newId ->
+                    _uiState.update {
+                        it.copy(
+                            createDialogOpen = false,
+                            playlistNameInput = "",
+                            syncToYouTube = false,
+                            selectedPlaylistId = newId,
+                            snackbarMessage = if (wantsSync) "Created playlist on YouTube & device" else null
+                        )
+                    }
                 }
-            } else {
-                _uiState.update {
-                    it.copy(snackbarMessage = "Your playlist could not be saved on this device.")
+                .onFailure { err ->
+                    _uiState.update {
+                        it.copy(snackbarMessage = err.message ?: "Playlist could not be created.")
+                    }
                 }
-            }
+        }
+    }
+
+    fun syncYouTubeLibrary() {
+        viewModelScope.launch {
+            youTubeSyncRepository.syncAll()
+                .onSuccess { summary ->
+                    _uiState.update {
+                        it.copy(
+                            snackbarMessage = "Synced ${summary.playlistCount} playlists & ${summary.subscriptionCount} subscriptions"
+                        )
+                    }
+                }
+                .onFailure { err ->
+                    _uiState.update {
+                        it.copy(snackbarMessage = err.message ?: "YouTube sync failed.")
+                    }
+                }
+        }
+    }
+
+    fun pushPlaylistToYouTube(playlistId: String) {
+        if (_uiState.value.promotingPlaylistId != null) return
+        viewModelScope.launch {
+            _uiState.update { it.copy(promotingPlaylistId = playlistId) }
+            youTubeSyncRepository.pushLocalPlaylistToYouTube(playlistId)
+                .onSuccess { newId ->
+                    _uiState.update {
+                        it.copy(
+                            promotingPlaylistId = null,
+                            selectedPlaylistId = newId,
+                            snackbarMessage = "Uploaded playlist to your YouTube account"
+                        )
+                    }
+                }
+                .onFailure { err ->
+                    _uiState.update {
+                        it.copy(
+                            promotingPlaylistId = null,
+                            snackbarMessage = err.message ?: "Could not upload playlist to YouTube."
+                        )
+                    }
+                }
         }
     }
 
     fun deletePlaylist(playlistId: String) {
         viewModelScope.launch {
-            libraryRepository.deletePlaylist(playlistId)
-            _uiState.update { it.copy(selectedPlaylistId = null) }
+            youTubeSyncRepository.deletePlaylistWithSync(playlistId)
+                .onSuccess { msg ->
+                    _uiState.update { it.copy(selectedPlaylistId = null, snackbarMessage = msg) }
+                }
+                .onFailure { err ->
+                    _uiState.update { it.copy(snackbarMessage = err.message ?: "Could not delete playlist.") }
+                }
         }
     }
 
     fun removeVideoFromPlaylist(playlistId: String, videoId: String) {
         viewModelScope.launch {
-            libraryRepository.removeVideoFromPlaylist(playlistId, videoId)
+            youTubeSyncRepository.removeVideoFromPlaylistWithSync(playlistId, videoId)
+                .onFailure { err ->
+                    _uiState.update { it.copy(snackbarMessage = err.message ?: "Could not remove video from playlist.") }
+                }
         }
     }
 

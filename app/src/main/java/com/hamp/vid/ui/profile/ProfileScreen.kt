@@ -1,5 +1,10 @@
 package com.hamp.vid.ui.profile
 
+import android.app.Activity
+import android.content.Context
+import android.content.ContextWrapper
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -23,21 +28,29 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.automirrored.outlined.List
+import androidx.compose.material.icons.filled.AccountCircle
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.CloudDone
 import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material.icons.filled.VerifiedUser
 import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.PeopleOutline
 import androidx.compose.material.icons.outlined.PlayCircle
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
@@ -50,6 +63,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
@@ -61,6 +75,8 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
 import com.hamp.vid.data.db.SubscriptionEntity
 import com.hamp.vid.ui.theme.HampVidColors
+import java.text.DateFormat
+import java.util.Date
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -71,14 +87,24 @@ fun ProfileScreen(
     onOpenVideo: (videoId: String, title: String, channel: String, thumbnail: String) -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val authState by viewModel.authState.collectAsStateWithLifecycle()
     val history by viewModel.history.collectAsStateWithLifecycle()
     val likedIds by viewModel.likedVideoIds.collectAsStateWithLifecycle()
     val savedIds by viewModel.savedVideoIds.collectAsStateWithLifecycle()
     val playlists by viewModel.playlists.collectAsStateWithLifecycle()
     val subscriptions by viewModel.subscriptions.collectAsStateWithLifecycle()
 
+    val context = LocalContext.current
+    val activity = remember(context) { context.findActivity() }
+    val authLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartIntentSenderForResult()
+    ) { result ->
+        viewModel.handleAuthorizationResult(result.data)
+    }
+
     var showSubscriptionsSheet by remember { mutableStateOf(false) }
     var unsubscribeTarget by remember { mutableStateOf<SubscriptionEntity?>(null) }
+    var confirmSignOut by remember { mutableStateOf(false) }
 
     Box(
         modifier = modifier
@@ -101,19 +127,37 @@ fun ProfileScreen(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(14.dp)
                 ) {
-                    Box(
-                        modifier = Modifier
-                            .size(58.dp)
-                            .clip(CircleShape)
-                            .background(MaterialTheme.colorScheme.primary),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            text = "H",
-                            color = MaterialTheme.colorScheme.onPrimary,
-                            fontSize = 28.sp,
-                            fontWeight = FontWeight.Bold
+                    val avatarUrl = authState.avatarUrl
+                    if (authState.isSignedIn && !avatarUrl.isNullOrBlank()) {
+                        AsyncImage(
+                            model = avatarUrl,
+                            contentDescription = authState.displayName ?: "Google account avatar",
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier
+                                .size(58.dp)
+                                .clip(CircleShape)
+                                .background(MaterialTheme.colorScheme.surfaceVariant)
                         )
+                    } else {
+                        Box(
+                            modifier = Modifier
+                                .size(58.dp)
+                                .clip(CircleShape)
+                                .background(MaterialTheme.colorScheme.primary),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            val initial = authState.displayName
+                                ?.takeIf { authState.isSignedIn && it.isNotBlank() }
+                                ?.take(1)
+                                ?.uppercase()
+                                ?: "H"
+                            Text(
+                                text = initial,
+                                color = MaterialTheme.colorScheme.onPrimary,
+                                fontSize = 28.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
                     }
                     Column(modifier = Modifier.weight(1f)) {
                         Row(
@@ -121,9 +165,12 @@ fun ProfileScreen(
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             Text(
-                                text = "Your HampVid",
+                                text = authState.displayName?.takeIf { authState.isSignedIn && it.isNotBlank() }
+                                    ?: "Your HampVid",
                                 style = MaterialTheme.typography.headlineSmall,
-                                color = MaterialTheme.colorScheme.onBackground
+                                color = MaterialTheme.colorScheme.onBackground,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                             Row(
                                 modifier = Modifier
@@ -139,13 +186,13 @@ fun ProfileScreen(
                                 horizontalArrangement = Arrangement.spacedBy(4.dp)
                             ) {
                                 Icon(
-                                    imageVector = Icons.Filled.VerifiedUser,
+                                    imageVector = if (authState.hasYouTubeScope) Icons.Filled.CloudDone else Icons.Filled.VerifiedUser,
                                     contentDescription = null,
                                     tint = HampVidColors.Success,
                                     modifier = Modifier.size(12.dp)
                                 )
                                 Text(
-                                    text = "100% Private",
+                                    text = if (authState.hasYouTubeScope) "Synced" else "Private",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.primary,
                                     fontWeight = FontWeight.SemiBold
@@ -154,9 +201,12 @@ fun ProfileScreen(
                         }
                         Spacer(modifier = Modifier.height(3.dp))
                         Text(
-                            text = "Subscriptions, history & playlists stored strictly on-device.",
+                            text = authState.email?.takeIf { authState.isSignedIn && it.isNotBlank() }
+                                ?: "Anonymous local mode · no sign-in required.",
                             style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                     IconButton(
@@ -213,7 +263,7 @@ fun ProfileScreen(
             item(key = "account_bridge") {
                 Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 20.dp)) {
                     Text(
-                        text = "Account Bridge & Privacy",
+                        text = "YouTube Account Sync (Optional)",
                         style = MaterialTheme.typography.titleSmall,
                         fontWeight = FontWeight.Bold,
                         color = MaterialTheme.colorScheme.onBackground
@@ -225,7 +275,8 @@ fun ProfileScreen(
                             .clip(RoundedCornerShape(14.dp))
                             .background(HampVidColors.CardBackground)
                             .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(14.dp))
-                            .padding(14.dp)
+                            .padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
@@ -239,7 +290,11 @@ fun ProfileScreen(
                                 contentAlignment = Alignment.Center
                             ) {
                                 Icon(
-                                    imageVector = Icons.Filled.Lock,
+                                    imageVector = when {
+                                        authState.hasYouTubeScope -> Icons.Filled.CloudDone
+                                        authState.isSignedIn -> Icons.Filled.AccountCircle
+                                        else -> Icons.Filled.Lock
+                                    },
                                     contentDescription = null,
                                     tint = MaterialTheme.colorScheme.primary,
                                     modifier = Modifier.size(18.dp)
@@ -247,12 +302,22 @@ fun ProfileScreen(
                             }
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    text = "Local Private Profile",
+                                    text = when {
+                                        authState.hasYouTubeScope -> "Google YouTube Sync Connected"
+                                        authState.isSignedIn -> "Signed in · Needs YouTube permission"
+                                        else -> "Local Private Profile"
+                                    },
                                     style = MaterialTheme.typography.titleSmall,
                                     color = MaterialTheme.colorScheme.onBackground
                                 )
+                                val subtitleText = when {
+                                    authState.lastSyncedAt != null ->
+                                        "Last synced ${DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT).format(Date(authState.lastSyncedAt!!))}"
+                                    authState.isSignedIn -> authState.email ?: "Authorize YouTube scope to sync"
+                                    else -> "Local SQLite only · Connect Google to sync subscriptions & playlists"
+                                }
                                 Text(
-                                    text = "Zero tracking · Room SQLite persistence",
+                                    text = subtitleText,
                                     style = MaterialTheme.typography.labelMedium,
                                     color = HampVidColors.ForegroundMuted
                                 )
@@ -264,19 +329,131 @@ fun ProfileScreen(
                                     .padding(horizontal = 8.dp, vertical = 4.dp)
                             ) {
                                 Text(
-                                    text = "Active",
+                                    text = if (authState.hasYouTubeScope) "Synced" else "Local",
                                     style = MaterialTheme.typography.labelMedium,
                                     fontWeight = FontWeight.SemiBold,
                                     color = HampVidColors.Success
                                 )
                             }
                         }
-                        Spacer(modifier = Modifier.height(10.dp))
-                        Text(
-                            text = "No Google account required. HampVid runs 100% locally with on-device history, playlists, and downloads; optional Google Account sync is planned for a future release.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
+
+                        authState.statusMessage?.let { msg ->
+                            Text(
+                                text = msg,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = HampVidColors.Success
+                            )
+                        }
+                        authState.errorMessage?.let { err ->
+                            Text(
+                                text = err,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = HampVidColors.Destructive
+                            )
+                        }
+
+                        if (!authState.isSignedIn) {
+                            Text(
+                                text = "Anonymous use works offline with no account. Sign in with Google only if you want two-way YouTube subscriptions and playlists sync.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Button(
+                                onClick = {
+                                    activity?.let { act ->
+                                        viewModel.signInAndAuthorize(act) { req ->
+                                            authLauncher.launch(req)
+                                        }
+                                    }
+                                },
+                                enabled = !authState.isAuthorizing && activity != null,
+                                colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("profile_google_signin_button")
+                            ) {
+                                if (authState.isAuthorizing) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(16.dp),
+                                        strokeWidth = 2.dp,
+                                        color = MaterialTheme.colorScheme.onPrimary
+                                    )
+                                    Spacer(Modifier.width(8.dp))
+                                    Text("Connecting…")
+                                } else {
+                                    Icon(Icons.Filled.AccountCircle, contentDescription = null)
+                                    Spacer(Modifier.width(8.dp))
+                                    Text("Sign in with Google")
+                                }
+                            }
+                        } else {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                if (!authState.hasYouTubeScope) {
+                                    Button(
+                                        onClick = {
+                                            activity?.let { act ->
+                                                viewModel.authorizeYouTube(act) { req ->
+                                                    authLauncher.launch(req)
+                                                }
+                                            }
+                                        },
+                                        enabled = !authState.isAuthorizing && activity != null,
+                                        colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary),
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .testTag("profile_authorize_youtube_button")
+                                    ) {
+                                        if (authState.isAuthorizing) {
+                                            CircularProgressIndicator(
+                                                modifier = Modifier.size(16.dp),
+                                                strokeWidth = 2.dp,
+                                                color = MaterialTheme.colorScheme.onPrimary
+                                            )
+                                            Spacer(Modifier.width(6.dp))
+                                            Text("Authorizing…")
+                                        } else {
+                                            Icon(Icons.Filled.Sync, contentDescription = null)
+                                            Spacer(Modifier.width(6.dp))
+                                            Text("Authorize YouTube")
+                                        }
+                                    }
+                                } else {
+                                    Button(
+                                        onClick = { viewModel.syncNow() },
+                                        enabled = !authState.isSyncing,
+                                        colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary),
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .testTag("profile_sync_now_button")
+                                    ) {
+                                        if (authState.isSyncing) {
+                                            CircularProgressIndicator(
+                                                modifier = Modifier.size(16.dp),
+                                                strokeWidth = 2.dp,
+                                                color = MaterialTheme.colorScheme.onPrimary
+                                            )
+                                            Spacer(Modifier.width(6.dp))
+                                            Text("Syncing…")
+                                        } else {
+                                            Icon(Icons.Filled.Sync, contentDescription = null)
+                                            Spacer(Modifier.width(6.dp))
+                                            Text("Sync now")
+                                        }
+                                    }
+                                }
+                                OutlinedButton(
+                                    onClick = { confirmSignOut = true },
+                                    modifier = Modifier.testTag("profile_sign_out_button")
+                                ) {
+                                    Icon(Icons.AutoMirrored.Filled.Logout, contentDescription = null)
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("Sign out")
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -395,7 +572,7 @@ fun ProfileScreen(
                             )
                         }
                         Text(
-                            text = "Local playlists",
+                            text = "Playlists",
                             style = MaterialTheme.typography.bodyLarge,
                             color = MaterialTheme.colorScheme.onBackground,
                             modifier = Modifier.weight(1f)
@@ -634,6 +811,38 @@ fun ProfileScreen(
             }
         )
     }
+
+    if (confirmSignOut) {
+        AlertDialog(
+            onDismissRequest = { confirmSignOut = false },
+            containerColor = MaterialTheme.colorScheme.surface,
+            title = { Text("Sign out of Google?") },
+            text = {
+                Text("HampVid will clear cached YouTube account subscriptions and playlists. Your local playlists, history, saves, likes, and offline downloads stay intact.")
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        viewModel.signOut()
+                        confirmSignOut = false
+                    }
+                ) {
+                    Text("Sign out", color = HampVidColors.Destructive)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmSignOut = false }) {
+                    Text("Cancel")
+                }
+            }
+        )
+    }
+}
+
+private tailrec fun Context.findActivity(): Activity? = when (this) {
+    is Activity -> this
+    is ContextWrapper -> baseContext.findActivity()
+    else -> null
 }
 
 @Composable
@@ -717,7 +926,7 @@ private fun SubscriptionRow(
                 overflow = TextOverflow.Ellipsis
             )
             Text(
-                text = "Local Subscription",
+                text = if (sub.isSyncedWithYouTube) "Synced with YouTube" else "Local Subscription",
                 style = MaterialTheme.typography.labelMedium,
                 color = HampVidColors.ForegroundMuted
             )
