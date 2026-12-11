@@ -595,15 +595,21 @@ object CipherDecipherer {
     ): ModernNSolver? {
         if (lookupTable != null) {
             val tbl = Regex.escape(lookupTable.varName)
+            val litOrXor = """(?:(\d+)|[a-zA-Z_$][a-zA-Z0-9_$]*\^(\d+)|(\d+)\^[a-zA-Z_$][a-zA-Z0-9_$]*)"""
+            val xorOnly = """(?:[a-zA-Z_$][a-zA-Z0-9_$]*\^(\d+)|(\d+)\^[a-zA-Z_$][a-zA-Z0-9_$]*)"""
             val xorPat = Regex(
-                """([a-zA-Z_$][a-zA-Z0-9_$]{1,12})\(\s*(\d+)\s*,\s*(?:[a-zA-Z_$][a-zA-Z0-9_$]*\^(\d+)|(\d+)\^[a-zA-Z_$][a-zA-Z0-9_$]*)\s*,\s*[a-zA-Z_$][a-zA-Z0-9_$]*\s*\)\s*[;,][^;]{0,80}?\[\s*$tbl\[\s*(?:[a-zA-Z_$][a-zA-Z0-9_$]*\^(\d+)|(\d+)\^[a-zA-Z_$][a-zA-Z0-9_$]*)\s*\]\s*\]\s*\(\s*$tbl\[\s*(?:[a-zA-Z_$][a-zA-Z0-9_$]*\^(\d+)|(\d+)\^[a-zA-Z_$][a-zA-Z0-9_$]*)\s*\]"""
+                """([a-zA-Z_$][a-zA-Z0-9_$]{1,12})\(\s*$litOrXor\s*,\s*$litOrXor\s*,\s*[a-zA-Z_$][a-zA-Z0-9_$]*\s*\)\s*[;,][^;]{0,80}?\[\s*$tbl\[\s*$xorOnly\s*\]\s*\]\s*\(\s*$tbl\[\s*$xorOnly\s*\]"""
             )
             for (m in xorPat.findAll(js)) {
                 val fnName = m.groupValues[1]
-                val arg1 = m.groupValues[2].toIntOrNull() ?: continue
-                val c1 = (m.groupValues[3].ifEmpty { m.groupValues[4] }).toIntOrNull() ?: continue
-                val c2 = (m.groupValues[5].ifEmpty { m.groupValues[6] }).toIntOrNull() ?: continue
-                val c3 = (m.groupValues[7].ifEmpty { m.groupValues[8] }).toIntOrNull() ?: continue
+                val lit1 = m.groupValues[2].toIntOrNull()
+                val xor1 = (m.groupValues[3].ifEmpty { m.groupValues[4] }).toIntOrNull()
+                val lit2 = m.groupValues[5].toIntOrNull()
+                val xor2 = (m.groupValues[6].ifEmpty { m.groupValues[7] }).toIntOrNull()
+                if (lit1 == null && xor1 == null) continue
+                if (lit2 == null && xor2 == null) continue
+                val c2 = (m.groupValues[8].ifEmpty { m.groupValues[9] }).toIntOrNull() ?: continue
+                val c3 = (m.groupValues[10].ifEmpty { m.groupValues[11] }).toIntOrNull() ?: continue
 
                 var solvedF: Int? = null
                 val values = lookupTable.values
@@ -617,7 +623,8 @@ object CipherDecipherer {
                     }
                 }
                 val f = solvedF ?: continue
-                val arg2 = f xor c1
+                val arg1 = lit1 ?: (f xor xor1!!)
+                val arg2 = lit2 ?: (f xor xor2!!)
                 val fnStmt = index[fnName]?.text ?: continue
                 val guards = findGuardStatements(js, fnStmt, index)
                 val prelude = buildPreludeFromIndex(

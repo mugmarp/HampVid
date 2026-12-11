@@ -183,6 +183,8 @@ class PlaybackExtractionPipelineTest {
         assertEquals("OK", status)
 
         val streaming = res.optJSONObject("streamingData")
+        val rawFormats = streaming?.optJSONArray("formats")?.length() ?: 0
+        val rawAdaptive = streaming?.optJSONArray("adaptiveFormats")?.length() ?: 0
         val candidates = CipherDecipherer.extractPlaybackCandidates(
             httpClient = client.httpClient,
             streamingData = streaming,
@@ -190,7 +192,10 @@ class PlaybackExtractionPipelineTest {
             playerIdHint = bootstrap.playerId,
             poToken = poBundle?.streamingPoToken ?: poBundle?.playerPoToken
         )
-        assertTrue("Expected MWEB ciphered streams to resolve (>0 candidates)", candidates.isNotEmpty())
+        assertTrue(
+            "Expected MWEB ciphered streams to resolve (>0 candidates, pid=${bootstrap.playerId}, rawFormats=$rawFormats, rawAdaptive=$rawAdaptive)",
+            candidates.isNotEmpty()
+        )
 
         val candidate = candidates.firstOrNull { it.contentType == ContentType.PROGRESSIVE }
             ?: candidates.first()
@@ -206,5 +211,34 @@ class PlaybackExtractionPipelineTest {
             val bytes = resp.body?.bytes() ?: ByteArray(0)
             assertTrue("Expected >= 512 bytes from MWEB deciphered stream", bytes.size >= 512)
         }
+    }
+
+    @Test
+    fun `dual-XOR Od_KC modern n cipher resolves cleanly in Rhino ES6`() {
+        val sampleDualXorJs = """
+            var _yt_player={};
+            (function(g){
+              var window=this;
+              var ba='undefined{split{reverse{join{signatureCipher{set{n{extra'.split('{');
+              var btb=-1157912871;
+              var KC=function(a,b,c){
+                if(typeof btb===ba[0])return c;
+                if((a&32)==a){return b+':'+c[ba[1]]("")[ba[2]]()[ba[3]]("");}
+                return c;
+              };
+              var Od=function(a,b,c,d){
+                var e=b^a;
+                if((a-7&5)==1){
+                  var f=KC(e^8776,e^12185,c);
+                  d[ba[e^8813]](ba[e^8814],f);
+                }
+              };
+            })(_yt_player);
+        """.trimIndent()
+
+        // ba[5] == "set", ba[6] == "n"
+        // e = 5 ^ 8813 = 8808; 8808 ^ 8814 = 6 ("n"); 8808 ^ 8776 = 32; 8808 ^ 12185 = 3569
+        val (_, nOut) = CipherDecipherer.decipherForTest(sampleDualXorJs, s = null, n = "abc789")
+        assertEquals("3569:987cba", nOut)
     }
 }
