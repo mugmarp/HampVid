@@ -107,16 +107,16 @@ object CaptionsService {
             val timingLine = lines.getOrNull(timingIdx) ?: continue
             if (!timingLine.contains("-->")) continue
             val timing = Regex("""^(\S+)\s+-->\s+(\S+)(?:[ \t].*)?$""").matchEntire(timingLine)
-                ?: throw IllegalStateException("A caption cue has invalid timing.")
+                ?: continue
             val start = parseTimestamp(timing.groupValues[1])
             val end = parseTimestamp(timing.groupValues[2])
             if (!start.isFinite() || !end.isFinite() || end <= start) {
-                throw IllegalStateException("A caption cue has invalid timing.")
+                continue
             }
             val content = cleanCueText(lines.drop(timingIdx + 1).joinToString("\n"))
             if (content.isEmpty()) continue
             if (content.length > 12_000 || cues.size >= MAX_CUES) {
-                throw IllegalStateException("The caption response exceeds the cue limit.")
+                continue
             }
             cues.add(CaptionCue(start, end, content))
         }
@@ -126,13 +126,74 @@ object CaptionsService {
         return cues.sortedBy { it.startSeconds }
     }
 
+    private class CueTimelineIndex(
+        val cuesRef: List<CaptionCue>,
+        val sorted: Boolean,
+        val prefixMaxEnd: DoubleArray
+    )
+
+    private val timelineIndexLock = Any()
+    private val recentTimelineIndices = ArrayDeque<CueTimelineIndex>(4)
+
+    private fun timelineIndexFor(cues: List<CaptionCue>): CueTimelineIndex {
+        synchronized(timelineIndexLock) {
+            recentTimelineIndices.firstOrNull { it.cuesRef === cues }?.let { return it }
+            var isSorted = true
+            val prefixMaxEnd = DoubleArray(cues.size)
+            var maxEnd = Double.NEGATIVE_INFINITY
+            var prevStart = Double.NEGATIVE_INFINITY
+            for (i in cues.indices) {
+                val cue = cues[i]
+                if (cue.startSeconds < prevStart) {
+                    isSorted = false
+                    break
+                }
+                prevStart = cue.startSeconds
+                if (cue.endSeconds > maxEnd) maxEnd = cue.endSeconds
+                prefixMaxEnd[i] = maxEnd
+            }
+            val index = CueTimelineIndex(cues, isSorted, if (isSorted) prefixMaxEnd else DoubleArray(0))
+            if (recentTimelineIndices.size >= 4) recentTimelineIndices.removeFirst()
+            recentTimelineIndices.addLast(index)
+            return index
+        }
+    }
+
     fun captionAt(cues: List<CaptionCue>, seconds: Double): String {
-        if (!seconds.isFinite() || seconds < 0.0) return ""
-        return cues
-            .filter { it.startSeconds <= seconds && seconds < it.endSeconds }
-            .map { it.text }
-            .distinct()
-            .joinToString("\n")
+        if (cues.isEmpty() || !seconds.isFinite() || seconds < 0.0) return ""
+        val index = timelineIndexFor(cues)
+        if (!index.sorted) {
+            return cues
+                .filter { it.startSeconds <= seconds && seconds < it.endSeconds }
+                .map { it.text }
+                .distinct()
+                .joinToString("\n")
+        }
+
+        // Find first index whose startSeconds > seconds.
+        var lo = 0
+        var hi = cues.size
+        while (lo < hi) {
+            val mid = (lo + hi) ushr 1
+            if (cues[mid].startSeconds <= seconds) {
+                lo = mid + 1
+            } else {
+                hi = mid
+            }
+        }
+        if (lo == 0) return ""
+
+        val activeReversed = ArrayList<String>(4)
+        for (i in (lo - 1) downTo 0) {
+            if (index.prefixMaxEnd[i] <= seconds) break
+            val cue = cues[i]
+            if (seconds < cue.endSeconds) {
+                activeReversed.add(cue.text)
+            }
+        }
+        if (activeReversed.isEmpty()) return ""
+        if (activeReversed.size == 1) return activeReversed[0]
+        return activeReversed.asReversed().distinct().joinToString("\n")
     }
 
     suspend fun loadCaptionTrack(

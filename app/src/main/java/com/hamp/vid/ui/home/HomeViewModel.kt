@@ -63,9 +63,9 @@ class HomeViewModel(
         fetchJob = viewModelScope.launch {
             runCatching {
                 if (category == "All") {
-                    youTubeRepository.fetchLiveFeed(region = "US", forceRefresh = forceRefresh)
+                    youTubeRepository.fetchLiveFeed(forceRefresh = forceRefresh)
                 } else {
-                    youTubeRepository.searchYouTube(query = category, region = "US", forceRefresh = forceRefresh)
+                    youTubeRepository.searchYouTube(query = category, forceRefresh = forceRefresh)
                 }
             }.onSuccess { result ->
                 _uiState.update {

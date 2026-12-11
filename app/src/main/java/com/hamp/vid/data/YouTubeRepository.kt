@@ -3,6 +3,7 @@ package com.hamp.vid.data
 import com.hamp.vid.data.captions.CaptionsService
 import com.hamp.vid.data.innertube.BrowseExtractor
 import com.hamp.vid.data.innertube.InnerTubeClient
+import com.hamp.vid.data.innertube.InnerTubeConstants
 import com.hamp.vid.data.innertube.PlayerExtractor
 import com.hamp.vid.data.innertube.PoTokenProvider
 import com.hamp.vid.domain.CaptionCue
@@ -30,7 +31,10 @@ class YouTubeRepository(
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, CachedDiscovery>?): Boolean = size > 24
     }
 
-    suspend fun fetchLiveFeed(region: String = "US", forceRefresh: Boolean = false): DiscoveryResult {
+    suspend fun fetchLiveFeed(
+        region: String = InnerTubeConstants.defaultRegion(),
+        forceRefresh: Boolean = false
+    ): DiscoveryResult {
         val country = region.uppercase()
         val key = "feed:$country"
         if (!forceRefresh) {
@@ -90,7 +94,11 @@ class YouTubeRepository(
         return mixResult
     }
 
-    suspend fun searchYouTube(query: String, region: String = "US", forceRefresh: Boolean = false): DiscoveryResult {
+    suspend fun searchYouTube(
+        query: String,
+        region: String = InnerTubeConstants.defaultRegion(),
+        forceRefresh: Boolean = false
+    ): DiscoveryResult {
         val normalized = query.trim()
         require(normalized.length >= 2) { "Search must be at least 2 characters." }
         val key = "search:${region.uppercase()}:$normalized"

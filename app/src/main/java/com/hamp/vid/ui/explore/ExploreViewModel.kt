@@ -95,7 +95,7 @@ class ExploreViewModel(
 
     private suspend fun executeSearch(normalized: String, forceRefresh: Boolean) {
         runCatching {
-            youTubeRepository.searchYouTube(normalized, region = "US", forceRefresh = forceRefresh)
+            youTubeRepository.searchYouTube(normalized, forceRefresh = forceRefresh)
         }.onSuccess { res ->
             _uiState.update {
                 it.copy(
@@ -120,7 +120,7 @@ class ExploreViewModel(
         _uiState.update { it.copy(trendingLoading = true, trendingError = null) }
         trendingJob = viewModelScope.launch {
             runCatching {
-                youTubeRepository.fetchLiveFeed(region = "US", forceRefresh = forceRefresh)
+                youTubeRepository.fetchLiveFeed(forceRefresh = forceRefresh)
             }.onSuccess { res ->
                 _uiState.update {
                     it.copy(

@@ -20,6 +20,7 @@ import org.mozilla.javascript.ScriptableObject
 import org.mozilla.javascript.Undefined
 import java.security.SecureRandom
 import java.util.Base64
+import java.util.Locale
 import java.util.PriorityQueue
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
@@ -86,6 +87,7 @@ class AndroidBotGuardPoTokenProvider(
         private val startNano = System.nanoTime()
         private val startWallMs = System.currentTimeMillis().toDouble()
         private val secureRandom = SecureRandom()
+        @Volatile var lastAsyncError: String? = null
 
         fun perfNowMs(): Double = (System.nanoTime() - startNano) / 1_000_000.0
         fun timeOriginMs(): Double = startWallMs
@@ -191,6 +193,7 @@ class AndroidBotGuardPoTokenProvider(
                     runCatching {
                         fn.call(cx, scope, scope, args)
                     }.onFailure { err ->
+                        if (lastAsyncError == null) lastAsyncError = err.message ?: err.toString()
                         Log.w(TAG, "Rhino microtask error: ${err.message}")
                     }
                     continue
@@ -210,6 +213,7 @@ class AndroidBotGuardPoTokenProvider(
                     runCatching {
                         nextTimer.fn.call(cx, scope, scope, nextTimer.args)
                     }.onFailure { err ->
+                        if (lastAsyncError == null) lastAsyncError = err.message ?: err.toString()
                         Log.w(TAG, "Rhino timer error: ${err.message}")
                     }
                     nextTimer.intervalMs?.let { interval ->
@@ -299,7 +303,8 @@ class AndroidBotGuardPoTokenProvider(
             }
 
             return@withLock runCatching {
-                val created = createWarmSession(visitorData, apiKey, region)
+                val language = InnerTubeConstants.defaultLanguage()
+                val created = createWarmSession(visitorData, apiKey, region, language)
                 cachedSession = created
                 val playerToken = if (!videoId.isNullOrBlank() && created.hasMinter) {
                     mintBoundToken(created.runtime, videoId) ?: created.streamingPoToken ?: created.fallbackToken
@@ -330,14 +335,15 @@ class AndroidBotGuardPoTokenProvider(
     private suspend fun createWarmSession(
         visitorData: String?,
         apiKey: String?,
-        region: String
+        region: String,
+        language: String
     ): WarmBotGuardSession {
-        val challenge = fetchChallenge(visitorData, apiKey, region)
+        val challenge = fetchChallenge(visitorData, apiKey, region, language)
         val interpreterJs = challenge.inlineInterpreterJs?.takeIf { it.isNotBlank() }
-            ?: challenge.interpreterUrl?.let { fetchInterpreterScript(it) }
+            ?: challenge.interpreterUrl?.let { fetchInterpreterScript(it, language, region) }
             ?: throw IllegalStateException("BotGuard challenge missing interpreter script.")
 
-        val runtime = createRhinoRuntime(interpreterJs)
+        val runtime = createRhinoRuntime(interpreterJs, language, region)
         val (bgResponse, signalReady) = runSnapshotInRhino(runtime, challenge)
         val waaKey = resolveWaaApiKey()
         val integrity = requestIntegrityToken(bgResponse, waaKey)
@@ -364,7 +370,11 @@ class AndroidBotGuardPoTokenProvider(
         )
     }
 
-    private suspend fun createRhinoRuntime(interpreterJs: String): RhinoRuntime = withContext(Dispatchers.Default) {
+    private suspend fun createRhinoRuntime(
+        interpreterJs: String,
+        language: String,
+        region: String
+    ): RhinoRuntime = withContext(Dispatchers.Default) {
         val cx = RhinoContext.enter()
         try {
             cx.optimizationLevel = -1
@@ -372,7 +382,7 @@ class AndroidBotGuardPoTokenProvider(
             val scope = cx.initStandardObjects()
             val runtime = RhinoRuntime(scope)
             ScriptableObject.putProperty(scope, "__hampHost", RhinoContext.javaToJS(runtime, scope))
-            val envShim = buildRhinoEnvironmentShim()
+            val envShim = buildRhinoEnvironmentShim(language, region)
             cx.evaluateString(scope, envShim, "hampvid-bg-env.js", 1, null)
             cx.evaluateString(scope, interpreterJs, "botguard-vm.js", 1, null)
             runtime.drainUntil(cx, timeoutMs = 150L) { false }
@@ -382,8 +392,12 @@ class AndroidBotGuardPoTokenProvider(
         }
     }
 
-    private fun buildRhinoEnvironmentShim(): String {
+    private fun buildRhinoEnvironmentShim(language: String, region: String): String {
         val ua = JSONObject.quote(InnerTubeConstants.WATCH_WEB_USER_AGENT)
+        val langTag = "${language.lowercase(Locale.US)}-${region.uppercase(Locale.US)}"
+        val baseLang = language.lowercase(Locale.US)
+        val langTagJs = JSONObject.quote(langTag)
+        val baseLangJs = JSONObject.quote(baseLang)
         return """
             (function(global) {
               global.window = global;
@@ -502,18 +516,18 @@ class AndroidBotGuardPoTokenProvider(
               };
               global.navigator = {
                 userAgent: $ua,
-                appVersion: '5.0 (Windows)',
+                appVersion: '5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Safari/537.36',
                 platform: 'Win32',
-                language: 'en-US',
-                languages: ['en-US', 'en'],
+                language: $langTagJs,
+                languages: [$langTagJs, $baseLangJs, 'en-US', 'en'],
                 hardwareConcurrency: 4,
                 deviceMemory: 8,
                 maxTouchPoints: 0,
                 cookieEnabled: true,
                 onLine: true,
                 webdriver: false,
-                plugins: [],
-                mimeTypes: [],
+                plugins: [{ name: 'PDF Viewer', filename: 'internal-pdf-viewer', description: 'Portable Document Format' }],
+                mimeTypes: [{ type: 'application/pdf', suffixes: 'pdf', description: 'Portable Document Format' }],
                 vendor: 'Google Inc.'
               };
               global.location = {
@@ -542,9 +556,34 @@ class AndroidBotGuardPoTokenProvider(
               global.devicePixelRatio = 1;
               global.history = { length: 1, pushState: function(){}, replaceState: function(){} };
               var noop = function(){};
+              var fakeCanvas2d = {
+                fillStyle: '#000',
+                strokeStyle: '#000',
+                font: '10px sans-serif',
+                textBaseline: 'top',
+                fillRect: noop,
+                strokeRect: noop,
+                clearRect: noop,
+                fillText: noop,
+                strokeText: noop,
+                beginPath: noop,
+                closePath: noop,
+                moveTo: noop,
+                lineTo: noop,
+                arc: noop,
+                fill: noop,
+                stroke: noop,
+                measureText: function(t) { return { width: String(t || '').length * 6 }; },
+                getImageData: function(x, y, w, h) {
+                  var len = Math.max(0, Number(w || 1) * Number(h || 1) * 4);
+                  return { data: new Uint8ClampedArray(Math.min(len, 16384)) };
+                },
+                putImageData: noop
+              };
               var fakeEl = function(tag) {
+                var upperTag = String(tag || 'DIV').toUpperCase();
                 return {
-                  tagName: String(tag || 'DIV').toUpperCase(),
+                  tagName: upperTag,
                   style: {},
                   setAttribute: noop,
                   getAttribute: function() { return null; },
@@ -552,14 +591,23 @@ class AndroidBotGuardPoTokenProvider(
                   removeChild: noop,
                   addEventListener: noop,
                   removeEventListener: noop,
-                  getContext: function() { return null; },
-                  toDataURL: function() { return ''; },
+                  getContext: function(kind) {
+                    if (upperTag === 'CANVAS' && (!kind || String(kind).toLowerCase() === '2d')) {
+                      return fakeCanvas2d;
+                    }
+                    return null;
+                  },
+                  toDataURL: function() {
+                    return upperTag === 'CANVAS'
+                      ? 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=='
+                      : '';
+                  },
                   width: 300,
                   height: 150
                 };
               };
+              var cookieMap = {};
               global.document = {
-                cookie: '',
                 hidden: false,
                 visibilityState: 'visible',
                 URL: 'https://www.youtube.com/',
@@ -582,6 +630,27 @@ class AndroidBotGuardPoTokenProvider(
                 addEventListener: noop,
                 removeEventListener: noop
               };
+              Object.defineProperty(global.document, 'cookie', {
+                configurable: true,
+                get: function() {
+                  var pairs = [];
+                  for (var k in cookieMap) {
+                    if (Object.prototype.hasOwnProperty.call(cookieMap, k)) {
+                      pairs.push(k + '=' + cookieMap[k]);
+                    }
+                  }
+                  return pairs.join('; ');
+                },
+                set: function(raw) {
+                  var first = String(raw || '').split(';')[0];
+                  var eq = first.indexOf('=');
+                  if (eq > 0) {
+                    var name = first.slice(0, eq).trim();
+                    var val = first.slice(eq + 1).trim();
+                    if (name) cookieMap[name] = val;
+                  }
+                }
+              });
               var eventListeners = {};
               global.addEventListener = function(type, fn) {
                 if (typeof fn !== 'function') return;
@@ -714,7 +783,7 @@ class AndroidBotGuardPoTokenProvider(
             """.trimIndent()
 
             cx.evaluateString(scope, runnerScript, "hampvid-bg-snapshot.js", 1, null)
-            runtime.drainUntil(cx, timeoutMs = 12_000L) {
+            runtime.drainUntil(cx, timeoutMs = 25_000L) {
                 ScriptableObject.getProperty(scope, "__hampSnapshotDone") == true
             }
 
@@ -724,7 +793,8 @@ class AndroidBotGuardPoTokenProvider(
                 throw IllegalStateException(errObj.toString())
             }
             if (!done) {
-                throw IllegalStateException("Timed out executing BotGuard VM snapshot in Rhino.")
+                val asyncDetail = runtime.lastAsyncError?.let { " ($it)" } ?: ""
+                throw IllegalStateException("Timed out executing BotGuard VM snapshot in Rhino.$asyncDetail")
             }
             val resp = ScriptableObject.getProperty(scope, "__hampSnapshotResp")?.toString().orEmpty()
             if (resp.isBlank()) {
@@ -865,9 +935,12 @@ class AndroidBotGuardPoTokenProvider(
     private suspend fun fetchChallenge(
         visitorData: String?,
         apiKey: String?,
-        region: String
+        region: String,
+        language: String
     ): BgChallenge = withContext(Dispatchers.IO) {
-        val attChallenge = runCatching { fetchChallengeViaInnerTubeAtt(visitorData, apiKey, region) }.getOrNull()
+        val attChallenge = runCatching {
+            fetchChallengeViaInnerTubeAtt(visitorData, apiKey, region, language)
+        }.getOrNull()
         if (attChallenge != null) return@withContext attChallenge
 
         val waaChallenge = runCatching { fetchChallengeViaWaaCreate() }.getOrNull()
@@ -879,7 +952,8 @@ class AndroidBotGuardPoTokenProvider(
     private fun fetchChallengeViaInnerTubeAtt(
         visitorData: String?,
         apiKey: String?,
-        region: String
+        region: String,
+        language: String
     ): BgChallenge? {
         val cleanUrl = buildString {
             append(InnerTubeConstants.INNERTUBE_BASE_URL)
@@ -890,15 +964,15 @@ class AndroidBotGuardPoTokenProvider(
                 append("?prettyPrint=false")
             }
         }
-        val config = InnerTubeConstants.MWEB
+        val config = InnerTubeConstants.WEB
         val body = JSONObject().apply {
-            put("context", InnerTubeConstants.buildContext(config, visitorData, "en", region))
+            put("context", InnerTubeConstants.buildContext(config, visitorData, language, region))
             put("engagementType", "ENGAGEMENT_TYPE_UNBOUND")
         }
         val reqBuilder = Request.Builder()
             .url(cleanUrl)
             .post(body.toString().toRequestBody(JSON_MEDIA_TYPE))
-        InnerTubeConstants.buildHeaders(config, visitorData).forEach { (k, v) ->
+        InnerTubeConstants.buildHeaders(config, visitorData, language, region).forEach { (k, v) ->
             reqBuilder.header(k, v)
         }
         httpClient.newCall(reqBuilder.build()).execute().use { resp ->
@@ -922,34 +996,36 @@ class AndroidBotGuardPoTokenProvider(
         }
     }
 
-    private fun fetchChallengeViaWaaCreate(): BgChallenge? {
+    private suspend fun fetchChallengeViaWaaCreate(): BgChallenge? {
         val endpoints = listOf(
             "https://jnn-pa.googleapis.com/\$rpc/google.internal.waa.v1.Waa/Create",
             "https://www.youtube.com/api/jnn/v1/Create"
         )
         val waaKey = resolveWaaApiKey()
         val payload = JSONArray().put(WAA_REQUEST_KEY).toString()
-        for (url in endpoints) {
-            val parsed = runCatching {
-                val req = Request.Builder()
-                    .url(url)
-                    .header("User-Agent", InnerTubeConstants.WATCH_WEB_USER_AGENT)
-                    .header("Origin", "https://www.youtube.com")
-                    .header("Referer", "https://www.youtube.com/")
-                    .header("Content-Type", "application/json+protobuf")
-                    .header("X-Goog-Api-Key", waaKey)
-                    .header("X-User-Agent", "grpc-web-javascript/0.1")
-                    .post(payload.toRequestBody(PROTOBUF_JSON_MEDIA_TYPE))
-                    .build()
-                httpClient.newCall(req).execute().use { resp ->
-                    if (!resp.isSuccessful) return@use null
-                    val raw = resp.body?.string()?.trim() ?: return@use null
-                    parseWaaCreatePayload(raw)
-                }
-            }.getOrNull()
-            if (parsed != null) return parsed
+        return withContext(Dispatchers.IO) {
+            for (url in endpoints) {
+                val parsed = runCatching {
+                    val req = Request.Builder()
+                        .url(url)
+                        .header("User-Agent", InnerTubeConstants.WATCH_WEB_USER_AGENT)
+                        .header("Origin", "https://www.youtube.com")
+                        .header("Referer", "https://www.youtube.com/")
+                        .header("Content-Type", "application/json+protobuf")
+                        .header("X-Goog-Api-Key", waaKey)
+                        .header("X-User-Agent", "grpc-web-javascript/0.1")
+                        .post(payload.toRequestBody(PROTOBUF_JSON_MEDIA_TYPE))
+                        .build()
+                    httpClient.newCall(req).execute().use { resp ->
+                        if (!resp.isSuccessful) return@use null
+                        val raw = resp.body?.string()?.trim() ?: return@use null
+                        parseWaaCreatePayload(raw)
+                    }
+                }.getOrNull()
+                if (parsed != null) return@withContext parsed
+            }
+            null
         }
-        return null
     }
 
     private fun decodeShiftedWaaChallenge(encoded: String): BgChallenge? {
@@ -1020,37 +1096,44 @@ class AndroidBotGuardPoTokenProvider(
         return null
     }
 
-    private fun resolveWaaApiKey(): String {
+    private suspend fun resolveWaaApiKey(): String {
         cachedWaaApiKey?.let { return it }
-        val discovered = runCatching {
-            val iframeReq = Request.Builder()
-                .url("https://www.youtube.com/iframe_api")
-                .header("User-Agent", InnerTubeConstants.WATCH_WEB_USER_AGENT)
-                .build()
-            val pid = httpClient.newCall(iframeReq).execute().use { resp ->
-                if (!resp.isSuccessful) null
-                else Regex("""(?:\\/|/)s(?:\\/|/)player(?:\\/|/)([a-zA-Z0-9_-]+)(?:\\/|/)""")
-                    .find(resp.body?.string().orEmpty())?.groupValues?.get(1)
-            } ?: return@runCatching null
-            val baseReq = Request.Builder()
-                .url("https://www.youtube.com/s/player/$pid/player_ias.vflset/en_US/base.js")
-                .header("User-Agent", InnerTubeConstants.WATCH_WEB_USER_AGENT)
-                .build()
-            httpClient.newCall(baseReq).execute().use { resp ->
-                if (!resp.isSuccessful) null
-                else WAA_API_KEY_REGEX.find(resp.body?.string().orEmpty())?.groupValues?.get(1)
-            }
-        }.getOrNull()
+        val discovered = withContext(Dispatchers.IO) {
+            runCatching {
+                val iframeReq = Request.Builder()
+                    .url("https://www.youtube.com/iframe_api")
+                    .header("User-Agent", InnerTubeConstants.WATCH_WEB_USER_AGENT)
+                    .build()
+                val pid = httpClient.newCall(iframeReq).execute().use { resp ->
+                    if (!resp.isSuccessful) null
+                    else Regex("""(?:\\/|/)s(?:\\/|/)player(?:\\/|/)([a-zA-Z0-9_-]+)(?:\\/|/)""")
+                        .find(resp.body?.string().orEmpty())?.groupValues?.get(1)
+                } ?: return@runCatching null
+                val baseReq = Request.Builder()
+                    .url("https://www.youtube.com/s/player/$pid/player_ias.vflset/en_US/base.js")
+                    .header("User-Agent", InnerTubeConstants.WATCH_WEB_USER_AGENT)
+                    .build()
+                httpClient.newCall(baseReq).execute().use { resp ->
+                    if (!resp.isSuccessful) null
+                    else WAA_API_KEY_REGEX.find(resp.body?.string().orEmpty())?.groupValues?.get(1)
+                }
+            }.getOrNull()
+        }
         val resolved = discovered ?: DEFAULT_WAA_API_KEY
         cachedWaaApiKey = resolved
         return resolved
     }
 
-    private suspend fun fetchInterpreterScript(url: String): String = withContext(Dispatchers.IO) {
+    private suspend fun fetchInterpreterScript(
+        url: String,
+        language: String,
+        region: String
+    ): String = withContext(Dispatchers.IO) {
         val req = Request.Builder()
             .url(url)
             .header("User-Agent", InnerTubeConstants.WATCH_WEB_USER_AGENT)
             .header("Referer", "https://www.youtube.com/")
+            .header("Accept-Language", InnerTubeConstants.buildAcceptLanguage(language, region))
             .build()
         httpClient.newCall(req).execute().use { resp ->
             if (!resp.isSuccessful) {

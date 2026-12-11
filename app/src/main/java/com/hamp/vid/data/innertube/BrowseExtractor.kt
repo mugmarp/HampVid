@@ -92,16 +92,18 @@ object BrowseExtractor {
 
             val id = video?.optString("videoId")?.takeIf { it.isNotBlank() }
                 ?: lockup?.optString("contentId")?.takeIf { it.isNotBlank() }
-                ?: throw IllegalStateException("Browse video format could not be read.")
+                ?: continue
+            val lockupMeta = lockup?.optJSONObject("metadata")?.optJSONObject("lockupMetadataViewModel")
             val title = extractText(
                 video?.opt("title")
-                    ?: lockup?.optJSONObject("metadata")?.optJSONObject("lockupMetadataViewModel")?.opt("title")
+                    ?: lockupMeta?.opt("title")
             )
-            if (title.isBlank()) throw IllegalStateException("Browse video format could not be read.")
+            if (title.isBlank()) continue
 
             val byline = video?.optJSONObject("shortBylineText")
                 ?: video?.optJSONObject("ownerText")
                 ?: video?.optJSONObject("longBylineText")
+            var channelName = extractText(byline)
             var channelId = ""
             val bylineRuns = byline?.optJSONArray("runs")
             if (bylineRuns != null) {
@@ -115,6 +117,15 @@ object BrowseExtractor {
                         break
                     }
                 }
+            }
+
+            if (channelName.isBlank() && lockupMeta != null) {
+                val metaRows = lockupMeta.optJSONObject("metadata")
+                    ?.optJSONObject("contentMetadataViewModel")
+                    ?.optJSONArray("metadataRows")
+                val firstRowText = metaRows?.optJSONObject(0)?.optJSONArray("metadataParts")
+                    ?.optJSONObject(0)?.optJSONObject("text")
+                channelName = extractText(firstRowText)
             }
 
             val thumbnailUrl = video?.optJSONObject("thumbnail")?.optJSONArray("thumbnails")
@@ -131,7 +142,7 @@ object BrowseExtractor {
                 id = id,
                 title = title,
                 description = "",
-                channel = extractText(byline),
+                channel = channelName,
                 channelId = channelId,
                 publishedAt = extractText(video?.opt("publishedTimeText")),
                 thumbnail = thumbnailUrl,
@@ -151,30 +162,53 @@ object BrowseExtractor {
         client: InnerTubeClient,
         browseId: String = "FEwhat_to_watch",
         params: String? = null,
-        region: String = "US"
+        region: String = InnerTubeConstants.defaultRegion(),
+        language: String = InnerTubeConstants.defaultLanguage()
     ): List<LiveVideo> {
         val payload = JSONObject().put("browseId", browseId)
         if (!params.isNullOrBlank()) payload.put("params", params)
-        val response = client.post("browse", payload, InnerTubeConstants.WEB, region)
-        return parseBrowseResponse(response)
+        var parsed: List<LiveVideo> = emptyList()
+        client.postWithCascade(
+            endpoint = "browse",
+            bodyBuilder = { payload },
+            clientOrder = listOf(InnerTubeConstants.WEB, InnerTubeConstants.MWEB),
+            region = region,
+            language = language
+        ) { response, _ ->
+            val items = runCatching { parseBrowseResponse(response) }.getOrNull() ?: return@postWithCascade false
+            if (items.isEmpty()) return@postWithCascade false
+            parsed = items
+            true
+        }
+        return parsed
     }
 
     suspend fun extractSearch(
         client: InnerTubeClient,
         query: String,
-        region: String = "US"
+        region: String = InnerTubeConstants.defaultRegion(),
+        language: String = InnerTubeConstants.defaultLanguage()
     ): List<LiveVideo> {
         val normalized = query.trim()
         if (normalized.length < 2) return emptyList()
-        val response = client.post(
-            "search",
-            JSONObject().put("query", normalized),
-            InnerTubeConstants.ANDROID,
-            region
-        )
-        val contents = response.optJSONObject("contents")
-        val primary = contents?.optJSONObject("twoColumnSearchResultsRenderer")?.optJSONObject("primaryContents")
-            ?: contents
-        return parseBrowseResponse(JSONObject().put("contents", primary))
+        var parsed: List<LiveVideo> = emptyList()
+        client.postWithCascade(
+            endpoint = "search",
+            bodyBuilder = { JSONObject().put("query", normalized) },
+            clientOrder = listOf(InnerTubeConstants.ANDROID, InnerTubeConstants.WEB),
+            region = region,
+            language = language
+        ) { response, _ ->
+            val contents = response.optJSONObject("contents")
+            val primary = contents?.optJSONObject("twoColumnSearchResultsRenderer")?.optJSONObject("primaryContents")
+                ?: contents
+            val items = runCatching {
+                parseBrowseResponse(JSONObject().put("contents", primary))
+            }.getOrNull() ?: return@postWithCascade false
+            if (items.isEmpty()) return@postWithCascade false
+            parsed = items
+            true
+        }
+        return parsed
     }
 }

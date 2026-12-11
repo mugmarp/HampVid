@@ -9,9 +9,15 @@ import com.hamp.vid.data.db.HampVidDatabase
 import com.hamp.vid.data.db.LibraryRepository
 import com.hamp.vid.data.download.DownloadRepository
 import com.hamp.vid.data.innertube.AndroidBotGuardPoTokenProvider
+import com.hamp.vid.data.innertube.CipherDecipherer
 import com.hamp.vid.data.innertube.InnerTubeClient
 
 class HampVidApplication : Application() {
+    override fun onCreate() {
+        super.onCreate()
+        CipherDecipherer.initDiskCache(cacheDir)
+    }
+
     private val innerTubeClient: InnerTubeClient by lazy { InnerTubeClient() }
 
     val youTubeRepository: YouTubeRepository by lazy {

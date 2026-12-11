@@ -2,6 +2,7 @@ package com.hamp.vid.data.innertube
 
 import org.json.JSONObject
 import java.security.SecureRandom
+import java.util.Locale
 
 data class InnerTubeClientConfig(
     val clientName: String,
@@ -169,16 +170,49 @@ object InnerTubeConstants {
         }
     }
 
+    fun defaultRegion(): String {
+        val country = Locale.getDefault().country
+        return if (country.length == 2 && country.all { it.isLetter() }) {
+            country.uppercase(Locale.US)
+        } else {
+            "US"
+        }
+    }
+
+    fun defaultLanguage(): String {
+        val lang = Locale.getDefault().language
+        return if (lang.length in 2..3 && lang.all { it.isLetter() }) {
+            lang.lowercase(Locale.US)
+        } else {
+            "en"
+        }
+    }
+
+    fun buildAcceptLanguage(
+        hl: String = defaultLanguage(),
+        gl: String = defaultRegion()
+    ): String {
+        val cleanLang = hl.lowercase(Locale.US).ifBlank { "en" }
+        val cleanRegion = gl.uppercase(Locale.US).ifBlank { "US" }
+        return if (cleanLang == "en" && cleanRegion == "US") {
+            "en-US,en;q=0.9"
+        } else {
+            "$cleanLang-$cleanRegion,$cleanLang;q=0.9,en-US;q=0.8,en;q=0.7"
+        }
+    }
+
     fun buildHeaders(
         config: InnerTubeClientConfig,
-        visitorData: String? = null
+        visitorData: String? = null,
+        hl: String = defaultLanguage(),
+        gl: String = defaultRegion()
     ): Map<String, String> = buildMap {
         put("Content-Type", "application/json")
         put("User-Agent", config.userAgent)
         put("X-YouTube-Client-Name", clientCode(config.clientName))
         put("X-YouTube-Client-Version", config.clientVersion)
         put("X-Goog-Api-Format-Version", "2")
-        put("Accept-Language", "en-US,en;q=0.9")
+        put("Accept-Language", buildAcceptLanguage(hl, gl))
         if (!visitorData.isNullOrBlank()) {
             put("X-Goog-Visitor-Id", visitorData)
         }
@@ -191,8 +225,8 @@ object InnerTubeConstants {
     fun buildContext(
         config: InnerTubeClientConfig,
         visitorData: String? = null,
-        hl: String = "en",
-        gl: String = "US",
+        hl: String = defaultLanguage(),
+        gl: String = defaultRegion(),
         embedVideoId: String? = null
     ): JSONObject {
         val client = JSONObject().apply {

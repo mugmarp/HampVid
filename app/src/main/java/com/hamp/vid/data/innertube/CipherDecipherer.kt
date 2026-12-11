@@ -13,6 +13,8 @@ import okhttp3.Request
 import org.json.JSONArray
 import org.json.JSONObject
 import org.mozilla.javascript.Context as RhinoContext
+import org.mozilla.javascript.ContextFactory as RhinoContextFactory
+import java.io.File
 import java.io.IOException
 import java.net.URLDecoder
 import java.util.LinkedHashMap
@@ -72,6 +74,49 @@ object CipherDecipherer {
 
     @Volatile
     private var cachedGlobalPlayerId: String? = null
+
+    @Volatile
+    private var scriptDiskCacheDir: File? = null
+
+    fun initDiskCache(baseCacheDir: File?) {
+        if (baseCacheDir == null) return
+        runCatching {
+            val dir = File(baseCacheDir, "player_js")
+            if (dir.exists() || dir.mkdirs()) {
+                scriptDiskCacheDir = dir
+            }
+        }
+    }
+
+    private class RhinoExecutionLimitError(message: String) : Error(message)
+
+    private class TimedRhinoContextFactory(
+        private val maxInstructions: Long = 3_000_000L,
+        private val timeoutMs: Long = 3_000L
+    ) : RhinoContextFactory() {
+        private class TimedContext(factory: RhinoContextFactory) : RhinoContext(factory) {
+            val startedAtMs: Long = System.currentTimeMillis()
+            var instructions: Long = 0L
+        }
+
+        override fun makeContext(): RhinoContext = TimedContext(this).apply {
+            optimizationLevel = -1
+            languageVersion = RhinoContext.VERSION_ES6
+            instructionObserverThreshold = 50_000
+        }
+
+        override fun observeInstructionCount(cx: RhinoContext, instructionCount: Int) {
+            val timed = cx as? TimedContext ?: return
+            timed.instructions += instructionCount
+            if (timed.instructions > maxInstructions ||
+                System.currentTimeMillis() - timed.startedAtMs > timeoutMs
+            ) {
+                throw RhinoExecutionLimitError("Cipher JS evaluation exceeded safety budget.")
+            }
+        }
+    }
+
+    private val timedRhinoFactory = TimedRhinoContextFactory()
 
     private const val WEB_USER_AGENT = InnerTubeConstants.WATCH_WEB_USER_AGENT
 
@@ -861,7 +906,7 @@ object CipherDecipherer {
         }
 
         val sts = Regex("""(?:signatureTimestamp|sts)\s*:\s*(\d{5,9})""")
-            .find(js)?.groupValues?.get(1)?.take(5)?.toIntOrNull()
+            .find(js)?.groupValues?.get(1)?.toIntOrNull()
 
         if (sigOps == null && modernSig == null && sigFallback == null &&
             modernN == null && legacyNFn == null && sts == null
@@ -883,11 +928,39 @@ object CipherDecipherer {
         )
     }
 
+    private fun readCachedScript(playerId: String): String? {
+        val dir = scriptDiskCacheDir ?: return null
+        val safeId = playerId.replace(Regex("[^a-zA-Z0-9_-]"), "")
+        if (safeId.isBlank()) return null
+        val file = File(dir, "base_$safeId.js")
+        return runCatching {
+            if (!file.isFile || file.length() <= 1024L) return@runCatching null
+            file.setLastModified(System.currentTimeMillis())
+            file.readText()
+        }.getOrNull()
+    }
+
+    private fun writeCachedScript(playerId: String, js: String) {
+        val dir = scriptDiskCacheDir ?: return
+        val safeId = playerId.replace(Regex("[^a-zA-Z0-9_-]"), "")
+        if (safeId.isBlank() || js.length <= 1024) return
+        runCatching {
+            val file = File(dir, "base_$safeId.js")
+            file.writeText(js)
+            val cached = dir.listFiles { f -> f.isFile && f.name.endsWith(".js") }
+                ?.sortedByDescending { it.lastModified() }
+                .orEmpty()
+            cached.drop(3).forEach { it.delete() }
+        }
+    }
+
     private suspend fun loadPlayerCache(httpClient: OkHttpClient, playerId: String): CipheredPlayerCache {
         cacheMutex.withLock {
             playerCache[playerId]?.let { return it }
         }
-        val js = fetchText(httpClient, "https://www.youtube.com/s/player/$playerId/player_ias.vflset/en_US/base.js")
+        val js = withContext(Dispatchers.IO) { readCachedScript(playerId) }
+            ?: fetchText(httpClient, "https://www.youtube.com/s/player/$playerId/player_ias.vflset/en_US/base.js")
+                .also { fetched -> withContext(Dispatchers.IO) { writeCachedScript(playerId, fetched) } }
         val entry = parsePlayerScript(js)
         cacheMutex.withLock {
             playerCache[playerId] = entry
@@ -981,10 +1054,8 @@ object CipherDecipherer {
         input: String,
         prelude: String
     ): String {
-        val rhino = RhinoContext.enter()
+        val rhino = timedRhinoFactory.enterContext()
         return try {
-            rhino.optimizationLevel = -1
-            rhino.languageVersion = RhinoContext.VERSION_ES6
             val scope = rhino.initStandardObjects()
             val script = buildString {
                 append("(function(){\n")
@@ -996,6 +1067,8 @@ object CipherDecipherer {
                 append("})();")
             }
             rhino.evaluateString(scope, script, "yt-modern-challenge-solver", 1, null)?.toString() ?: ""
+        } catch (err: RhinoExecutionLimitError) {
+            throw IllegalStateException(err.message, err)
         } finally {
             RhinoContext.exit()
         }
@@ -1007,10 +1080,8 @@ object CipherDecipherer {
         fnBody: String,
         prelude: String?
     ): String {
-        val rhino = RhinoContext.enter()
+        val rhino = timedRhinoFactory.enterContext()
         return try {
-            rhino.optimizationLevel = -1
-            rhino.languageVersion = RhinoContext.VERSION_ES6
             val scope = rhino.initStandardObjects()
             val script = buildString {
                 append("(function(){\n")
@@ -1024,6 +1095,8 @@ object CipherDecipherer {
                 append("})();")
             }
             rhino.evaluateString(scope, script, "yt-challenge-solver", 1, null)?.toString() ?: ""
+        } catch (err: RhinoExecutionLimitError) {
+            throw IllegalStateException(err.message, err)
         } finally {
             RhinoContext.exit()
         }
@@ -1248,8 +1321,9 @@ object CipherDecipherer {
 
         val hlsUrl = streamingData.optString("hlsManifestUrl").takeIf { it.isNotBlank() }
         if (hlsUrl != null && hlsUrl.toHttpUrlOrNull()?.isHttps == true) {
+            val finalHlsUrl = if ("/api/manifest/hls_" in hlsUrl) hlsUrl else attachPoToken(hlsUrl)
             candidates.add(
-                buildMetadata(attachPoToken(hlsUrl), null).copy(
+                buildMetadata(finalHlsUrl, null).copy(
                     contentType = ContentType.HLS,
                     qualityLabel = "Auto (HLS Adaptive)"
                 )
