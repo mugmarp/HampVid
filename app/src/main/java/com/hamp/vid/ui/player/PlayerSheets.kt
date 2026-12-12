@@ -1,5 +1,10 @@
 package com.hamp.vid.ui.player
 
+import android.Manifest
+import android.content.pm.PackageManager
+import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -39,14 +44,21 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
 import com.hamp.vid.data.db.PlaylistModel
 import com.hamp.vid.domain.DownloadFormat
 import com.hamp.vid.ui.theme.HampVidColors
@@ -74,6 +86,34 @@ internal fun PlayerModalSheets(
     onOpenPlaylists: () -> Unit,
     viewModel: PlayerViewModel
 ) {
+    val context = LocalContext.current
+    var pendingDownloadFormat by remember { mutableStateOf<DownloadFormat?>(null) }
+    var askedNotificationPermission by rememberSaveable { mutableStateOf(false) }
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { _ ->
+        pendingDownloadFormat?.let { fmt ->
+            pendingDownloadFormat = null
+            viewModel.startDownload(fmt)
+        }
+    }
+
+    fun startDownloadWithNotificationCheck(format: DownloadFormat) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            !askedNotificationPermission &&
+            ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.POST_NOTIFICATIONS
+            ) != PackageManager.PERMISSION_GRANTED
+        ) {
+            askedNotificationPermission = true
+            pendingDownloadFormat = format
+            notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        } else {
+            viewModel.startDownload(format)
+        }
+    }
+
     if (showDownloadSheet) {
         ModalBottomSheet(
             onDismissRequest = onDismissDownloadSheet,
@@ -95,7 +135,7 @@ internal fun PlayerModalSheets(
                     subtitle = "Downloads MP4 video (muxes HD video + audio on device)",
                     onClick = {
                         onDismissDownloadSheet()
-                        viewModel.startDownload(DownloadFormat.MP4)
+                        startDownloadWithNotificationCheck(DownloadFormat.MP4)
                     },
                     testTag = "download_option_mp4"
                 )
@@ -106,7 +146,7 @@ internal fun PlayerModalSheets(
                     subtitle = "Direct audio first. Extracts AAC into an M4A file when needed.",
                     onClick = {
                         onDismissDownloadSheet()
-                        viewModel.startDownload(DownloadFormat.AUDIO)
+                        startDownloadWithNotificationCheck(DownloadFormat.AUDIO)
                     },
                     testTag = "download_option_audio"
                 )

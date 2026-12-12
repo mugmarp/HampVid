@@ -8,6 +8,10 @@ import android.content.ContentValues
 import android.content.Context
 import android.os.Build
 import android.os.SystemClock
+import kotlinx.coroutines.channels.BufferOverflow
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import org.json.JSONObject
 import java.io.File
@@ -21,7 +25,7 @@ import kotlin.concurrent.withLock
 internal class RunningTransfer {
     val stopped = AtomicBoolean(false)
     val done = CountDownLatch(1)
-    val engine = TransferEngine()
+    val engine = TransferEngine(TransferEngine.sharedClient)
 
     @Volatile
     var thread: Thread? = null
@@ -46,6 +50,17 @@ class NativeDownloads private constructor(private val context: Context) {
     private val missingSince = ConcurrentHashMap<Int, Long>()
     private val locks = ConcurrentHashMap<String, ReentrantLock>()
     private val recovering = ConcurrentHashMap.newKeySet<Int>()
+
+    private val _updates = MutableSharedFlow<Unit>(
+        replay = 0,
+        extraBufferCapacity = 16,
+        onBufferOverflow = BufferOverflow.DROP_OLDEST
+    )
+    val updates: SharedFlow<Unit> = _updates.asSharedFlow()
+
+    internal fun notifyChanged() {
+        _updates.tryEmit(Unit)
+    }
 
     internal fun lock(name: String) = locks.getOrPut(name) { ReentrantLock() }
 
@@ -87,7 +102,7 @@ class NativeDownloads private constructor(private val context: Context) {
         }
     }
 
-    private fun schedule(row: DownloadRow, recovery: Boolean = false): Boolean {
+    private fun buildJobInfo(row: DownloadRow, userInitiated: Boolean): JobInfo {
         val builder = JobInfo.Builder(
             schedulerId(row.id),
             ComponentName(context, NativeDownloadService::class.java)
@@ -95,15 +110,16 @@ class NativeDownloads private constructor(private val context: Context) {
             .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY)
             .setPersisted(true)
             .setBackoffCriteria(10000, JobInfo.BACKOFF_POLICY_EXPONENTIAL)
+            .setRequiresStorageNotLow(true)
 
-        if (recovery) {
+        if (!userInitiated) {
             val delay = (row.nextRetry - System.currentTimeMillis()).coerceAtLeast(0)
             if (delay > 0) builder.setMinimumLatency(delay)
             if (Build.VERSION.SDK_INT >= 33) builder.setPriority(JobInfo.PRIORITY_HIGH)
         } else if (Build.VERSION.SDK_INT >= 34) {
             builder.setUserInitiated(true)
         }
-        builder.setRequiresStorageNotLow(true)
+
         if (Build.VERSION.SDK_INT >= 28) {
             val videoEst = row.data.optLong("expectedBytes", -1L).coerceAtLeast(0L)
             val audioEst = row.data.optLong("audioExpectedBytes", -1L).coerceAtLeast(0L)
@@ -112,13 +128,28 @@ class NativeDownloads private constructor(private val context: Context) {
                 builder.setEstimatedNetworkBytes(totalEst, 0L)
             }
         }
-        val result = try {
-            scheduler().schedule(builder.build())
+        return builder.build()
+    }
+
+    private fun schedule(row: DownloadRow, userInitiated: Boolean = true): Boolean {
+        val jobScheduler = scheduler()
+        var result = try {
+            jobScheduler.schedule(buildJobInfo(row, userInitiated))
         } catch (_: Exception) {
             JobScheduler.RESULT_FAILURE
         }
-        if (result != JobScheduler.RESULT_SUCCESS && !recovery) {
+        if (result != JobScheduler.RESULT_SUCCESS && userInitiated && Build.VERSION.SDK_INT >= 34) {
+            // If the app is no longer in an eligible foreground state for UIJ, fall back to a
+            // standard constrained background job rather than failing the user's transfer immediately.
+            result = try {
+                jobScheduler.schedule(buildJobInfo(row, userInitiated = false))
+            } catch (_: Exception) {
+                JobScheduler.RESULT_FAILURE
+            }
+        }
+        if (result != JobScheduler.RESULT_SUCCESS && userInitiated) {
             store.state(row.id, "paused", "Android could not start this transfer. Tap Resume.")
+            notifyChanged()
         }
         return result == JobScheduler.RESULT_SUCCESS
     }
@@ -132,7 +163,9 @@ class NativeDownloads private constructor(private val context: Context) {
             ) {
                 return@withLock false
             }
-            schedule(current, recovery = true)
+            schedule(current, userInitiated = false).also {
+                notifyChanged()
+            }
         }
     }
 
@@ -157,8 +190,10 @@ class NativeDownloads private constructor(private val context: Context) {
                     store.remove(old.id)
                 }
                 val row = store.insert(name, data)
-                schedule(row)
-                store.snapshot(requireNotNull(store.row(row.id)))
+                schedule(row, userInitiated = true)
+                val latest = requireNotNull(store.row(row.id))
+                notifyChanged()
+                store.snapshot(latest)
             }
         }
     }
@@ -183,6 +218,7 @@ class NativeDownloads private constructor(private val context: Context) {
                     }
                 }
             }
+            notifyChanged()
             rows.forEach { row ->
                 awaitStopped(row.id)
                 lock(row.name).withLock {
@@ -191,6 +227,7 @@ class NativeDownloads private constructor(private val context: Context) {
                 }
                 dismissStoppedNotification(row.id)
             }
+            notifyChanged()
         } finally {
             if (acquired) operations.withLock { clearing = false }
         }
@@ -212,12 +249,14 @@ class NativeDownloads private constructor(private val context: Context) {
             scheduler().cancel(schedulerId(id))
         }
         dismissStoppedNotification(id)
+        notifyChanged()
     }
 
     fun pause(id: Int) {
         requestPause(id)
         awaitStopped(id)
         dismissStoppedNotification(id)
+        notifyChanged()
     }
 
     internal fun dismissStoppedNotification(id: Int) {
@@ -258,13 +297,14 @@ class NativeDownloads private constructor(private val context: Context) {
             val nextStatus = if (current.status in listOf("failed", "needs-source")) "needs-source" else "queued"
             store.state(id, nextStatus)
             if (current.status == "paused") {
-                schedule(requireNotNull(store.row(id)))
+                schedule(requireNotNull(store.row(id)), userInitiated = true)
             }
+            notifyChanged()
             nextStatus
         }
     }
 
-    fun replaceSource(id: Int, source: Map<String, Any?>) {
+    fun replaceSource(id: Int, source: Map<String, Any?>, userInitiated: Boolean = true) {
         val old = requireNotNull(store.row(id))
         awaitStopped(id)
         lock(old.name).withLock {
@@ -302,7 +342,8 @@ class NativeDownloads private constructor(private val context: Context) {
                     put("outputSize", 0)
                 }
             )
-            schedule(requireNotNull(store.row(id)))
+            schedule(requireNotNull(store.row(id)), userInitiated = userInitiated)
+            notifyChanged()
         }
     }
 
@@ -313,12 +354,14 @@ class NativeDownloads private constructor(private val context: Context) {
             running[row.id]?.stop()
             scheduler().cancel(schedulerId(row.id))
         }
+        notifyChanged()
         awaitStopped(row.id)
         lock(name).withLock {
             cleanup(row)
             store.remove(row.id)
         }
         dismissStoppedNotification(row.id)
+        notifyChanged()
     }
 
     fun removeByVideoId(videoId: String) {
@@ -367,13 +410,17 @@ class NativeDownloads private constructor(private val context: Context) {
                 },
                 complete = {
                     lock(row.name).withLock {
-                        if (active() && store.owns(id, claimed.run)) store.complete(id)
+                        if (active() && store.owns(id, claimed.run)) {
+                            store.complete(id)
+                            notifyChanged()
+                        }
                     }
                 },
                 fail = {
                     lock(row.name).withLock {
                         if (active() && store.owns(id, claimed.run)) {
                             store.state(id, "failed", "Recovered media is invalid. Tap Retry to download it again.")
+                            notifyChanged()
                         }
                     }
                 }
@@ -386,6 +433,21 @@ class NativeDownloads private constructor(private val context: Context) {
 
     fun list(): List<OfflineDownloadItem> = store.rows().mapNotNull { row ->
         if (row.status == "publishing" && running[row.id] == null) recoverPublication(row.id)
+        val outputCorrupt = row.status == "completed" &&
+            (!store.output(row).isFile || store.output(row).length() != row.outputSize)
+        val orphanedActive = row.status in ACTIVE_STATUSES &&
+            running[row.id] == null &&
+            scheduler().getPendingJob(schedulerId(row.id)) == null
+        val needsMutationCheck = row.status == "cancelled" ||
+            row.status == "publishing" ||
+            outputCorrupt ||
+            orphanedActive
+
+        if (!needsMutationCheck) {
+            missingSince.remove(row.id)
+            return@mapNotNull store.snapshot(row)
+        }
+
         lock(row.name).withLock {
             var current = store.row(row.id) ?: return@withLock null
             if (current.status == "cancelled" && running[current.id] == null) {
@@ -398,7 +460,7 @@ class NativeDownloads private constructor(private val context: Context) {
                 store.state(current.id, "failed", message)
                 current = current.copy(status = "failed", error = message)
             }
-            if (current.status in listOf("queued", "downloading", "retrying", "processing", "waiting-network", "publishing") &&
+            if (current.status in ACTIVE_STATUSES &&
                 running[current.id] == null &&
                 scheduler().getPendingJob(schedulerId(current.id)) == null
             ) {
@@ -417,6 +479,10 @@ class NativeDownloads private constructor(private val context: Context) {
     }
 
     companion object {
+        internal val ACTIVE_STATUSES = setOf(
+            "queued", "downloading", "retrying", "processing", "waiting-network", "publishing"
+        )
+
         @Volatile
         private var instance: NativeDownloads? = null
 

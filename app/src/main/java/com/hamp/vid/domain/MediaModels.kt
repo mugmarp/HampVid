@@ -235,7 +235,8 @@ object MediaSelection {
                     val mime = candidate.mimeType?.substringBefore(';')?.trim()?.lowercase()
                     candidate.contentType == ContentType.AUDIO &&
                         isMp4Container(candidate) &&
-                        (mime == null || mime == "audio/mp4")
+                        (mime == null || mime == "audio/mp4") &&
+                        (candidate.codecs.isEmpty() || candidate.codecs.any { it.startsWith("mp4a", ignoreCase = true) })
                 }
                 .sortedWith(
                     compareByDescending<PlaybackSource> { src ->
@@ -249,11 +250,12 @@ object MediaSelection {
                     val mime = candidate.mimeType?.substringBefore(';')?.trim()?.lowercase()
                     candidate.contentType == ContentType.ADAPTIVE_VIDEO &&
                         isMp4Container(candidate) &&
-                        (mime == null || mime == "video/mp4")
+                        (mime == null || mime == "video/mp4") &&
+                        (candidate.codecs.isEmpty() || candidate.codecs.any { it.startsWith("avc1", ignoreCase = true) })
                 }
                 .sortedWith(
                     compareByDescending<PlaybackSource> { src ->
-                        src.codecs.any { it.startsWith("avc1", ignoreCase = true) } || src.codecs.isEmpty()
+                        src.codecs.any { it.startsWith("avc1", ignoreCase = true) }
                     }
                         .thenByDescending { (it.height ?: 0) in 1..1080 }
                         .thenByDescending { it.height ?: 0 }

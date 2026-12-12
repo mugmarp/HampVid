@@ -1,6 +1,11 @@
 package com.hamp.vid.ui.library
 
+import android.Manifest
+import android.content.pm.PackageManager
+import android.os.Build
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -65,6 +70,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -78,6 +84,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
 import com.hamp.vid.data.db.LocalVideoMetadata
@@ -110,6 +117,32 @@ fun LibraryScreen(
     var playlistToDelete by remember { mutableStateOf<PlaylistModel?>(null) }
     var downloadToDelete by remember { mutableStateOf<OfflineDownloadItem?>(null) }
     var confirmClearOffline by remember { mutableStateOf(false) }
+    var pendingResumeItem by remember { mutableStateOf<OfflineDownloadItem?>(null) }
+    var askedNotifPermission by rememberSaveable { mutableStateOf(false) }
+    val notifPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { _ ->
+        pendingResumeItem?.let { item ->
+            pendingResumeItem = null
+            viewModel.resumeOrRetryDownload(item)
+        }
+    }
+
+    fun resumeDownloadWithNotificationCheck(item: OfflineDownloadItem) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            !askedNotifPermission &&
+            ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.POST_NOTIFICATIONS
+            ) != PackageManager.PERMISSION_GRANTED
+        ) {
+            askedNotifPermission = true
+            pendingResumeItem = item
+            notifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        } else {
+            viewModel.resumeOrRetryDownload(item)
+        }
+    }
 
     BackHandler(enabled = selectedPlaylist != null) {
         viewModel.selectPlaylist(null)
@@ -342,7 +375,7 @@ fun LibraryScreen(
                                                 }
                                             },
                                             onPause = { viewModel.pauseDownload(item) },
-                                            onResumeOrRetry = { viewModel.resumeOrRetryDownload(item) },
+                                            onResumeOrRetry = { resumeDownloadWithNotificationCheck(item) },
                                             onExport = { viewModel.exportDownload(context, item) },
                                             onDelete = { downloadToDelete = item }
                                         )

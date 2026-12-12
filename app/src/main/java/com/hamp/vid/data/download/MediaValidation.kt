@@ -39,6 +39,7 @@ internal object MediaValidation {
             extractor.setDataSource(file.path)
             var audio = false
             var video = false
+            var reusableBuffer: ByteBuffer? = null
             for (index in 0 until extractor.trackCount) {
                 val format = extractor.getTrackFormat(index)
                 val mime = format.getString(MediaFormat.KEY_MIME) ?: continue
@@ -50,10 +51,17 @@ internal object MediaValidation {
                 val size = if (format.containsKey(MediaFormat.KEY_MAX_INPUT_SIZE)) {
                     format.getInteger(MediaFormat.KEY_MAX_INPUT_SIZE)
                 } else {
-                    4 * 1024 * 1024
+                    1024 * 1024
                 }
                 require(size in 1..16 * 1024 * 1024) { "Media sample exceeds the validation buffer." }
-                require(extractor.readSampleData(ByteBuffer.allocate(maxOf(size, 1024 * 1024)), 0) > 0) {
+                val targetCap = maxOf(size, 256 * 1024)
+                val buf = if (reusableBuffer == null || reusableBuffer.capacity() < targetCap) {
+                    ByteBuffer.allocate(targetCap).also { reusableBuffer = it }
+                } else {
+                    reusableBuffer.clear()
+                    reusableBuffer
+                }
+                require(extractor.readSampleData(buf, 0) > 0) {
                     "Media track contains no samples."
                 }
                 extractor.unselectTrack(index)

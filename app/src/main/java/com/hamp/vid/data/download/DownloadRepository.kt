@@ -12,11 +12,13 @@ import com.hamp.vid.domain.MediaSelection
 import com.hamp.vid.domain.ResolutionPurpose
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -38,15 +40,12 @@ class DownloadRepository(
     val storageUsedMB: StateFlow<Double?> = _storageUsedMB.asStateFlow()
 
     private val recoveringJobs = ConcurrentHashMap.newKeySet<Int>()
+    private var watchdogJob: Job? = null
 
     init {
         scope.launch {
             refreshDownloadsInternal()
-            while (isActive) {
-                val active = _downloads.value.any {
-                    it.status in setOf("queued", "downloading", "retrying", "waiting-network", "processing", "publishing", "needs-source")
-                }
-                delay(if (active) 700L else 4000L)
+            native.updates.conflate().collect {
                 refreshDownloadsInternal()
             }
         }
@@ -56,10 +55,21 @@ class DownloadRepository(
         refreshDownloadsInternal()
     }
 
+    @Synchronized
     private fun refreshDownloadsInternal() {
         val items = runCatching { native.list() }.getOrElse { _downloads.value }
         _downloads.value = items
         _storageUsedMB.value = runCatching { native.storageUsedMB() }.getOrNull()
+
+        val hasActiveOrOrphanWatch = items.any {
+            it.status in NativeDownloads.ACTIVE_STATUSES
+        }
+        if (hasActiveOrOrphanWatch) {
+            ensureActiveWatchdog()
+        } else {
+            watchdogJob?.cancel()
+            watchdogJob = null
+        }
 
         items.filter { it.status == "needs-source" }.forEach { item ->
             if (recoveringJobs.add(item.id)) {
@@ -75,6 +85,18 @@ class DownloadRepository(
         }
     }
 
+    private fun ensureActiveWatchdog() {
+        if (watchdogJob?.isActive == true) return
+        watchdogJob = scope.launch {
+            while (isActive) {
+                delay(5000L)
+                val stillActive = _downloads.value.any { it.status in NativeDownloads.ACTIVE_STATUSES }
+                if (!stillActive) break
+                refreshDownloadsInternal()
+            }
+        }
+    }
+
     private suspend fun recoverSourceForJob(item: OfflineDownloadItem) {
         val format = DownloadFormat.fromKey(item.format)
         val details = runCatching {
@@ -86,7 +108,7 @@ class DownloadRepository(
 
         val plan = resolveTransferPlan(item.videoId, details, format) ?: return
         runCatching {
-            native.replaceSource(item.id, plan.toSourceMap())
+            native.replaceSource(item.id, plan.toSourceMap(), userInitiated = false)
         }
     }
 
@@ -125,20 +147,39 @@ class DownloadRepository(
         initialDetails: LiveVideoDetails,
         format: DownloadFormat
     ): TransferPlan? {
+        val now = System.currentTimeMillis()
         var selection: DownloadSourceSelection? = MediaSelection.selectDownloadSource(
             initialDetails.nativePlaybackCandidates,
-            format
+            format,
+            now = now
         )
         var latestDetails = initialDetails
-        if (selection == null) {
+        val isExpiringSoon = selection?.let { sel ->
+            (sel.source.expiresAt != null && sel.source.expiresAt <= now + 60_000L) ||
+                (sel.audioSource?.expiresAt != null && sel.audioSource.expiresAt <= now + 60_000L)
+        } ?: true
+        val onlyLowResProgressive = selection != null &&
+            format == DownloadFormat.MP4 &&
+            !selection.requiresMux &&
+            (selection.source.height ?: 0) <= 360
+
+        if (selection == null || isExpiringSoon || onlyLowResProgressive) {
             val purpose = if (format == DownloadFormat.AUDIO) {
                 ResolutionPurpose.DOWNLOAD_AUDIO
             } else {
                 ResolutionPurpose.DOWNLOAD_VIDEO
             }
-            latestDetails = runCatching { youTubeRepository.fetchYouTubeVideo(videoId, purpose) }.getOrNull()
-                ?: initialDetails
-            selection = MediaSelection.selectDownloadSource(latestDetails.nativePlaybackCandidates, format)
+            val fetched = runCatching { youTubeRepository.fetchYouTubeVideo(videoId, purpose) }.getOrNull()
+            if (fetched != null) {
+                val refreshedSelection = MediaSelection.selectDownloadSource(fetched.nativePlaybackCandidates, format)
+                if (refreshedSelection != null &&
+                    (selection == null || isExpiringSoon || refreshedSelection.requiresMux ||
+                        (refreshedSelection.source.height ?: 0) > (selection.source.height ?: 0))
+                ) {
+                    latestDetails = fetched
+                    selection = refreshedSelection
+                }
+            }
         }
 
         if (selection != null) {

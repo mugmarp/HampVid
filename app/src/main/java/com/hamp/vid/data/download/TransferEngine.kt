@@ -30,10 +30,7 @@ class TransferStopped : IOException("Download paused or cancelled.")
 class InvalidResponse(message: String) : IOException(message)
 
 class TransferEngine(
-    private val client: OkHttpClient = OkHttpClient.Builder()
-        .connectTimeout(15, TimeUnit.SECONDS)
-        .readTimeout(30, TimeUnit.SECONDS)
-        .build()
+    private val client: OkHttpClient = sharedClient
 ) {
     @Volatile
     private var call: okhttp3.Call? = null
@@ -50,8 +47,10 @@ class TransferEngine(
         checkpoint: (TransferCheckpoint) -> Unit
     ): TransferCheckpoint {
         var state = saved
+        val hasValidator = strongEtag(state.etag) != null || state.modified != null
+        val canResumeByTotal = state.total > 0 && (source.expectedBytes <= 0 || source.expectedBytes == state.total)
         if (!file.exists() || file.length() < state.bytes ||
-            (state.bytes > 0 && state.bytes != state.total && strongEtag(state.etag) == null && state.modified == null)
+            (state.bytes > 0 && state.bytes != state.total && !hasValidator && !canResumeByTotal)
         ) {
             state = TransferCheckpoint(total = source.expectedBytes)
         }
@@ -72,7 +71,9 @@ class TransferEngine(
             request.header("Accept-Encoding", "identity")
             if (offset > 0) {
                 request.header("Range", "bytes=$offset-")
-                    .header("If-Range", requireNotNull(state.etag ?: state.modified))
+                (state.etag ?: state.modified)?.let { validator ->
+                    request.header("If-Range", validator)
+                }
             }
             val builtRequest = request.build()
             val currentCall = client.newCall(builtRequest)
@@ -112,14 +113,9 @@ class TransferEngine(
                 val modified = if (r.headers.values("ETag").isEmpty() && r.headers.values("Last-Modified").size == 1 && r.headers.values("Date").size == 1) {
                     strongLastModified(r.header("Last-Modified"), r.header("Date"))
                 } else null
+                val redirectedAcrossHost = !r.request.url.host.equals(builtRequest.url.host, ignoreCase = true)
                 val expectedEnd: Long
                 if (r.code == 206) {
-                    if (offset > 0 && r.request.url != builtRequest.url) {
-                        state = TransferCheckpoint(total = source.expectedBytes)
-                        java.io.RandomAccessFile(file, "rw").use { it.setLength(0) }
-                        checkpoint(state)
-                        return@use
-                    }
                     val range = Regex("bytes (\\d+)-(\\d+)/(\\d+)").matchEntire(r.header("Content-Range") ?: "")
                         ?: throw InvalidResponse("The server returned an invalid byte range.")
                     val values = range.groupValues.drop(1).map { it.toLongOrNull() ?: throw InvalidResponse("Invalid range size.") }
@@ -129,15 +125,35 @@ class TransferEngine(
                         (state.total > 0 && total != state.total) ||
                         (body.contentLength() >= 0 && body.contentLength() != end - start + 1)
                     ) {
+                        if (redirectedAcrossHost && offset > 0) {
+                            state = TransferCheckpoint(total = source.expectedBytes)
+                            java.io.RandomAccessFile(file, "rw").use { it.setLength(0) }
+                            checkpoint(state)
+                            return@use
+                        }
                         throw InvalidResponse("The byte range does not match the saved file.")
                     }
-                    if (offset > 0 && (if (state.etag != null) etag != state.etag else modified != state.modified)) {
+                    val validatorMismatch = if (!redirectedAcrossHost && offset > 0) {
+                        when {
+                            state.etag != null -> etag != state.etag
+                            state.modified != null -> modified != state.modified
+                            else -> false
+                        }
+                    } else {
+                        false
+                    }
+                    if (validatorMismatch) {
                         state = TransferCheckpoint(total = source.expectedBytes)
                         java.io.RandomAccessFile(file, "rw").use { it.setLength(0) }
                         checkpoint(state)
                         return@use
                     }
-                    state = TransferCheckpoint(offset, total, etag, modified)
+                    state = TransferCheckpoint(
+                        bytes = offset,
+                        total = total,
+                        etag = etag ?: state.etag.takeIf { !redirectedAcrossHost },
+                        modified = modified ?: state.modified.takeIf { !redirectedAcrossHost }
+                    )
                     expectedEnd = end + 1
                 } else {
                     val total = body.contentLength()
@@ -171,7 +187,6 @@ class TransferEngine(
                             output.write(buffer, 0, count)
                             written += count
                             if (written - committed >= 1024 * 1024 || System.nanoTime() - lastCommit >= 1_000_000_000L) {
-                                output.fd.sync()
                                 if (!active()) throw TransferStopped()
                                 state = state.copy(bytes = written)
                                 checkpoint(state)
@@ -180,8 +195,10 @@ class TransferEngine(
                             }
                         }
                     } finally {
-                        output.fd.sync()
-                        if (active() && (written == 0L || (state.etag != null || state.modified != null) || (expectedEnd >= 0 && written == expectedEnd))) {
+                        runCatching { output.fd.sync() }
+                        val canPersistPartial = state.etag != null || state.modified != null || state.total > 0 ||
+                            (expectedEnd >= 0 && written == expectedEnd)
+                        if (active() && (written == 0L || canPersistPartial)) {
                             state = state.copy(bytes = written)
                             checkpoint(state)
                         }
@@ -192,7 +209,7 @@ class TransferEngine(
                 state = state.copy(bytes = written, total = if (state.total < 0) written else state.total)
                 checkpoint(state)
                 if (state.bytes == state.total) return state
-                if (state.etag == null && state.modified == null) {
+                if (written <= offset || (state.total <= 0 && state.etag == null && state.modified == null)) {
                     throw InvalidResponse("The server did not provide a validator for partial media.")
                 }
             }
@@ -200,6 +217,15 @@ class TransferEngine(
     }
 
     companion object {
+        val sharedClient: OkHttpClient by lazy {
+            OkHttpClient.Builder()
+                .connectTimeout(15, TimeUnit.SECONDS)
+                .readTimeout(30, TimeUnit.SECONDS)
+                .followRedirects(true)
+                .followSslRedirects(true)
+                .build()
+        }
+
         fun strongEtag(value: String?): String? = value?.trim()?.takeIf { tag ->
             tag.length >= 2 && tag.first() == '"' && tag.last() == '"' &&
                 tag.substring(1, tag.length - 1).all { it.code == 0x21 || it.code in 0x23..0x7e || it.code in 0x80..0xff }

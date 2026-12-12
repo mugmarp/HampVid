@@ -355,4 +355,40 @@ class MediaSelectionTest {
         assertEquals("399", ranked[1].formatId)
         assertEquals("401", ranked[2].formatId)
     }
+
+    @Test
+    fun `selectDownloadSource excludes av01 adaptive MP4 from mux-av and falls back to progressive MP4`() {
+        val progressive360 = src(
+            uri = "https://cdn.example.com/prog360.mp4",
+            type = ContentType.PROGRESSIVE,
+            height = 360,
+            bitrate = 500_000L,
+            formatId = "18"
+        )
+        val adaptive2160Av1 = src(
+            uri = "https://cdn.example.com/v2160.mp4",
+            type = ContentType.ADAPTIVE_VIDEO,
+            codecs = listOf("av01.0.12M.08"),
+            height = 2160,
+            bitrate = 9_000_000L,
+            formatId = "401"
+        )
+        val mp4Audio = src(
+            uri = "https://cdn.example.com/audio.m4a",
+            type = ContentType.AUDIO,
+            mime = "audio/mp4",
+            codecs = listOf("mp4a.40.2"),
+            bitrate = 128_000L,
+            formatId = "140"
+        )
+
+        val selection = MediaSelection.selectDownloadSource(
+            sources = listOf(progressive360, adaptive2160Av1, mp4Audio),
+            format = DownloadFormat.MP4,
+            now = now
+        )
+        assertNotNull(selection)
+        assertFalse(selection!!.requiresMux)
+        assertEquals("18", selection.source.formatId)
+    }
 }

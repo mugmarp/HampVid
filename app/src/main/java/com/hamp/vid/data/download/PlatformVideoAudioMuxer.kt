@@ -34,18 +34,19 @@ object PlatformVideoAudioMuxer {
 
         try {
             videoExtractor.setDataSource(videoFile.path)
+            val compatibleVideoMimes = setOf("video/avc", "video/hevc", "video/mp4v-es")
             val videoIndex = (0 until videoExtractor.trackCount).firstOrNull { idx ->
-                videoExtractor.getTrackFormat(idx).getString(MediaFormat.KEY_MIME)?.startsWith("video/") == true
-            } ?: error("Downloaded video stream contains no compatible video track.")
+                videoExtractor.getTrackFormat(idx).getString(MediaFormat.KEY_MIME) == "video/avc"
+            } ?: (0 until videoExtractor.trackCount).firstOrNull { idx ->
+                videoExtractor.getTrackFormat(idx).getString(MediaFormat.KEY_MIME) in compatibleVideoMimes
+            } ?: error("Downloaded video stream has no MP4-muxable video track (H.264/HEVC).")
             val videoFormat = videoExtractor.getTrackFormat(videoIndex)
             videoExtractor.selectTrack(videoIndex)
 
             audioExtractor.setDataSource(audioFile.path)
             val audioIndex = (0 until audioExtractor.trackCount).firstOrNull { idx ->
                 audioExtractor.getTrackFormat(idx).getString(MediaFormat.KEY_MIME) == "audio/mp4a-latm"
-            } ?: (0 until audioExtractor.trackCount).firstOrNull { idx ->
-                audioExtractor.getTrackFormat(idx).getString(MediaFormat.KEY_MIME)?.startsWith("audio/") == true
-            } ?: error("Downloaded audio stream contains no compatible audio track.")
+            } ?: error("Downloaded audio stream contains no compatible AAC audio track for MP4 muxing.")
             val audioFormat = audioExtractor.getTrackFormat(audioIndex)
             audioExtractor.selectTrack(audioIndex)
 

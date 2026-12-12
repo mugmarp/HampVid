@@ -32,7 +32,8 @@ class NativeDownloadService : JobService() {
             jobFinished(params, true)
             return false
         }
-        notify(params, row, "Preparing download", true)
+        // Call setNotification synchronously on API 34+ without acquiring row locks or SQLite on the main thread.
+        postNotificationImmediate(params, row, "Preparing download", ongoing = true, work = work)
         executor.execute {
             work.thread = Thread.currentThread()
             var retry = false
@@ -51,7 +52,7 @@ class NativeDownloadService : JobService() {
                             retry = true
                             break
                         }
-                        notify(params, latestRow, "Waiting to retry", true)
+                        notify(params, latestRow, "Waiting to retry", ongoing = true, work = work)
                         if (delay > 0) Thread.sleep(delay)
                         if (work.stopped.get()) {
                             retry = false
@@ -63,8 +64,8 @@ class NativeDownloadService : JobService() {
                     try {
                         if (downloads.recoverPublication(id) { !work.stopped.get() }) {
                             when (downloads.store.row(id)?.status) {
-                                "completed" -> notify(params, latestRow, "Ready offline", false)
-                                "failed" -> notify(params, latestRow, "Recovered media needs retry in HampVid", false)
+                                "completed" -> notify(params, latestRow, "Ready offline", ongoing = false, work = work)
+                                "failed" -> notify(params, latestRow, "Recovered media needs retry in HampVid", ongoing = false, work = work)
                             }
                             return@execute
                         }
@@ -75,6 +76,7 @@ class NativeDownloadService : JobService() {
                             }
                             downloads.store.begin(id)
                         }
+                        downloads.notifyChanged()
                         runToken = current.run
                         ownedRun = current.run
                         val saved = current.checkpoint
@@ -127,7 +129,8 @@ class NativeDownloadService : JobService() {
                             checkpoint = { state ->
                                 latestVideoState = state
                                 downloads.store.checkpoint(id, current.run, state)
-                                notify(params, current, combinedProgressText(), true)
+                                downloads.notifyChanged()
+                                notify(params, current, combinedProgressText(), ongoing = true, work = work)
                             }
                         )
                         if (work.stopped.get()) throw TransferStopped()
@@ -162,7 +165,8 @@ class NativeDownloadService : JobService() {
                                 checkpoint = { audioState ->
                                     latestAudioState = audioState
                                     downloads.store.audioCheckpoint(id, current.run, audioState)
-                                    notify(params, current, combinedProgressText(), true)
+                                    downloads.notifyChanged()
+                                    notify(params, current, combinedProgressText(), ongoing = true, work = work)
                                 }
                             )
                             if (work.stopped.get()) throw TransferStopped()
@@ -176,8 +180,9 @@ class NativeDownloadService : JobService() {
                                 }
                                 downloads.store.state(id, "processing")
                             }
+                            downloads.notifyChanged()
                             val statusText = if (processing == "mux-av") "Muxing video and audio" else "Processing audio"
-                            notify(params, current, statusText, true)
+                            notify(params, current, statusText, ongoing = true, work = work)
                             val output = downloads.store.processed(current)
                             check(!output.exists() || output.delete()) { "Could not reset temporary media." }
                             if (processing == "mux-av") {
@@ -214,10 +219,11 @@ class NativeDownloadService : JobService() {
                             check(publish.renameTo(target)) { "Could not publish offline media." }
                             downloads.store.complete(id)
                         }
+                        downloads.notifyChanged()
                         downloads.store.part(current).delete()
                         downloads.store.audioPart(current).delete()
                         downloads.store.processed(current).delete()
-                        notify(params, current, "Ready offline", false)
+                        notify(params, current, "Ready offline", ongoing = false, work = work)
                     } catch (_: TransferStopped) {
                         // Control operations own state.
                     } catch (error: SourceRequired) {
@@ -228,7 +234,8 @@ class NativeDownloadService : JobService() {
                                     "needs-source",
                                     "Media link refused or expired (HTTP ${error.status}). Tap Retry to refresh."
                                 )
-                                notify(params, latestRow, "Open HampVid to refresh the media link", false)
+                                downloads.notifyChanged()
+                                notify(params, latestRow, "Open HampVid to refresh the media link", ongoing = false, work = work)
                             }
                         }
                     } catch (error: NetworkFailure) {
@@ -266,14 +273,16 @@ class NativeDownloadService : JobService() {
                                         )
                                     }
                                 )
-                                notify(params, latestRow, if (retry) "Waiting to retry" else "Tap Retry in HampVid", retry)
+                                downloads.notifyChanged()
+                                notify(params, latestRow, if (retry) "Waiting to retry" else "Tap Retry in HampVid", ongoing = retry, work = work)
                             }
                         }
                     } catch (_: Exception) {
                         downloads.lock(latestRow.name).withLockValue {
                             if (!work.stopped.get() && downloads.store.owns(id, runToken)) {
                                 downloads.store.state(id, "failed", "Storage or media validation failed. Tap Retry.")
-                                notify(params, latestRow, "Download needs attention in HampVid", false)
+                                downloads.notifyChanged()
+                                notify(params, latestRow, "Download needs attention in HampVid", ongoing = false, work = work)
                             }
                         }
                     }
@@ -286,12 +295,18 @@ class NativeDownloadService : JobService() {
                 downloads.running.remove(id, work)
                 work.done.countDown()
                 Thread.interrupted()
-                main.post { downloads.dismissStoppedNotification(id) }
+                controlExecutor.execute {
+                    downloads.dismissStoppedNotification(id)
+                    if (!work.osStopped && retry) {
+                        downloads.requeue(id, ownedRun)
+                    } else {
+                        downloads.notifyChanged()
+                    }
+                }
                 if (!work.osStopped) {
                     main.post {
                         Log.i("HampVidDownload", "job=$id wantsReschedule=$retry")
                         jobFinished(params, retry)
-                        if (retry) main.post { downloads.requeue(id, ownedRun) }
                     }
                 }
             }
@@ -320,12 +335,13 @@ class NativeDownloadService : JobService() {
                 }
                 downloads.store.state(id, status, "Android will continue when constraints allow.")
             }
+            downloads.notifyChanged()
             work?.osStopped = true
             work?.stop()
             if (resume && work != null) {
-                executor.execute {
+                controlExecutor.execute {
                     if (work.done.await(30, TimeUnit.SECONDS)) {
-                        main.post { downloads.requeue(id, current.run) }
+                        downloads.requeue(id, current.run)
                     }
                 }
             }
@@ -333,14 +349,20 @@ class NativeDownloadService : JobService() {
         }
     }
 
-    private fun notify(params: JobParameters, row: DownloadRow, text: String, ongoing: Boolean) {
-        if (Build.VERSION.SDK_INT < 34) return
-        val owner = downloads.store.row(row.id) ?: return
-        val manager = getSystemService(NotificationManager::class.java)
-        manager.createNotificationChannel(
-            NotificationChannel("hampvid-downloads", "Downloads", NotificationManager.IMPORTANCE_LOW)
-        )
-        val open = packageManager.getLaunchIntentForPackage(packageName) ?: return
+    private fun ensureNotificationChannel() {
+        if (Build.VERSION.SDK_INT < 26 || channelCreated) return
+        synchronized(channelLock) {
+            if (channelCreated) return
+            getSystemService(NotificationManager::class.java)?.createNotificationChannel(
+                NotificationChannel("hampvid-downloads", "Downloads", NotificationManager.IMPORTANCE_LOW)
+            )
+            channelCreated = true
+        }
+    }
+
+    private fun buildNotification(row: DownloadRow, text: String, ongoing: Boolean): Notification? {
+        ensureNotificationChannel()
+        val open = packageManager.getLaunchIntentForPackage(packageName) ?: return null
         val intent = PendingIntent.getActivity(
             this,
             row.id,
@@ -353,7 +375,7 @@ class NativeDownloadService : JobService() {
             Intent(this, DownloadControlReceiver::class.java).putExtra("id", row.id),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
-        val notification = Notification.Builder(this, "hampvid-downloads")
+        return Notification.Builder(this, "hampvid-downloads")
             .setSmallIcon(android.R.drawable.stat_sys_download)
             .setContentTitle(row.data.optJSONObject("catalogue")?.optString("title")?.take(120) ?: "HampVid download")
             .setContentText(text)
@@ -363,27 +385,60 @@ class NativeDownloadService : JobService() {
                 if (ongoing) addAction(Notification.Action.Builder(null, "Pause", pause).build())
             }
             .build()
+    }
+
+    private fun postNotificationImmediate(
+        params: JobParameters,
+        row: DownloadRow,
+        text: String,
+        ongoing: Boolean,
+        work: RunningTransfer
+    ) {
+        if (Build.VERSION.SDK_INT < 34) return
+        if (work.stopped.get() || work.osStopped || downloads.running[row.id] !== work) return
+        val notification = buildNotification(row, text, ongoing) ?: return
+        val endPolicy = if (ongoing) JOB_END_NOTIFICATION_POLICY_REMOVE else JOB_END_NOTIFICATION_POLICY_DETACH
+        try {
+            setNotification(params, 900000 + row.id, notification, endPolicy)
+        } catch (_: Exception) {
+            Log.w("HampVidDownload", "Initial download notification could not be registered")
+        }
+    }
+
+    private fun notify(
+        params: JobParameters,
+        row: DownloadRow,
+        text: String,
+        ongoing: Boolean,
+        work: RunningTransfer
+    ) {
+        if (Build.VERSION.SDK_INT < 34) return
+        // Verify latest DB ownership on the calling background worker thread (never on the main thread).
+        val latest = downloads.lock(row.name).withLockValue {
+            downloads.store.row(row.id)
+        } ?: return
+        if (ongoing && latest.status !in NativeDownloads.ACTIVE_STATUSES) return
+        val notification = buildNotification(latest, text, ongoing) ?: return
+        val endPolicy = if (ongoing) JOB_END_NOTIFICATION_POLICY_REMOVE else JOB_END_NOTIFICATION_POLICY_DETACH
 
         main.post {
-            downloads.lock(row.name).withLockValue {
-                val latest = downloads.store.row(row.id) ?: return@withLockValue
-                if (latest.run != owner.run || latest.status != owner.status) return@withLockValue
-                if (ongoing && latest.status !in listOf(
-                        "queued", "downloading", "retrying", "processing", "publishing", "waiting-network"
-                    )
-                ) return@withLockValue
-                val endPolicy = if (ongoing) JOB_END_NOTIFICATION_POLICY_REMOVE else JOB_END_NOTIFICATION_POLICY_DETACH
-                try {
-                    setNotification(params, 900000 + row.id, notification, endPolicy)
-                } catch (_: Exception) {
-                    Log.w("HampVidDownload", "Download notification could not be registered")
-                }
+            if (work.stopped.get() || work.osStopped) return@post
+            if (ongoing && downloads.running[row.id] !== work) return@post
+            try {
+                setNotification(params, 900000 + row.id, notification, endPolicy)
+            } catch (_: Exception) {
+                Log.w("HampVidDownload", "Download notification could not be registered")
             }
         }
     }
 
     companion object {
-        private val executor = Executors.newCachedThreadPool()
+        private val executor = Executors.newFixedThreadPool(3)
+        internal val controlExecutor = Executors.newSingleThreadExecutor()
+        private val channelLock = Any()
+
+        @Volatile
+        private var channelCreated = false
     }
 }
 
@@ -392,14 +447,11 @@ class DownloadControlReceiver : BroadcastReceiver() {
         val id = intent.getIntExtra("id", -1)
         if (id < 0) return
         val pending = goAsync()
-        Executors.newSingleThreadExecutor().apply {
-            execute {
-                try {
-                    NativeDownloads.get(context).requestPause(id)
-                } finally {
-                    pending.finish()
-                    shutdown()
-                }
+        NativeDownloadService.controlExecutor.execute {
+            try {
+                NativeDownloads.get(context).requestPause(id)
+            } finally {
+                pending.finish()
             }
         }
     }

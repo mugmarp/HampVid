@@ -38,8 +38,8 @@ class AndroidBotGuardPoTokenProvider(
     private class BotGuardExecutionLimitError(message: String) : Error(message)
 
     private class BoundedRhinoContextFactory(
-        private val maxInstructions: Long = 500_000_000L,
-        private val timeoutMs: Long = 25_000L
+        private val maxInstructions: Long = 1_500_000_000L,
+        private val timeoutMs: Long = 26_000L
     ) : RhinoContextFactory() {
         private class TimedContext(factory: RhinoContextFactory) : RhinoContext(factory) {
             val startedAtMs: Long = System.currentTimeMillis()
@@ -55,17 +55,18 @@ class AndroidBotGuardPoTokenProvider(
         override fun observeInstructionCount(cx: RhinoContext, instructionCount: Int) {
             val timed = cx as? TimedContext ?: return
             timed.instructions += instructionCount
-            if (timed.instructions > maxInstructions ||
-                System.currentTimeMillis() - timed.startedAtMs > timeoutMs
-            ) {
-                throw BotGuardExecutionLimitError("BotGuard Rhino JS evaluation exceeded safety budget.")
+            if (timed.instructions > maxInstructions) {
+                throw BotGuardExecutionLimitError("BotGuard Rhino JS exceeded instruction budget.")
+            }
+            if (System.currentTimeMillis() - timed.startedAtMs > timeoutMs) {
+                throw BotGuardExecutionLimitError("BotGuard Rhino JS exceeded time budget.")
             }
         }
     }
 
     private inline fun <T> withBoundedRhinoContext(
-        timeoutMs: Long = 25_000L,
-        maxInstructions: Long = 500_000_000L,
+        timeoutMs: Long = 26_000L,
+        maxInstructions: Long = 1_500_000_000L,
         block: (RhinoContext) -> T
     ): T {
         val cx = BoundedRhinoContextFactory(maxInstructions, timeoutMs).enterContext()
@@ -437,7 +438,7 @@ class AndroidBotGuardPoTokenProvider(
         language: String,
         region: String
     ): RhinoRuntime = withContext(Dispatchers.Default) {
-        withBoundedRhinoContext(timeoutMs = 15_000L, maxInstructions = 250_000_000L) { cx ->
+        withBoundedRhinoContext(timeoutMs = 20_000L, maxInstructions = 750_000_000L) { cx ->
             val scope = cx.initStandardObjects()
             val runtime = RhinoRuntime(scope)
             ScriptableObject.putProperty(scope, "__hampHost", RhinoContext.javaToJS(runtime, scope))
@@ -766,7 +767,7 @@ class AndroidBotGuardPoTokenProvider(
         runtime: RhinoRuntime,
         challenge: BgChallenge
     ): Pair<String, Boolean> = withContext(Dispatchers.Default) {
-        withBoundedRhinoContext(timeoutMs = 26_000L, maxInstructions = 500_000_000L) { cx ->
+        withBoundedRhinoContext(timeoutMs = 26_000L, maxInstructions = 1_500_000_000L) { cx ->
             val scope = runtime.scope
             ScriptableObject.deleteProperty(scope, "__hampSnapshotDone")
             ScriptableObject.deleteProperty(scope, "__hampSnapshotResp")

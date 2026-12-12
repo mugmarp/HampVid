@@ -453,4 +453,137 @@ class TransferAndStoreTest {
             serverThread.join(1000)
         }
     }
+
+    @Test
+    fun `TransferEngine resumes without ETag when Content-Range total matches and across 302 CDN redirect`() {
+        val fullPayload = ByteArray(12_288) { idx -> ((idx * 13 + 5) and 0xFF).toByte() }
+        val edgeServer = ServerSocket(0, 10, InetAddress.getByName("127.0.0.1"))
+        val redirectServer = ServerSocket(0, 10, InetAddress.getByName("127.0.0.1"))
+        val redirectorAttempt = AtomicInteger(0)
+
+        val edgeThread = thread(isDaemon = true) {
+            while (!edgeServer.isClosed) {
+                val socket = try {
+                    edgeServer.accept()
+                } catch (_: Exception) {
+                    break
+                }
+                socket.use { s ->
+                    val reader = s.getInputStream().bufferedReader()
+                    reader.readLine() ?: return@use
+                    val headers = mutableMapOf<String, String>()
+                    while (true) {
+                        val line = reader.readLine() ?: break
+                        if (line.isEmpty()) break
+                        val colon = line.indexOf(':')
+                        if (colon > 0) {
+                            headers[line.substring(0, colon).trim().lowercase()] = line.substring(colon + 1).trim()
+                        }
+                    }
+                    val range = headers["range"] ?: ""
+                    val start = Regex("bytes=(\\d+)-").find(range)?.groupValues?.get(1)?.toInt() ?: 0
+                    val end = fullPayload.size - 1
+                    val chunk = fullPayload.size - start
+                    val out = s.getOutputStream()
+                    // Omit ETag and Last-Modified completely (simulating CDN edge without validators)
+                    val hdr = buildString {
+                        append("HTTP/1.1 206 Partial Content\r\n")
+                        append("Content-Type: video/mp4\r\n")
+                        append("Content-Range: bytes $start-$end/${fullPayload.size}\r\n")
+                        append("Content-Length: $chunk\r\n")
+                        append("Connection: close\r\n\r\n")
+                    }
+                    out.write(hdr.toByteArray(Charsets.US_ASCII))
+                    out.write(fullPayload, start, chunk)
+                    out.flush()
+                }
+            }
+        }
+
+        val redirectThread = thread(isDaemon = true) {
+            while (!redirectServer.isClosed) {
+                val socket = try {
+                    redirectServer.accept()
+                } catch (_: Exception) {
+                    break
+                }
+                socket.use { s ->
+                    val reader = s.getInputStream().bufferedReader()
+                    reader.readLine() ?: return@use
+                    while (true) {
+                        val line = reader.readLine() ?: break
+                        if (line.isEmpty()) break
+                    }
+                    val out = s.getOutputStream()
+                    if (redirectorAttempt.getAndIncrement() == 0) {
+                        // First request drops after 4096 bytes with NO ETag/Last-Modified
+                        val hdr = buildString {
+                            append("HTTP/1.1 200 OK\r\n")
+                            append("Content-Type: video/mp4\r\n")
+                            append("Content-Length: ${fullPayload.size}\r\n")
+                            append("Connection: close\r\n\r\n")
+                        }
+                        out.write(hdr.toByteArray(Charsets.US_ASCII))
+                        out.write(fullPayload, 0, 4096)
+                        out.flush()
+                    } else {
+                        // Second request redirects to a different host (localhost -> 127.0.0.1)
+                        val hdr = buildString {
+                            append("HTTP/1.1 302 Found\r\n")
+                            append("Location: http://127.0.0.1:${edgeServer.localPort}/edge.mp4\r\n")
+                            append("Content-Length: 0\r\n")
+                            append("Connection: close\r\n\r\n")
+                        }
+                        out.write(hdr.toByteArray(Charsets.US_ASCII))
+                        out.flush()
+                    }
+                }
+            }
+        }
+
+        try {
+            val engine = TransferEngine()
+            val partFile = File.createTempFile("redirect_resume", ".part").apply { deleteOnExit() }
+            var saved = TransferCheckpoint()
+
+            assertThrows(NetworkFailure::class.java) {
+                engine.transfer(
+                    source = TransferSource(
+                        url = "http://localhost:${redirectServer.localPort}/video.mp4",
+                        headers = emptyMap(),
+                        expectedBytes = fullPayload.size.toLong(),
+                        mime = "video/mp4"
+                    ),
+                    file = partFile,
+                    saved = saved,
+                    active = { true },
+                    checkpoint = { saved = it }
+                )
+            }
+            assertEquals(4096L, saved.bytes)
+            assertEquals(fullPayload.size.toLong(), saved.total)
+            assertNull(saved.etag)
+
+            val done = engine.transfer(
+                source = TransferSource(
+                    url = "http://localhost:${redirectServer.localPort}/video.mp4",
+                    headers = emptyMap(),
+                    expectedBytes = fullPayload.size.toLong(),
+                    mime = "video/mp4"
+                ),
+                file = partFile,
+                saved = saved,
+                active = { true },
+                checkpoint = { saved = it }
+            )
+            assertEquals(fullPayload.size.toLong(), done.bytes)
+            assertEquals(fullPayload.size.toLong(), done.total)
+            assertTrue(fullPayload.contentEquals(partFile.readBytes()))
+        } finally {
+            redirectServer.close()
+            edgeServer.close()
+            redirectThread.join(1000)
+            edgeThread.join(1000)
+        }
+    }
 }
