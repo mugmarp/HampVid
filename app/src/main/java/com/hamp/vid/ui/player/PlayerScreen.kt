@@ -25,16 +25,22 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.displayCutoutPadding
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -69,8 +75,10 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.movableContentOf
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
@@ -121,10 +129,45 @@ import androidx.media3.ui.PlayerView
 import coil.compose.AsyncImage
 import com.hamp.vid.domain.LiveState
 import com.hamp.vid.domain.LiveVideo
+import com.hamp.vid.domain.MediaSelection
 import com.hamp.vid.domain.PlaybackSource
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+
+@Immutable
+private data class VideoContainerProps(
+    val state: PlayerUiState,
+    val activeSource: PlaybackSource?,
+    val exoPlayer: ExoPlayer,
+    val activity: Activity?,
+    val audioManager: AudioManager?,
+    val posterVisible: Boolean,
+    val showControls: Boolean,
+    val isPlaying: Boolean,
+    val isBuffering: Boolean,
+    val displayedPositionMs: Long,
+    val durationMs: Long,
+    val brightness: Float,
+    val captionText: String,
+    val hudOverlay: Pair<ImageVector, String>?,
+    val onToggleControls: () -> Unit,
+    val onBackOrExitFullscreen: () -> Unit,
+    val onToggleAspectRatio: () -> Unit,
+    val onToggleFullscreen: () -> Unit,
+    val onOpenCaptions: () -> Unit,
+    val onOpenSpeed: () -> Unit,
+    val onOpenQuality: () -> Unit,
+    val onPlayOnline: () -> Unit,
+    val onRetryDetails: () -> Unit,
+    val onPlayPause: () -> Unit,
+    val onSeekBy: (Long) -> Unit,
+    val onScrubChange: (Long) -> Unit,
+    val onScrubFinish: () -> Unit,
+    val onAdjustBrightness: (Float) -> Unit,
+    val onSyncVolumeStart: () -> Unit,
+    val onAdjustVolume: (Float) -> Unit
+)
 
 @OptIn(UnstableApi::class)
 @Composable
@@ -178,6 +221,7 @@ fun PlayerScreen(
     var restorePending by remember { mutableStateOf(viewModel.savedPositionMs > 0L) }
 
     val currentPlaybackSpeed by rememberUpdatedState(state.playbackSpeed)
+    val currentIsScrubbing by rememberUpdatedState(isScrubbing)
 
     var brightness by remember(activity) {
         val current = activity?.window?.attributes?.screenBrightness
@@ -250,8 +294,22 @@ fun PlayerScreen(
                 isPlaying = playing
             }
 
+            override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+                shouldAutoPlay = playWhenReady
+            }
+
             override fun onRenderedFirstFrame() {
                 posterVisible = false
+            }
+
+            override fun onPositionDiscontinuity(
+                oldPosition: Player.PositionInfo,
+                newPosition: Player.PositionInfo,
+                reason: Int
+            ) {
+                if (!currentIsScrubbing) {
+                    currentPositionMs = newPosition.positionMs.coerceAtLeast(0L)
+                }
             }
 
             override fun onPlaybackStateChanged(playbackState: Int) {
@@ -266,14 +324,15 @@ fun PlayerScreen(
                             pendingRestorePositionMs
                         }
                         exoPlayer.seekTo(target)
+                        currentPositionMs = target
                         restorePending = false
-                    } else if (restorePending) {
-                        restorePending = false
+                    } else {
+                        if (restorePending) restorePending = false
+                        if (!currentIsScrubbing) {
+                            currentPositionMs = exoPlayer.currentPosition.coerceAtLeast(0L)
+                        }
                     }
                     exoPlayer.setPlaybackSpeed(currentPlaybackSpeed)
-                    if (shouldAutoPlay) {
-                        exoPlayer.play()
-                    }
                 }
             }
 
@@ -403,21 +462,19 @@ fun PlayerScreen(
         exoPlayer.prepare()
     }
 
-    // Periodic time & caption sync (skip position overwrite while scrubbing)
-    LaunchedEffect(exoPlayer, activeSource?.uri) {
-        while (isActive) {
-            if (exoPlayer.playbackState == Player.STATE_READY || exoPlayer.isPlaying) {
-                val pos = exoPlayer.currentPosition.coerceAtLeast(0L)
-                val rawDur = exoPlayer.duration
-                val dur = if (rawDur != C.TIME_UNSET && rawDur > 0L) rawDur else 0L
-                if (!isScrubbing) {
-                    currentPositionMs = pos
-                }
-                if (dur > 0L) {
-                    durationMs = dur
-                    if (!exoPlayer.isCurrentMediaItemLive) {
-                        viewModel.recordProgress(pos, dur)
-                    }
+    // Periodic time & caption sync ONLY while actively playing
+    LaunchedEffect(exoPlayer, activeSource?.uri, isPlaying) {
+        while (isActive && isPlaying) {
+            val pos = exoPlayer.currentPosition.coerceAtLeast(0L)
+            val rawDur = exoPlayer.duration
+            val dur = if (rawDur != C.TIME_UNSET && rawDur > 0L) rawDur else 0L
+            if (!isScrubbing) {
+                currentPositionMs = pos
+            }
+            if (dur > 0L) {
+                durationMs = dur
+                if (!exoPlayer.isCurrentMediaItemLive) {
+                    viewModel.recordProgress(pos, dur)
                 }
             }
             delay(250L)
@@ -464,6 +521,111 @@ fun PlayerScreen(
         if (isDownloaded) showDownloadedOptionsDialog = true else showDownloadSheet = true
     }
 
+    val videoProps = VideoContainerProps(
+        state = state,
+        activeSource = activeSource,
+        exoPlayer = exoPlayer,
+        activity = activity,
+        audioManager = audioManager,
+        posterVisible = posterVisible,
+        showControls = showControls,
+        isPlaying = isPlaying,
+        isBuffering = isBuffering,
+        displayedPositionMs = displayedPositionMs,
+        durationMs = durationMs,
+        brightness = brightness,
+        captionText = captionText,
+        hudOverlay = hudOverlay,
+        onToggleControls = { showControls = !showControls },
+        onBackOrExitFullscreen = {
+            if (state.isFullscreen) viewModel.setFullscreen(false) else onBack()
+        },
+        onToggleAspectRatio = {
+            val nextFill = viewModel.toggleFillScreen()
+            triggerHud(
+                Icons.Outlined.AspectRatio,
+                if (nextFill) "Fill screen" else "Fit to screen"
+            )
+        },
+        onToggleFullscreen = { viewModel.toggleFullscreen() },
+        onOpenCaptions = { showCaptionsSheet = true },
+        onOpenSpeed = { showSpeedSheet = true },
+        onOpenQuality = { showQualitySheet = true },
+        onPlayOnline = onPlayOnline,
+        onRetryDetails = {
+            shouldAutoPlay = true
+            exoPlayer.playWhenReady = true
+            viewModel.retryDetails()
+        },
+        onPlayPause = {
+            if (exoPlayer.isPlaying) {
+                shouldAutoPlay = false
+                exoPlayer.pause()
+            } else {
+                shouldAutoPlay = true
+                exoPlayer.play()
+            }
+        },
+        onSeekBy = { deltaMs ->
+            val cur = exoPlayer.currentPosition.coerceAtLeast(0L)
+            val maxDur = exoPlayer.duration.takeIf { it > 0L } ?: Long.MAX_VALUE
+            val nextPos = (cur + deltaMs).coerceIn(0L, maxDur)
+            exoPlayer.seekTo(nextPos)
+            currentPositionMs = nextPos
+            if (deltaMs < 0) {
+                triggerHud(Icons.Filled.FastRewind, "-10s")
+            } else {
+                triggerHud(Icons.Filled.FastForward, "+10s")
+            }
+        },
+        onScrubChange = { target ->
+            isScrubbing = true
+            scrubPositionMs = target
+        },
+        onScrubFinish = {
+            exoPlayer.seekTo(scrubPositionMs)
+            currentPositionMs = scrubPositionMs
+            isScrubbing = false
+        },
+        onAdjustBrightness = { delta ->
+            brightness = (brightness + delta).coerceIn(0.05f, 1.0f)
+            activity?.window?.let { win ->
+                val attrs = win.attributes
+                attrs.screenBrightness = brightness
+                win.attributes = attrs
+            }
+            triggerHud(
+                Icons.Outlined.BrightnessHigh,
+                "Brightness: ${Math.round(brightness * 100)}%"
+            )
+        },
+        onSyncVolumeStart = {
+            audioManager?.let { am ->
+                val maxVol = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
+                volume = (am.getStreamVolume(AudioManager.STREAM_MUSIC).toFloat() / maxVol.toFloat()).coerceIn(0f, 1f)
+            }
+        },
+        onAdjustVolume = { delta ->
+            volume = (volume + delta).coerceIn(0f, 1f)
+            audioManager?.let { am ->
+                val maxVol = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
+                val targetVol = Math.round(volume * maxVol).coerceIn(0, maxVol)
+                am.setStreamVolume(AudioManager.STREAM_MUSIC, targetVol, 0)
+            }
+            triggerHud(
+                Icons.AutoMirrored.Filled.VolumeUp,
+                "Volume: ${Math.round(volume * 100)}%"
+            )
+        }
+    )
+
+    // Preserve AndroidView(PlayerView) surface across fullscreen and rotation transitions
+    val movableVideoSurface = remember {
+        movableContentOf<Modifier, VideoContainerProps> { boxMod, props ->
+            PlayerVideoContainer(modifier = boxMod, props = props)
+        }
+    }
+
     Scaffold(
         modifier = modifier.fillMaxSize(),
         containerColor = MaterialTheme.colorScheme.background,
@@ -473,133 +635,22 @@ fun PlayerScreen(
             val isWideLandscape = !state.isFullscreen && maxWidth >= 600.dp && maxWidth > maxHeight
             val wideMaxHeight = maxHeight
 
-            val videoBoxModifier = when {
-                state.isFullscreen -> Modifier
-                    .fillMaxSize()
-                    .background(Color.Black)
-                isWideLandscape -> Modifier
-                    .fillMaxWidth()
-                    .background(Color.Black)
-                    .statusBarsPadding()
-                    .heightIn(max = (wideMaxHeight * 0.72f).coerceAtLeast(180.dp))
-                    .aspectRatio(16f / 9f)
-                else -> Modifier
-                    .fillMaxWidth()
-                    .background(Color.Black)
-                    .statusBarsPadding()
-                    .aspectRatio(16f / 9f)
-            }
-
-            val videoSurface: @Composable (Modifier) -> Unit = { boxModifier ->
-                PlayerVideoContainer(
-                    modifier = boxModifier,
-                    state = state,
-                    activeSource = activeSource,
-                    exoPlayer = exoPlayer,
-                    activity = activity,
-                    audioManager = audioManager,
-                    posterVisible = posterVisible,
-                    showControls = showControls,
-                    isPlaying = isPlaying,
-                    isBuffering = isBuffering,
-                    displayedPositionMs = displayedPositionMs,
-                    durationMs = durationMs,
-                    brightness = brightness,
-                    volume = volume,
-                    captionText = captionText,
-                    hudOverlay = hudOverlay,
-                    onToggleControls = { showControls = !showControls },
-                    onBackOrExitFullscreen = {
-                        if (state.isFullscreen) viewModel.setFullscreen(false) else onBack()
-                    },
-                    onToggleAspectRatio = {
-                        val nextFill = viewModel.toggleFillScreen()
-                        triggerHud(
-                            Icons.Outlined.AspectRatio,
-                            if (nextFill) "Fill screen" else "Fit to screen"
-                        )
-                    },
-                    onToggleFullscreen = { viewModel.toggleFullscreen() },
-                    onOpenCaptions = { showCaptionsSheet = true },
-                    onOpenSpeed = { showSpeedSheet = true },
-                    onOpenQuality = { showQualitySheet = true },
-                    onPlayOnline = onPlayOnline,
-                    onRetryDetails = {
-                        shouldAutoPlay = true
-                        viewModel.retryDetails()
-                    },
-                    onPlayPause = {
-                        if (exoPlayer.isPlaying) {
-                            shouldAutoPlay = false
-                            exoPlayer.pause()
-                        } else {
-                            shouldAutoPlay = true
-                            exoPlayer.play()
-                        }
-                    },
-                    onSeekBy = { deltaMs ->
-                        val cur = exoPlayer.currentPosition.coerceAtLeast(0L)
-                        val maxDur = exoPlayer.duration.takeIf { it > 0L } ?: Long.MAX_VALUE
-                        val nextPos = (cur + deltaMs).coerceIn(0L, maxDur)
-                        exoPlayer.seekTo(nextPos)
-                        currentPositionMs = nextPos
-                        if (deltaMs < 0) {
-                            triggerHud(Icons.Filled.FastRewind, "-10s")
-                        } else {
-                            triggerHud(Icons.Filled.FastForward, "+10s")
-                        }
-                    },
-                    onScrubChange = { target ->
-                        isScrubbing = true
-                        scrubPositionMs = target
-                    },
-                    onScrubFinish = {
-                        exoPlayer.seekTo(scrubPositionMs)
-                        currentPositionMs = scrubPositionMs
-                        isScrubbing = false
-                    },
-                    onAdjustBrightness = { delta ->
-                        brightness = (brightness + delta).coerceIn(0.05f, 1.0f)
-                        activity?.window?.let { win ->
-                            val attrs = win.attributes
-                            attrs.screenBrightness = brightness
-                            win.attributes = attrs
-                        }
-                        triggerHud(
-                            Icons.Outlined.BrightnessHigh,
-                            "Brightness: ${Math.round(brightness * 100)}%"
-                        )
-                    },
-                    onSyncVolumeStart = {
-                        audioManager?.let { am ->
-                            val maxVol = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
-                            volume = (am.getStreamVolume(AudioManager.STREAM_MUSIC).toFloat() / maxVol.toFloat()).coerceIn(0f, 1f)
-                        }
-                    },
-                    onAdjustVolume = { delta ->
-                        volume = (volume + delta).coerceIn(0f, 1f)
-                        audioManager?.let { am ->
-                            val maxVol = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
-                            val targetVol = Math.round(volume * maxVol).coerceIn(0, maxVol)
-                            am.setStreamVolume(AudioManager.STREAM_MUSIC, targetVol, 0)
-                        }
-                        triggerHud(
-                            Icons.AutoMirrored.Filled.VolumeUp,
-                            "Volume: ${Math.round(volume * 100)}%"
-                        )
-                    }
-                )
-            }
-
             when {
                 state.isFullscreen -> {
-                    videoSurface(videoBoxModifier)
+                    movableVideoSurface(
+                        Modifier
+                            .fillMaxSize()
+                            .background(Color.Black),
+                        videoProps
+                    )
                 }
                 isWideLandscape -> {
                     Row(
                         modifier = Modifier
                             .fillMaxSize()
-                            .padding(bottom = innerPadding.calculateBottomPadding())
+                            .windowInsetsPadding(
+                                WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom)
+                            )
                     ) {
                         Column(
                             modifier = Modifier
@@ -607,7 +658,20 @@ fun PlayerScreen(
                                 .fillMaxHeight()
                                 .verticalScroll(rememberScrollState())
                         ) {
-                            videoSurface(videoBoxModifier)
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .background(Color.Black)
+                                    .statusBarsPadding(),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                movableVideoSurface(
+                                    Modifier
+                                        .heightIn(max = (wideMaxHeight * 0.72f).coerceAtLeast(180.dp))
+                                        .aspectRatio(16f / 9f, matchHeightConstraintsFirst = true),
+                                    videoProps
+                                )
+                            }
                             VideoInfoBlock(
                                 state = state,
                                 isSubscribed = isSubscribed,
@@ -641,6 +705,7 @@ fun PlayerScreen(
                                 onRetryDetails = { viewModel.retryDetails() },
                                 onRetryStreamError = {
                                     shouldAutoPlay = true
+                                    exoPlayer.playWhenReady = true
                                     viewModel.retryDetails()
                                 },
                                 onPlayOnline = onPlayOnline,
@@ -658,7 +723,14 @@ fun PlayerScreen(
                             .fillMaxSize()
                             .padding(bottom = innerPadding.calculateBottomPadding())
                     ) {
-                        videoSurface(videoBoxModifier)
+                        movableVideoSurface(
+                            Modifier
+                                .fillMaxWidth()
+                                .background(Color.Black)
+                                .statusBarsPadding()
+                                .aspectRatio(16f / 9f),
+                            videoProps
+                        )
                         Box(
                             modifier = Modifier.fillMaxSize(),
                             contentAlignment = Alignment.TopCenter
@@ -698,6 +770,7 @@ fun PlayerScreen(
                                     onRetryDetails = { viewModel.retryDetails() },
                                     onRetryStreamError = {
                                         shouldAutoPlay = true
+                                        exoPlayer.playWhenReady = true
                                         viewModel.retryDetails()
                                     },
                                     onPlayOnline = onPlayOnline,
@@ -734,10 +807,15 @@ fun PlayerScreen(
         showQualitySheet = showQualitySheet,
         onDismissQualitySheet = { showQualitySheet = false },
         onSelectQuality = { idx, label ->
-            val pos = exoPlayer.currentPosition
-            if (pos >= 0L) {
-                pendingRestorePositionMs = pos
-                restorePending = true
+            val chosen = state.allCandidates.getOrNull(idx)
+            val needsReload = idx != state.candidateIndex ||
+                (!state.offlineOnly && chosen != null && !MediaSelection.isFreshRemoteSource(chosen))
+            if (needsReload) {
+                val pos = exoPlayer.currentPosition
+                if (pos >= 0L) {
+                    pendingRestorePositionMs = pos
+                    restorePending = true
+                }
             }
             viewModel.selectCandidate(idx)
             triggerHud(Icons.Filled.Videocam, label)
@@ -753,38 +831,15 @@ fun PlayerScreen(
 @Composable
 private fun PlayerVideoContainer(
     modifier: Modifier,
-    state: PlayerUiState,
-    activeSource: PlaybackSource?,
-    exoPlayer: ExoPlayer,
-    activity: Activity?,
-    audioManager: AudioManager?,
-    posterVisible: Boolean,
-    showControls: Boolean,
-    isPlaying: Boolean,
-    isBuffering: Boolean,
-    displayedPositionMs: Long,
-    durationMs: Long,
-    brightness: Float,
-    volume: Float,
-    captionText: String,
-    hudOverlay: Pair<ImageVector, String>?,
-    onToggleControls: () -> Unit,
-    onBackOrExitFullscreen: () -> Unit,
-    onToggleAspectRatio: () -> Unit,
-    onToggleFullscreen: () -> Unit,
-    onOpenCaptions: () -> Unit,
-    onOpenSpeed: () -> Unit,
-    onOpenQuality: () -> Unit,
-    onPlayOnline: () -> Unit,
-    onRetryDetails: () -> Unit,
-    onPlayPause: () -> Unit,
-    onSeekBy: (Long) -> Unit,
-    onScrubChange: (Long) -> Unit,
-    onScrubFinish: () -> Unit,
-    onAdjustBrightness: (Float) -> Unit,
-    onSyncVolumeStart: () -> Unit,
-    onAdjustVolume: (Float) -> Unit
+    props: VideoContainerProps
 ) {
+    val state = props.state
+    val activeSource = props.activeSource
+    val exoPlayer = props.exoPlayer
+    val activity = props.activity
+    val audioManager = props.audioManager
+    val controlsCutoutPadding = if (state.isFullscreen) Modifier.displayCutoutPadding() else Modifier
+
     BoxWithConstraints(modifier = modifier) {
         val playerWidthPx = constraints.maxWidth.toFloat().coerceAtLeast(1f)
         val playerHeightPx = constraints.maxHeight.toFloat().coerceAtLeast(1f)
@@ -813,7 +868,7 @@ private fun PlayerVideoContainer(
             )
         }
 
-        if ((!showNativeVideo || posterVisible) && state.thumbnail.isNotBlank()) {
+        if ((!showNativeVideo || props.posterVisible) && state.thumbnail.isNotBlank()) {
             AsyncImage(
                 model = state.thumbnail,
                 contentDescription = state.title,
@@ -839,11 +894,11 @@ private fun PlayerVideoContainer(
         )
 
         // Software brightness overlay fallback when no window is attached
-        if (activity == null && brightness < 1.0f) {
+        if (activity == null && props.brightness < 1.0f) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .background(Color.Black.copy(alpha = (1.0f - brightness).coerceIn(0f, 0.9f)))
+                    .background(Color.Black.copy(alpha = (1.0f - props.brightness).coerceIn(0f, 0.9f)))
             )
         }
 
@@ -853,13 +908,13 @@ private fun PlayerVideoContainer(
                 .fillMaxSize()
                 .pointerInput(playerWidthPx, showNativeVideo) {
                     detectTapGestures(
-                        onTap = { onToggleControls() },
+                        onTap = { props.onToggleControls() },
                         onDoubleTap = { offset ->
                             if (!showNativeVideo) return@detectTapGestures
                             if (offset.x < playerWidthPx * 0.4f) {
-                                onSeekBy(-10_000L)
+                                props.onSeekBy(-10_000L)
                             } else if (offset.x > playerWidthPx * 0.6f) {
-                                onSeekBy(10_000L)
+                                props.onSeekBy(10_000L)
                             }
                         }
                     )
@@ -869,14 +924,14 @@ private fun PlayerVideoContainer(
                     detectVerticalDragGestures(
                         onDragStart = { startOffset ->
                             startX = startOffset.x
-                            onSyncVolumeStart()
+                            props.onSyncVolumeStart()
                         },
                         onVerticalDrag = { _, dragAmount ->
                             val delta = -dragAmount / playerHeightPx
                             if (startX < playerWidthPx * 0.45f) {
-                                onAdjustBrightness(delta)
+                                props.onAdjustBrightness(delta)
                             } else if (startX > playerWidthPx * 0.55f) {
-                                onAdjustVolume(delta)
+                                props.onAdjustVolume(delta)
                             }
                         }
                     )
@@ -884,21 +939,21 @@ private fun PlayerVideoContainer(
         )
 
         // WebVTT Caption Overlay
-        if (captionText.isNotBlank() && showNativeVideo) {
+        if (props.captionText.isNotBlank() && showNativeVideo) {
             Box(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .padding(
                         start = 16.dp,
                         end = 16.dp,
-                        bottom = if (showControls) 64.dp else 18.dp
+                        bottom = if (props.showControls) 64.dp else 18.dp
                     )
                     .clip(RoundedCornerShape(4.dp))
                     .background(Color.Black.copy(alpha = 0.8f))
                     .padding(horizontal = 8.dp, vertical = 3.dp)
             ) {
                 Text(
-                    text = captionText,
+                    text = props.captionText,
                     color = Color.White,
                     fontSize = 15.sp,
                     textAlign = TextAlign.Center
@@ -908,12 +963,12 @@ private fun PlayerVideoContainer(
 
         // HUD Pill (seek, brightness, volume, speed, quality)
         AnimatedVisibility(
-            visible = hudOverlay != null,
+            visible = props.hudOverlay != null,
             enter = fadeIn(),
             exit = fadeOut(),
             modifier = Modifier.align(Alignment.Center)
         ) {
-            hudOverlay?.let { (icon, label) ->
+            props.hudOverlay?.let { (icon, label) ->
                 Row(
                     modifier = Modifier
                         .clip(RoundedCornerShape(24.dp))
@@ -935,7 +990,7 @@ private fun PlayerVideoContainer(
 
         // Top Player Bar
         AnimatedVisibility(
-            visible = showControls,
+            visible = props.showControls,
             enter = fadeIn(),
             exit = fadeOut(),
             modifier = Modifier.align(Alignment.TopCenter)
@@ -943,11 +998,12 @@ private fun PlayerVideoContainer(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .then(controlsCutoutPadding)
                     .padding(horizontal = 6.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 IconButton(
-                    onClick = onBackOrExitFullscreen,
+                    onClick = props.onBackOrExitFullscreen,
                     modifier = Modifier.testTag("player_back_button")
                 ) {
                     Icon(
@@ -978,7 +1034,7 @@ private fun PlayerVideoContainer(
 
                 if (showNativeVideo) {
                     PlayerControlPill(
-                        onClick = onToggleAspectRatio,
+                        onClick = props.onToggleAspectRatio,
                         testTag = "player_aspect_button"
                     ) {
                         Icon(
@@ -992,7 +1048,7 @@ private fun PlayerVideoContainer(
 
                 if (!state.offlineOnly) {
                     PlayerControlPill(
-                        onClick = onOpenCaptions,
+                        onClick = props.onOpenCaptions,
                         testTag = "player_captions_button"
                     ) {
                         Text(
@@ -1006,7 +1062,7 @@ private fun PlayerVideoContainer(
 
                 if (showNativeVideo) {
                     PlayerControlPill(
-                        onClick = onOpenSpeed,
+                        onClick = props.onOpenSpeed,
                         testTag = "player_speed_button"
                     ) {
                         Text(
@@ -1023,7 +1079,7 @@ private fun PlayerVideoContainer(
                         modifier = Modifier
                             .minimumInteractiveComponentSize()
                             .clip(RoundedCornerShape(8.dp))
-                            .clickable(role = Role.Button, onClick = onOpenQuality)
+                            .clickable(role = Role.Button, onClick = props.onOpenQuality)
                             .testTag("player_quality_button"),
                         contentAlignment = Alignment.Center
                     ) {
@@ -1049,7 +1105,7 @@ private fun PlayerVideoContainer(
 
         // Center Play / Pause / Retry
         AnimatedVisibility(
-            visible = showControls,
+            visible = props.showControls,
             enter = fadeIn(),
             exit = fadeOut(),
             modifier = Modifier.align(Alignment.Center)
@@ -1070,7 +1126,7 @@ private fun PlayerVideoContainer(
                 } else {
                     Button(
                         onClick = {
-                            if (state.offlineOnly) onPlayOnline() else onRetryDetails()
+                            if (state.offlineOnly) props.onPlayOnline() else props.onRetryDetails()
                         },
                         shape = RoundedCornerShape(24.dp),
                         colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary),
@@ -1087,7 +1143,7 @@ private fun PlayerVideoContainer(
                     horizontalArrangement = Arrangement.spacedBy(28.dp)
                 ) {
                     IconButton(
-                        onClick = { onSeekBy(-10_000L) },
+                        onClick = { props.onSeekBy(-10_000L) },
                         modifier = Modifier.testTag("player_rewind_button")
                     ) {
                         Icon(
@@ -1104,11 +1160,11 @@ private fun PlayerVideoContainer(
                             .clip(CircleShape)
                             .background(Color.White.copy(alpha = 0.16f))
                             .border(1.5.dp, Color.White.copy(alpha = 0.35f), CircleShape)
-                            .clickable(role = Role.Button, onClick = onPlayPause)
+                            .clickable(role = Role.Button, onClick = props.onPlayPause)
                             .testTag("player_play_pause_button"),
                         contentAlignment = Alignment.Center
                     ) {
-                        if (isBuffering) {
+                        if (props.isBuffering) {
                             CircularProgressIndicator(
                                 modifier = Modifier.size(28.dp),
                                 strokeWidth = 2.5.dp,
@@ -1116,8 +1172,8 @@ private fun PlayerVideoContainer(
                             )
                         } else {
                             Icon(
-                                imageVector = if (isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
-                                contentDescription = if (isPlaying) "Pause" else "Play",
+                                imageVector = if (props.isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
+                                contentDescription = if (props.isPlaying) "Pause" else "Play",
                                 tint = Color.White,
                                 modifier = Modifier.size(34.dp)
                             )
@@ -1125,7 +1181,7 @@ private fun PlayerVideoContainer(
                     }
 
                     IconButton(
-                        onClick = { onSeekBy(10_000L) },
+                        onClick = { props.onSeekBy(10_000L) },
                         modifier = Modifier.testTag("player_forward_button")
                     ) {
                         Icon(
@@ -1141,7 +1197,7 @@ private fun PlayerVideoContainer(
 
         // Bottom Seek Bar / Live Indicator & Fullscreen Toggle
         AnimatedVisibility(
-            visible = showControls && showNativeVideo,
+            visible = props.showControls && showNativeVideo,
             enter = fadeIn(),
             exit = fadeOut(),
             modifier = Modifier.align(Alignment.BottomCenter)
@@ -1150,15 +1206,16 @@ private fun PlayerVideoContainer(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .then(controlsCutoutPadding)
                     .padding(horizontal = 10.dp, vertical = 2.dp)
             ) {
-                if (!isLive || durationMs > 0L) {
-                    val sliderMax = durationMs.takeIf { it > 0 }?.toFloat() ?: 1f
+                if (!isLive || props.durationMs > 0L) {
+                    val sliderMax = props.durationMs.takeIf { it > 0 }?.toFloat() ?: 1f
                     Slider(
-                        value = displayedPositionMs.coerceIn(0L, durationMs.coerceAtLeast(1L)).toFloat(),
-                        onValueChange = { newVal -> onScrubChange(newVal.toLong()) },
-                        onValueChangeFinished = onScrubFinish,
-                        enabled = durationMs > 0L,
+                        value = props.displayedPositionMs.coerceIn(0L, props.durationMs.coerceAtLeast(1L)).toFloat(),
+                        onValueChange = { newVal -> props.onScrubChange(newVal.toLong()) },
+                        onValueChangeFinished = props.onScrubFinish,
+                        enabled = props.durationMs > 0L,
                         valueRange = 0f..sliderMax,
                         colors = SliderDefaults.colors(
                             thumbColor = MaterialTheme.colorScheme.primary,
@@ -1197,22 +1254,22 @@ private fun PlayerVideoContainer(
                                 )
                             }
                             Text(
-                                text = if (durationMs > 0L) formatPlayerTime(durationMs) else "Streaming",
+                                text = if (props.durationMs > 0L) formatPlayerTime(props.durationMs) else "Streaming",
                                 color = Color.White.copy(alpha = 0.85f),
                                 style = MaterialTheme.typography.labelMedium
                             )
                         }
                     } else {
                         Text(
-                            text = "${formatPlayerTime(displayedPositionMs)} / ${
-                                if (durationMs > 0L) formatPlayerTime(durationMs) else state.details?.duration ?: "--:--"
+                            text = "${formatPlayerTime(props.displayedPositionMs)} / ${
+                                if (props.durationMs > 0L) formatPlayerTime(props.durationMs) else state.details?.duration ?: "--:--"
                             }",
                             color = Color.White.copy(alpha = 0.85f),
                             style = MaterialTheme.typography.labelMedium
                         )
                     }
                     IconButton(
-                        onClick = onToggleFullscreen,
+                        onClick = props.onToggleFullscreen,
                         modifier = Modifier.testTag("player_fullscreen_button")
                     ) {
                         Icon(

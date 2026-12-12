@@ -13,6 +13,7 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
 import org.mozilla.javascript.Context as RhinoContext
+import org.mozilla.javascript.ContextFactory as RhinoContextFactory
 import org.mozilla.javascript.Function as RhinoFunction
 import org.mozilla.javascript.NativeArray
 import org.mozilla.javascript.Scriptable
@@ -34,6 +35,49 @@ class AndroidBotGuardPoTokenProvider(
     private val httpClient: OkHttpClient
 ) : PoTokenProvider {
 
+    private class BotGuardExecutionLimitError(message: String) : Error(message)
+
+    private class BoundedRhinoContextFactory(
+        private val maxInstructions: Long = 500_000_000L,
+        private val timeoutMs: Long = 25_000L
+    ) : RhinoContextFactory() {
+        private class TimedContext(factory: RhinoContextFactory) : RhinoContext(factory) {
+            val startedAtMs: Long = System.currentTimeMillis()
+            var instructions: Long = 0L
+        }
+
+        override fun makeContext(): RhinoContext = TimedContext(this).apply {
+            optimizationLevel = -1
+            languageVersion = RhinoContext.VERSION_ES6
+            instructionObserverThreshold = 100_000
+        }
+
+        override fun observeInstructionCount(cx: RhinoContext, instructionCount: Int) {
+            val timed = cx as? TimedContext ?: return
+            timed.instructions += instructionCount
+            if (timed.instructions > maxInstructions ||
+                System.currentTimeMillis() - timed.startedAtMs > timeoutMs
+            ) {
+                throw BotGuardExecutionLimitError("BotGuard Rhino JS evaluation exceeded safety budget.")
+            }
+        }
+    }
+
+    private inline fun <T> withBoundedRhinoContext(
+        timeoutMs: Long = 25_000L,
+        maxInstructions: Long = 500_000_000L,
+        block: (RhinoContext) -> T
+    ): T {
+        val cx = BoundedRhinoContextFactory(maxInstructions, timeoutMs).enterContext()
+        return try {
+            block(cx)
+        } catch (err: BotGuardExecutionLimitError) {
+            throw IllegalStateException(err.message ?: "BotGuard JS execution budget exceeded.", err)
+        } finally {
+            RhinoContext.exit()
+        }
+    }
+
     private val sessionMutex = Mutex()
 
     @Volatile
@@ -47,6 +91,15 @@ class AndroidBotGuardPoTokenProvider(
 
     @Volatile
     private var cachedWaaApiKey: String? = null
+
+    @Volatile
+    private var playerIdHint: String? = null
+
+    fun updatePlayerIdHint(playerId: String?) {
+        if (!playerId.isNullOrBlank()) {
+            playerIdHint = playerId
+        }
+    }
 
     private data class BgChallenge(
         val program: String,
@@ -88,6 +141,13 @@ class AndroidBotGuardPoTokenProvider(
         private val startWallMs = System.currentTimeMillis().toDouble()
         private val secureRandom = SecureRandom()
         @Volatile var lastAsyncError: String? = null
+
+        fun resetQueues() {
+            microtasks.clear()
+            timers.clear()
+            cancelledIds.clear()
+            lastAsyncError = null
+        }
 
         fun perfNowMs(): Double = (System.nanoTime() - startNano) / 1_000_000.0
         fun timeOriginMs(): Double = startWallMs
@@ -193,6 +253,7 @@ class AndroidBotGuardPoTokenProvider(
                     runCatching {
                         fn.call(cx, scope, scope, args)
                     }.onFailure { err ->
+                        if (err is BotGuardExecutionLimitError) throw err
                         if (lastAsyncError == null) lastAsyncError = err.message ?: err.toString()
                         Log.w(TAG, "Rhino microtask error: ${err.message}")
                     }
@@ -213,6 +274,7 @@ class AndroidBotGuardPoTokenProvider(
                     runCatching {
                         nextTimer.fn.call(cx, scope, scope, nextTimer.args)
                     }.onFailure { err ->
+                        if (err is BotGuardExecutionLimitError) throw err
                         if (lastAsyncError == null) lastAsyncError = err.message ?: err.toString()
                         Log.w(TAG, "Rhino timer error: ${err.message}")
                     }
@@ -239,6 +301,7 @@ class AndroidBotGuardPoTokenProvider(
                 val (fn, args) = microtasks.removeFirst()
                 postMicro++
                 runCatching { fn.call(cx, scope, scope, args) }
+                    .onFailure { err -> if (err is BotGuardExecutionLimitError) throw err }
             }
         }
     }
@@ -265,7 +328,6 @@ class AndroidBotGuardPoTokenProvider(
         private const val FAILURE_COOLDOWN_MS = 15_000L
         private val PROTOBUF_JSON_MEDIA_TYPE = "application/json+protobuf; charset=utf-8".toMediaType()
         private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
-        private val WAA_API_KEY_REGEX = Regex(""""X-Goog-Api-Key"\]="(AIza[0-9A-Za-z_-]{20,})"""")
     }
 
     override fun lastErrorMessage(): String? = lastError
@@ -375,10 +437,7 @@ class AndroidBotGuardPoTokenProvider(
         language: String,
         region: String
     ): RhinoRuntime = withContext(Dispatchers.Default) {
-        val cx = RhinoContext.enter()
-        try {
-            cx.optimizationLevel = -1
-            cx.languageVersion = RhinoContext.VERSION_ES6
+        withBoundedRhinoContext(timeoutMs = 15_000L, maxInstructions = 250_000_000L) { cx ->
             val scope = cx.initStandardObjects()
             val runtime = RhinoRuntime(scope)
             ScriptableObject.putProperty(scope, "__hampHost", RhinoContext.javaToJS(runtime, scope))
@@ -387,8 +446,6 @@ class AndroidBotGuardPoTokenProvider(
             cx.evaluateString(scope, interpreterJs, "botguard-vm.js", 1, null)
             runtime.drainUntil(cx, timeoutMs = 150L) { false }
             runtime
-        } finally {
-            RhinoContext.exit()
         }
     }
 
@@ -709,10 +766,7 @@ class AndroidBotGuardPoTokenProvider(
         runtime: RhinoRuntime,
         challenge: BgChallenge
     ): Pair<String, Boolean> = withContext(Dispatchers.Default) {
-        val cx = RhinoContext.enter()
-        try {
-            cx.optimizationLevel = -1
-            cx.languageVersion = RhinoContext.VERSION_ES6
+        withBoundedRhinoContext(timeoutMs = 26_000L, maxInstructions = 500_000_000L) { cx ->
             val scope = runtime.scope
             ScriptableObject.deleteProperty(scope, "__hampSnapshotDone")
             ScriptableObject.deleteProperty(scope, "__hampSnapshotResp")
@@ -782,30 +836,32 @@ class AndroidBotGuardPoTokenProvider(
                 })();
             """.trimIndent()
 
-            cx.evaluateString(scope, runnerScript, "hampvid-bg-snapshot.js", 1, null)
-            runtime.drainUntil(cx, timeoutMs = 25_000L) {
-                ScriptableObject.getProperty(scope, "__hampSnapshotDone") == true
-            }
+            try {
+                cx.evaluateString(scope, runnerScript, "hampvid-bg-snapshot.js", 1, null)
+                runtime.drainUntil(cx, timeoutMs = 25_000L) {
+                    ScriptableObject.getProperty(scope, "__hampSnapshotDone") == true
+                }
 
-            val done = ScriptableObject.getProperty(scope, "__hampSnapshotDone") == true
-            val errObj = ScriptableObject.getProperty(scope, "__hampSnapshotErr")
-            if (errObj != null && errObj !is Undefined) {
-                throw IllegalStateException(errObj.toString())
+                val done = ScriptableObject.getProperty(scope, "__hampSnapshotDone") == true
+                val errObj = ScriptableObject.getProperty(scope, "__hampSnapshotErr")
+                if (errObj != null && errObj !is Undefined) {
+                    throw IllegalStateException(errObj.toString())
+                }
+                if (!done) {
+                    val asyncDetail = runtime.lastAsyncError?.let { " ($it)" } ?: ""
+                    throw IllegalStateException("Timed out executing BotGuard VM snapshot in Rhino.$asyncDetail")
+                }
+                val resp = ScriptableObject.getProperty(scope, "__hampSnapshotResp")?.toString().orEmpty()
+                if (resp.isBlank()) {
+                    throw IllegalStateException("BotGuard VM returned an empty response.")
+                }
+                val signals = ScriptableObject.getProperty(scope, "__hampWebPoSignals")
+                val hasSignalFn = signals is Scriptable &&
+                    ScriptableObject.getProperty(signals, 0) is RhinoFunction
+                resp to hasSignalFn
+            } finally {
+                runtime.resetQueues()
             }
-            if (!done) {
-                val asyncDetail = runtime.lastAsyncError?.let { " ($it)" } ?: ""
-                throw IllegalStateException("Timed out executing BotGuard VM snapshot in Rhino.$asyncDetail")
-            }
-            val resp = ScriptableObject.getProperty(scope, "__hampSnapshotResp")?.toString().orEmpty()
-            if (resp.isBlank()) {
-                throw IllegalStateException("BotGuard VM returned an empty response.")
-            }
-            val signals = ScriptableObject.getProperty(scope, "__hampWebPoSignals")
-            val hasSignalFn = signals is Scriptable &&
-                ScriptableObject.getProperty(signals, 0) is RhinoFunction
-            resp to hasSignalFn
-        } finally {
-            RhinoContext.exit()
         }
     }
 
@@ -813,10 +869,7 @@ class AndroidBotGuardPoTokenProvider(
         runtime: RhinoRuntime,
         integrityToken: String
     ): Boolean = withContext(Dispatchers.Default) {
-        val cx = RhinoContext.enter()
-        try {
-            cx.optimizationLevel = -1
-            cx.languageVersion = RhinoContext.VERSION_ES6
+        withBoundedRhinoContext(timeoutMs = 9_000L, maxInstructions = 150_000_000L) { cx ->
             val scope = runtime.scope
             ScriptableObject.deleteProperty(scope, "__hampMinterDone")
             ScriptableObject.deleteProperty(scope, "__hampMinterReady")
@@ -851,13 +904,15 @@ class AndroidBotGuardPoTokenProvider(
                 })();
             """.trimIndent()
 
-            cx.evaluateString(scope, script, "hampvid-bg-minter-init.js", 1, null)
-            runtime.drainUntil(cx, timeoutMs = 8_000L) {
-                ScriptableObject.getProperty(scope, "__hampMinterDone") == true
+            try {
+                cx.evaluateString(scope, script, "hampvid-bg-minter-init.js", 1, null)
+                runtime.drainUntil(cx, timeoutMs = 8_000L) {
+                    ScriptableObject.getProperty(scope, "__hampMinterDone") == true
+                }
+                ScriptableObject.getProperty(scope, "__hampMinterReady") == true
+            } finally {
+                runtime.resetQueues()
             }
-            ScriptableObject.getProperty(scope, "__hampMinterReady") == true
-        } finally {
-            RhinoContext.exit()
         }
     }
 
@@ -865,13 +920,10 @@ class AndroidBotGuardPoTokenProvider(
         runtime: RhinoRuntime,
         binding: String
     ): String? = withContext(Dispatchers.Default) {
-        val cx = RhinoContext.enter()
-        try {
-            cx.optimizationLevel = -1
-            cx.languageVersion = RhinoContext.VERSION_ES6
+        withBoundedRhinoContext(timeoutMs = 6_000L, maxInstructions = 100_000_000L) { cx ->
             val scope = runtime.scope
             val minter = ScriptableObject.getProperty(scope, "__hampMinter")
-            if (minter == null || minter is Undefined) return@withContext null
+            if (minter == null || minter is Undefined) return@withBoundedRhinoContext null
 
             ScriptableObject.deleteProperty(scope, "__hampMintDone")
             ScriptableObject.deleteProperty(scope, "__hampMintValue")
@@ -913,14 +965,16 @@ class AndroidBotGuardPoTokenProvider(
                 })();
             """.trimIndent()
 
-            cx.evaluateString(scope, script, "hampvid-bg-mint.js", 1, null)
-            runtime.drainUntil(cx, timeoutMs = 5_000L) {
-                ScriptableObject.getProperty(scope, "__hampMintDone") == true
+            try {
+                cx.evaluateString(scope, script, "hampvid-bg-mint.js", 1, null)
+                runtime.drainUntil(cx, timeoutMs = 5_000L) {
+                    ScriptableObject.getProperty(scope, "__hampMintDone") == true
+                }
+                val minted = ScriptableObject.getProperty(scope, "__hampMintValue")
+                if (minted != null && minted !is Undefined) minted.toString().takeIf { it.isNotBlank() } else null
+            } finally {
+                runtime.resetQueues()
             }
-            val minted = ScriptableObject.getProperty(scope, "__hampMintValue")
-            if (minted != null && minted !is Undefined) minted.toString().takeIf { it.isNotBlank() } else null
-        } finally {
-            RhinoContext.exit()
         }
     }
 
@@ -1098,27 +1152,7 @@ class AndroidBotGuardPoTokenProvider(
 
     private suspend fun resolveWaaApiKey(): String {
         cachedWaaApiKey?.let { return it }
-        val discovered = withContext(Dispatchers.IO) {
-            runCatching {
-                val iframeReq = Request.Builder()
-                    .url("https://www.youtube.com/iframe_api")
-                    .header("User-Agent", InnerTubeConstants.WATCH_WEB_USER_AGENT)
-                    .build()
-                val pid = httpClient.newCall(iframeReq).execute().use { resp ->
-                    if (!resp.isSuccessful) null
-                    else Regex("""(?:\\/|/)s(?:\\/|/)player(?:\\/|/)([a-zA-Z0-9_-]+)(?:\\/|/)""")
-                        .find(resp.body?.string().orEmpty())?.groupValues?.get(1)
-                } ?: return@runCatching null
-                val baseReq = Request.Builder()
-                    .url("https://www.youtube.com/s/player/$pid/player_ias.vflset/en_US/base.js")
-                    .header("User-Agent", InnerTubeConstants.WATCH_WEB_USER_AGENT)
-                    .build()
-                httpClient.newCall(baseReq).execute().use { resp ->
-                    if (!resp.isSuccessful) null
-                    else WAA_API_KEY_REGEX.find(resp.body?.string().orEmpty())?.groupValues?.get(1)
-                }
-            }.getOrNull()
-        }
+        val discovered = CipherDecipherer.extractWaaApiKey(httpClient, playerIdHint)
         val resolved = discovered ?: DEFAULT_WAA_API_KEY
         cachedWaaApiKey = resolved
         return resolved

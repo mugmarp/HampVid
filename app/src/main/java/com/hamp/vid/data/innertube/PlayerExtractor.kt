@@ -58,6 +58,7 @@ object PlayerExtractor {
         var captionHeaders: Map<String, String> = emptyMap()
 
         val bootstrap = client.ensureBootstrap(region = region, language = language)
+        (poTokenProvider as? AndroidBotGuardPoTokenProvider)?.updatePlayerIdHint(bootstrap.playerId)
         val cpn = InnerTubeConstants.generateCpn()
         val poTokensByVisitor = mutableMapOf<String, PoTokenBundle?>()
 
@@ -205,6 +206,10 @@ object PlayerExtractor {
                 captionHeaders = partialHeaders
                 saved
             } else {
+                val hadLoginRequired = error.attempts.any { it.playabilityStatus == "LOGIN_REQUIRED" }
+                if (hadLoginRequired) {
+                    client.invalidateWebSession(region)
+                }
                 val bgErr = poTokenProvider?.lastErrorMessage()
                 if (!bgErr.isNullOrBlank()) {
                     throw InnerTubeCascadeException(
@@ -351,14 +356,20 @@ object PlayerExtractor {
                 if (vId == null || !VIDEO_ID_REGEX.matches(vId)) {
                     cards.put(JSONObject().put("richItemRenderer", JSONObject().put("content", entry)))
                 } else {
+                    val lockupMeta = videoData?.optJSONObject("lockupMetadata")
+                        ?.optJSONObject("lockupMetadataViewModel")
+                    val metaRows = lockupMeta?.optJSONObject("metadata")
+                        ?.optJSONObject("contentMetadataViewModel")
+                        ?.optJSONArray("metadataRows")
+                    val bylineText = metaRows?.optJSONObject(0)?.optJSONArray("metadataParts")
+                        ?.optJSONObject(0)?.optJSONObject("text")
+                    val viewCountObj = metaRows?.optJSONObject(1)?.optJSONArray("metadataParts")
+                        ?.optJSONObject(0)?.optJSONObject("text")
                     val videoRenderer = JSONObject().apply {
                         put("videoId", vId)
-                        put(
-                            "title",
-                            videoData?.optJSONObject("lockupMetadata")
-                                ?.optJSONObject("lockupMetadataViewModel")
-                                ?.opt("title")
-                        )
+                        put("title", lockupMeta?.opt("title"))
+                        bylineText?.let { put("shortBylineText", it) }
+                        viewCountObj?.let { put("shortViewCountText", it) }
                         put(
                             "thumbnail",
                             JSONObject().put(

@@ -954,13 +954,27 @@ object CipherDecipherer {
         }
     }
 
+    private suspend fun loadPlayerJsText(httpClient: OkHttpClient, playerId: String): String {
+        return withContext(Dispatchers.IO) { readCachedScript(playerId) }
+            ?: fetchText(httpClient, "https://www.youtube.com/s/player/$playerId/player_ias.vflset/en_US/base.js")
+                .also { fetched -> withContext(Dispatchers.IO) { writeCachedScript(playerId, fetched) } }
+    }
+
+    suspend fun extractWaaApiKey(
+        httpClient: OkHttpClient,
+        playerIdHint: String? = null
+    ): String? {
+        val pid = playerIdHint ?: getOrFetchPlayerId(httpClient, null) ?: return null
+        val js = runCatching { loadPlayerJsText(httpClient, pid) }.getOrNull() ?: return null
+        return Regex(""""X-Goog-Api-Key"\]="(AIza[0-9A-Za-z_-]{20,})"""")
+            .find(js)?.groupValues?.get(1)
+    }
+
     private suspend fun loadPlayerCache(httpClient: OkHttpClient, playerId: String): CipheredPlayerCache {
         cacheMutex.withLock {
             playerCache[playerId]?.let { return it }
         }
-        val js = withContext(Dispatchers.IO) { readCachedScript(playerId) }
-            ?: fetchText(httpClient, "https://www.youtube.com/s/player/$playerId/player_ias.vflset/en_US/base.js")
-                .also { fetched -> withContext(Dispatchers.IO) { writeCachedScript(playerId, fetched) } }
+        val js = loadPlayerJsText(httpClient, playerId)
         val entry = parsePlayerScript(js)
         cacheMutex.withLock {
             playerCache[playerId] = entry
@@ -1266,12 +1280,8 @@ object CipherDecipherer {
                 builder.setQueryParameter(cipher.sp, signature)
             }
             if (nParam != null) {
-                val solved = runCatching { solveNParam(pid, nParam, cache) }.getOrNull()
-                if (solved != null) {
-                    builder.setQueryParameter("n", solved)
-                } else if (isCiphered) {
-                    return null
-                }
+                val solved = runCatching { solveNParam(pid, nParam, cache) }.getOrNull() ?: return null
+                builder.setQueryParameter("n", solved)
             }
             if (!poToken.isNullOrBlank() && httpUrl.queryParameter("pot") == null) {
                 builder.setQueryParameter("pot", poToken)

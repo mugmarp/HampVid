@@ -188,7 +188,11 @@ object MediaSelection {
         }
 
         val rankedPlayable = (pairedAdaptive + progressiveStreams).sortedWith(
-            compareByDescending<PlaybackSource> { it.height ?: 0 }
+            compareByDescending<PlaybackSource> { (it.height ?: 0) in 1..1080 }
+                .thenByDescending { it.height ?: 0 }
+                .thenByDescending { src ->
+                    src.codecs.any { it.startsWith("avc1", ignoreCase = true) } || src.codecs.isEmpty()
+                }
                 .thenByDescending { it.contentType == ContentType.PROGRESSIVE }
                 .thenByDescending { it.bitrate ?: 0L }
         )

@@ -99,6 +99,23 @@ class InnerTubeClient(
 
     fun currentWebVisitorData(): String? = latestWebVisitorData ?: cachedBootstrap.visitorData
 
+    suspend fun invalidateWebSession(region: String = InnerTubeConstants.defaultRegion()) {
+        latestWebVisitorData = null
+        val key = "WEB_FAMILY:${region.uppercase()}"
+        visitorSessions[key]?.let { session ->
+            session.mutex.withLock {
+                session.value = null
+                session.fetchedAt = 0L
+                session.attemptedAt = 0L
+                session.generation++
+            }
+        }
+        bootstrapMutex.withLock {
+            cachedBootstrap = cachedBootstrap.copy(visitorData = null, fetchedAt = 0L)
+            bootstrapAttemptedAt = 0L
+        }
+    }
+
     private fun sessionFor(config: InnerTubeClientConfig, region: String): VisitorSession {
         val key = if (config.isWebLike) {
             "WEB_FAMILY:${region.uppercase()}"

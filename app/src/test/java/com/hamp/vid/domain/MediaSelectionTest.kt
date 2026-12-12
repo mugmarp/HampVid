@@ -310,4 +310,49 @@ class MediaSelectionTest {
         assertEquals("137", rankedWithHls[1].formatId)
         assertEquals("18", rankedWithHls[2].formatId)
     }
+
+    @Test
+    fun `selectPlaybackCandidates prefers 1080p avc1 over 2160p av01 and 1080p av01 while keeping all options`() {
+        val adaptive2160Av1 = src(
+            uri = "https://cdn.example.com/v2160.mp4",
+            type = ContentType.ADAPTIVE_VIDEO,
+            codecs = listOf("av01.0.12M.08"),
+            height = 2160,
+            bitrate = 9_000_000L,
+            formatId = "401"
+        )
+        val adaptive1080Av1 = src(
+            uri = "https://cdn.example.com/v1080_av1.mp4",
+            type = ContentType.ADAPTIVE_VIDEO,
+            codecs = listOf("av01.0.08M.08"),
+            height = 1080,
+            bitrate = 4_000_000L,
+            formatId = "399"
+        )
+        val adaptive1080Avc = src(
+            uri = "https://cdn.example.com/v1080_avc.mp4",
+            type = ContentType.ADAPTIVE_VIDEO,
+            codecs = listOf("avc1.640028"),
+            height = 1080,
+            bitrate = 2_800_000L,
+            formatId = "137"
+        )
+        val mp4Audio = src(
+            uri = "https://cdn.example.com/audio.m4a",
+            type = ContentType.AUDIO,
+            mime = "audio/mp4",
+            codecs = listOf("mp4a.40.2"),
+            bitrate = 128_000L,
+            formatId = "140"
+        )
+
+        val ranked = MediaSelection.selectPlaybackCandidates(
+            sources = listOf(adaptive2160Av1, adaptive1080Av1, adaptive1080Avc, mp4Audio),
+            now = now
+        )
+        assertEquals(3, ranked.size)
+        assertEquals("137", ranked[0].formatId)
+        assertEquals("399", ranked[1].formatId)
+        assertEquals("401", ranked[2].formatId)
+    }
 }
