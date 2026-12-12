@@ -1,0 +1,628 @@
+package com.hamp.vid.ui.player
+
+import android.content.Context
+import android.content.Intent
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.List
+import androidx.compose.material.icons.filled.Bookmark
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Favorite
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.outlined.BookmarkBorder
+import androidx.compose.material.icons.outlined.CloudDownload
+import androidx.compose.material.icons.outlined.FavoriteBorder
+import androidx.compose.material.icons.outlined.Share
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import coil.compose.AsyncImage
+import com.hamp.vid.domain.LiveVideo
+import com.hamp.vid.ui.theme.HampVidColors
+
+@Composable
+internal fun VideoInfoBlock(
+    state: PlayerUiState,
+    isSubscribed: Boolean,
+    onToggleSubscribe: () -> Unit
+) {
+    Column(modifier = Modifier.padding(14.dp)) {
+        Text(
+            text = state.title,
+            style = MaterialTheme.typography.titleMedium,
+            color = MaterialTheme.colorScheme.onBackground
+        )
+        Spacer(modifier = Modifier.height(12.dp))
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            val initials = state.channel.trim().take(2).uppercase().ifEmpty { "YT" }
+            Box(
+                modifier = Modifier
+                    .size(40.dp)
+                    .clip(CircleShape)
+                    .background(MaterialTheme.colorScheme.primary),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = initials,
+                    color = Color.White,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 13.sp
+                )
+            }
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = state.channel.ifBlank { "YouTube" },
+                    style = MaterialTheme.typography.titleSmall,
+                    color = MaterialTheme.colorScheme.onBackground,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                val subtitle = when {
+                    state.details != null -> {
+                        val d = state.details
+                        "${d.views} views · ${if (d.livestream) "Live" else d.publishedAt}"
+                    }
+                    state.detailsLoading -> "Loading video details…"
+                    else -> "Video details unavailable"
+                }
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = HampVidColors.ForegroundMuted,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            if (state.channel.isNotBlank() || !state.details?.channelId.isNullOrBlank()) {
+                Box(
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .clip(RoundedCornerShape(20.dp))
+                        .background(
+                            if (isSubscribed) MaterialTheme.colorScheme.surface
+                            else MaterialTheme.colorScheme.primary
+                        )
+                        .border(
+                            1.dp,
+                            if (isSubscribed) MaterialTheme.colorScheme.outline else MaterialTheme.colorScheme.primary,
+                            RoundedCornerShape(20.dp)
+                        )
+                        .clickable(role = Role.Button, onClick = onToggleSubscribe)
+                        .padding(horizontal = 16.dp, vertical = 8.dp)
+                        .testTag("player_subscribe_button"),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = if (isSubscribed) "Subscribed" else "Subscribe",
+                        color = if (isSubscribed) MaterialTheme.colorScheme.onSurfaceVariant else Color.White,
+                        style = MaterialTheme.typography.labelLarge
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun VideoActionsRow(
+    state: PlayerUiState,
+    context: Context,
+    isLiked: Boolean,
+    isSaved: Boolean,
+    isDownloaded: Boolean,
+    onToggleLike: () -> Unit,
+    onToggleSave: () -> Unit,
+    onOpenPlaylistSheet: () -> Unit,
+    onOpenDownload: () -> Unit
+) {
+    Column {
+        LazyRow(
+            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            item {
+                PlayerActionButton(
+                    icon = if (isLiked) Icons.Filled.Favorite else Icons.Outlined.FavoriteBorder,
+                    label = state.details?.likes?.takeIf { it.isNotBlank() && it != "0" } ?: "Like",
+                    active = isLiked,
+                    onClick = onToggleLike,
+                    testTag = "player_like_button"
+                )
+            }
+            item {
+                PlayerActionButton(
+                    icon = Icons.Outlined.Share,
+                    label = "Share",
+                    active = false,
+                    onClick = {
+                        val share = Intent(Intent.ACTION_SEND).apply {
+                            type = "text/plain"
+                            putExtra(Intent.EXTRA_TEXT, state.watchUrl)
+                        }
+                        context.startActivity(Intent.createChooser(share, state.title))
+                    },
+                    testTag = "player_share_button"
+                )
+            }
+            item {
+                PlayerActionButton(
+                    icon = if (isSaved) Icons.Filled.Bookmark else Icons.Outlined.BookmarkBorder,
+                    label = "Save",
+                    active = isSaved,
+                    onClick = onToggleSave,
+                    testTag = "player_save_button"
+                )
+            }
+            item {
+                PlayerActionButton(
+                    icon = Icons.AutoMirrored.Outlined.List,
+                    label = "Playlist",
+                    active = false,
+                    onClick = onOpenPlaylistSheet,
+                    testTag = "player_playlist_button"
+                )
+            }
+            item {
+                PlayerActionButton(
+                    icon = if (isDownloaded) Icons.Filled.CheckCircle else Icons.Outlined.CloudDownload,
+                    label = when {
+                        state.resolvingDownload -> "Resolving…"
+                        isDownloaded -> "Downloaded"
+                        else -> "Download"
+                    },
+                    active = isDownloaded,
+                    enabled = !state.resolvingDownload,
+                    onClick = onOpenDownload,
+                    testTag = "player_download_button"
+                )
+            }
+        }
+        Spacer(modifier = Modifier.height(6.dp))
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant, thickness = 0.5.dp)
+    }
+}
+
+internal fun LazyListScope.playerFeedDetailsItems(
+    state: PlayerUiState,
+    showNativeDiagnostics: Boolean,
+    onToggleDiagnostics: () -> Unit,
+    descriptionExpanded: Boolean,
+    onToggleDescription: () -> Unit,
+    onRetryDetails: () -> Unit,
+    onRetryStreamError: () -> Unit,
+    onPlayOnline: () -> Unit,
+    onRetryComments: () -> Unit,
+    onLoadMoreComments: () -> Unit,
+    onRetryRelated: () -> Unit,
+    onOpenVideo: (LiveVideo) -> Unit
+) {
+    if (state.detailsError != null || state.playbackError != null || state.offlineOnly) {
+        item(key = "error_controls") {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                state.detailsError?.let { msg ->
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(MaterialTheme.colorScheme.surface)
+                            .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(12.dp))
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            text = "Native stream extraction failed",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = MaterialTheme.colorScheme.onBackground
+                        )
+                        Button(
+                            onClick = onRetryDetails,
+                            shape = RoundedCornerShape(18.dp),
+                            colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary),
+                            modifier = Modifier.testTag("player_retry_details_button")
+                        ) {
+                            Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Retry extraction")
+                        }
+                        TextButton(
+                            onClick = onToggleDiagnostics,
+                            contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp),
+                            modifier = Modifier.testTag("player_toggle_diagnostics_button")
+                        ) {
+                            Text(
+                                text = if (showNativeDiagnostics) "Hide stream diagnostics" else "Show stream diagnostics",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = HampVidColors.ForegroundMuted
+                            )
+                        }
+                        if (showNativeDiagnostics) {
+                            Text(
+                                text = msg,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = HampVidColors.ForegroundMuted
+                            )
+                        }
+                    }
+                }
+                state.playbackError?.let { msg ->
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(MaterialTheme.colorScheme.surface)
+                            .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(12.dp))
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            text = msg,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        if (!state.offlineOnly) {
+                            Button(
+                                onClick = onRetryStreamError,
+                                shape = RoundedCornerShape(18.dp),
+                                colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary),
+                                modifier = Modifier.testTag("player_retry_playback_error_button")
+                            ) {
+                                Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("Retry stream")
+                            }
+                        }
+                    }
+                }
+                if (state.offlineOnly) {
+                    Button(
+                        onClick = onPlayOnline,
+                        shape = RoundedCornerShape(18.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary),
+                        modifier = Modifier.testTag("player_play_online_button")
+                    ) {
+                        Text("Play online")
+                    }
+                }
+            }
+        }
+    }
+
+    val desc = state.details?.description.orEmpty()
+    if (desc.isNotBlank()) {
+        item(key = "description") {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable(onClick = onToggleDescription)
+                    .padding(horizontal = 14.dp, vertical = 12.dp)
+            ) {
+                Text(
+                    text = desc,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = if (descriptionExpanded) Int.MAX_VALUE else 3,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant, thickness = 0.5.dp)
+        }
+    }
+
+    item(key = "comments_header") {
+        Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 16.dp)) {
+            val countSuffix = state.commentCount?.let { " · $it" }.orEmpty()
+            Text(
+                text = "Comments$countSuffix",
+                style = MaterialTheme.typography.titleMedium,
+                color = MaterialTheme.colorScheme.onBackground
+            )
+            Spacer(modifier = Modifier.height(10.dp))
+            when {
+                state.offlineOnly -> {
+                    Text(
+                        text = "Comments are available when you play online.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                state.commentsError != null -> {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            text = state.commentsError,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Button(
+                            onClick = onRetryComments,
+                            shape = RoundedCornerShape(18.dp),
+                            colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary)
+                        ) {
+                            Text("Retry comments")
+                        }
+                    }
+                }
+                state.commentsLoading -> {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(20.dp),
+                            strokeWidth = 2.dp,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                        Text(
+                            text = "Loading comments…",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+                state.comments.isEmpty() -> {
+                    Text(
+                        text = if (state.commentsDisabled) {
+                            "Comments are turned off for this video."
+                        } else {
+                            "No comments were returned."
+                        },
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+        }
+    }
+
+    if (!state.offlineOnly && state.comments.isNotEmpty()) {
+        items(state.comments, key = { "c_${it.id}" }) { comment ->
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                if (comment.thumbnail.isNotBlank()) {
+                    AsyncImage(
+                        model = comment.thumbnail,
+                        contentDescription = comment.author,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier
+                            .size(34.dp)
+                            .clip(CircleShape)
+                            .background(MaterialTheme.colorScheme.surface)
+                    )
+                } else {
+                    Box(
+                        modifier = Modifier
+                            .size(34.dp)
+                            .clip(CircleShape)
+                            .background(MaterialTheme.colorScheme.surface),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = comment.author.trim().take(1).uppercase().ifEmpty { "?" },
+                            style = MaterialTheme.typography.labelLarge,
+                            color = Color.White
+                        )
+                    }
+                }
+                Column(modifier = Modifier.weight(1f)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            text = comment.author,
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onBackground
+                        )
+                        if (comment.published.isNotBlank()) {
+                            Text(
+                                text = comment.published,
+                                style = MaterialTheme.typography.labelMedium,
+                                color = HampVidColors.ForegroundMuted
+                            )
+                        }
+                    }
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        text = comment.text,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    if (comment.likes > 0) {
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Text(
+                            text = "${comment.likes} likes",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = HampVidColors.ForegroundMuted
+                        )
+                    }
+                }
+            }
+        }
+
+        if (state.commentsNextPage != null && !state.commentsDisabled) {
+            item(key = "load_more_comments") {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    state.commentsPageError?.let { err ->
+                        Text(
+                            text = err,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                    Button(
+                        onClick = onLoadMoreComments,
+                        enabled = !state.commentsLoadingMore,
+                        shape = RoundedCornerShape(18.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary),
+                        modifier = Modifier.testTag("player_load_more_comments_button")
+                    ) {
+                        if (state.commentsLoadingMore) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(16.dp),
+                                strokeWidth = 2.dp,
+                                color = Color.White
+                            )
+                        } else {
+                            Text(
+                                if (state.commentsPageError != null) "Retry more comments" else "Load more comments"
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (!state.offlineOnly) {
+        item(key = "up_next_header") {
+            Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 14.dp)) {
+                Text(
+                    text = "Up Next",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = MaterialTheme.colorScheme.onBackground
+                )
+                if (state.relatedLoading) {
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Text(
+                        text = "Loading related videos…",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                state.relatedError?.let { err ->
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Text(
+                        text = err,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Button(
+                        onClick = onRetryRelated,
+                        shape = RoundedCornerShape(18.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary)
+                    ) {
+                        Text("Retry related videos")
+                    }
+                }
+            }
+        }
+
+        items(state.relatedVideos, key = { "rel_${it.id}" }) { rel ->
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable(role = Role.Button) { onOpenVideo(rel) }
+                    .padding(horizontal = 14.dp, vertical = 7.dp)
+                    .testTag("player_up_next_${rel.id}"),
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .width(140.dp)
+                        .height(79.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(MaterialTheme.colorScheme.surface)
+                ) {
+                    if (rel.thumbnail.isNotBlank()) {
+                        AsyncImage(
+                            model = rel.thumbnail,
+                            contentDescription = rel.title,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.BottomEnd)
+                            .padding(4.dp)
+                            .clip(RoundedCornerShape(3.dp))
+                            .background(Color.Black.copy(alpha = 0.8f))
+                            .padding(horizontal = 4.dp, vertical = 1.dp)
+                    ) {
+                        Text(
+                            text = rel.duration ?: "Video",
+                            color = Color.White,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                }
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = rel.title,
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onBackground,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        text = buildString {
+                            append(rel.channel)
+                            if (!rel.views.isNullOrBlank()) append(" · ${rel.views} views")
+                        },
+                        style = MaterialTheme.typography.labelMedium,
+                        color = HampVidColors.ForegroundMuted,
+                        maxLines = 2
+                    )
+                }
+            }
+        }
+    }
+}

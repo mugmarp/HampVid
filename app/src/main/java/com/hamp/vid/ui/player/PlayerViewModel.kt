@@ -61,7 +61,10 @@ data class PlayerUiState(
     val commentsLoadingMore: Boolean = false,
     val commentsPageError: String? = null,
     val resolvingDownload: Boolean = false,
-    val feedbackMessage: String? = null
+    val feedbackMessage: String? = null,
+    val playbackSpeed: Float = 1.0f,
+    val isFullscreen: Boolean = false,
+    val fillScreen: Boolean = false
 ) {
     val activeSource: PlaybackSource? get() = allCandidates.getOrNull(candidateIndex)
     val selectedCaptionTrack: CaptionTrack?
@@ -192,6 +195,27 @@ class PlayerViewModel(
         _uiState.update { it.copy(candidateIndex = index, playbackError = null) }
     }
 
+    fun setPlaybackSpeed(speed: Float) {
+        _uiState.update { it.copy(playbackSpeed = speed.coerceIn(0.25f, 2.0f)) }
+    }
+
+    fun setFullscreen(fullscreen: Boolean) {
+        _uiState.update { it.copy(isFullscreen = fullscreen) }
+    }
+
+    fun toggleFullscreen() {
+        _uiState.update { it.copy(isFullscreen = !it.isFullscreen) }
+    }
+
+    fun toggleFillScreen(): Boolean {
+        var next = false
+        _uiState.update {
+            next = !it.fillScreen
+            it.copy(fillScreen = next)
+        }
+        return next
+    }
+
     fun onPlaybackFailed(errorMessage: String?): Boolean {
         val state = _uiState.value
         val nextIndex = state.allCandidates.withIndex()
@@ -205,9 +229,7 @@ class PlayerViewModel(
         }
         val current = state.activeSource
         val now = System.currentTimeMillis()
-        if (!state.offlineOnly && current != null && !MediaSelection.isFreshRemoteSource(current) &&
-            now - lastExpiryRecoveryAt >= 30_000L
-        ) {
+        if (!state.offlineOnly && current != null && now - lastExpiryRecoveryAt >= 30_000L) {
             lastExpiryRecoveryAt = now
             retryDetails()
             return true
@@ -274,8 +296,21 @@ class PlayerViewModel(
             _uiState.update { it.copy(captionRefreshing = true, captionError = null) }
             runCatching { youTubeRepository.fetchYouTubeVideo(videoId, ResolutionPurpose.PLAYBACK) }
                 .onSuccess { details ->
-                    _uiState.update {
-                        it.copy(
+                    val refreshedCandidates = MediaSelection.selectPlaybackCandidates(details.nativePlaybackCandidates)
+                    _uiState.update { cur ->
+                        val updatedCandidates = if (refreshedCandidates.isNotEmpty()) {
+                            offlineCandidate + refreshedCandidates
+                        } else {
+                            cur.allCandidates
+                        }
+                        val nextIdx = if (refreshedCandidates.isNotEmpty()) 0 else cur.candidateIndex
+                        cur.copy(
+                            details = details,
+                            title = details.title,
+                            channel = details.channel,
+                            thumbnail = details.thumbnail,
+                            allCandidates = updatedCandidates,
+                            candidateIndex = nextIdx,
                             captionTracks = details.captionTracks,
                             captionRefreshing = false
                         )

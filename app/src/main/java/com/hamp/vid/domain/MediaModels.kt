@@ -160,7 +160,8 @@ object MediaSelection {
         now: Long = System.currentTimeMillis()
     ): List<PlaybackSource> {
         val fresh = sources.filter { isFreshRemoteSource(it, now) }
-        val full = fresh.filter { it.contentType == ContentType.HLS || it.contentType == ContentType.PROGRESSIVE }
+        val hlsStreams = fresh.filter { it.contentType == ContentType.HLS }
+        val progressiveStreams = fresh.filter { it.contentType == ContentType.PROGRESSIVE }
         val audioTracks = fresh.filter { it.contentType == ContentType.AUDIO }
             .sortedByDescending { it.bitrate ?: 0L }
         val adaptiveVideos = fresh.filter { it.contentType == ContentType.ADAPTIVE_VIDEO }
@@ -186,7 +187,13 @@ object MediaSelection {
             emptyList()
         }
 
-        val combined = (full + pairedAdaptive).distinctBy { "${it.uri}|${it.audioUri.orEmpty()}" }
+        val rankedPlayable = (pairedAdaptive + progressiveStreams).sortedWith(
+            compareByDescending<PlaybackSource> { it.height ?: 0 }
+                .thenByDescending { it.contentType == ContentType.PROGRESSIVE }
+                .thenByDescending { it.bitrate ?: 0L }
+        )
+
+        val combined = (hlsStreams + rankedPlayable).distinctBy { "${it.uri}|${it.audioUri.orEmpty()}" }
         if (combined.isNotEmpty()) return combined
         if (audioTracks.isNotEmpty()) return audioTracks
         return adaptiveVideos.map { it.copy(qualityLabel = "${it.qualityLabel} (No Audio)") }

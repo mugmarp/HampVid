@@ -263,4 +263,51 @@ class MediaSelectionTest {
         assertEquals(1, noAudioFallback.size)
         assertTrue(noAudioFallback[0].qualityLabel.endsWith("(No Audio)"))
     }
+
+    @Test
+    fun `selectPlaybackCandidates prioritizes HLS and HD paired adaptive streams over 360p progressive`() {
+        val progressive360 = src(
+            uri = "https://cdn.example.com/prog360.mp4",
+            type = ContentType.PROGRESSIVE,
+            height = 360,
+            bitrate = 500_000L,
+            formatId = "18"
+        )
+        val adaptive1080 = src(
+            uri = "https://cdn.example.com/vid1080.mp4",
+            type = ContentType.ADAPTIVE_VIDEO,
+            height = 1080,
+            bitrate = 3_000_000L,
+            formatId = "137"
+        )
+        val hlsStream = src(
+            uri = "https://cdn.example.com/master.m3u8",
+            type = ContentType.HLS,
+            mime = "application/x-mpegURL",
+            formatId = "hls"
+        )
+        val mp4Audio = src(
+            uri = "https://cdn.example.com/audio.m4a",
+            type = ContentType.AUDIO,
+            mime = "audio/mp4",
+            bitrate = 128_000L,
+            formatId = "140"
+        )
+
+        val rankedNoHls = MediaSelection.selectPlaybackCandidates(
+            sources = listOf(progressive360, adaptive1080, mp4Audio),
+            now = now
+        )
+        assertEquals("137", rankedNoHls[0].formatId)
+        assertEquals("https://cdn.example.com/audio.m4a", rankedNoHls[0].audioUri)
+        assertEquals("18", rankedNoHls[1].formatId)
+
+        val rankedWithHls = MediaSelection.selectPlaybackCandidates(
+            sources = listOf(progressive360, adaptive1080, hlsStream, mp4Audio),
+            now = now
+        )
+        assertEquals("hls", rankedWithHls[0].formatId)
+        assertEquals("137", rankedWithHls[1].formatId)
+        assertEquals("18", rankedWithHls[2].formatId)
+    }
 }

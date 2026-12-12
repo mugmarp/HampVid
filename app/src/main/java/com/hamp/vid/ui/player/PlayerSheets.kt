@@ -1,0 +1,548 @@
+package com.hamp.vid.ui.player
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.CloudDone
+import androidx.compose.material.icons.filled.FastForward
+import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.MusicNote
+import androidx.compose.material.icons.filled.Videocam
+import androidx.compose.material.icons.outlined.AddCircleOutline
+import androidx.compose.material.icons.outlined.CloudDownload
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
+import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.unit.dp
+import com.hamp.vid.data.db.PlaylistModel
+import com.hamp.vid.domain.DownloadFormat
+import com.hamp.vid.ui.theme.HampVidColors
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun PlayerModalSheets(
+    state: PlayerUiState,
+    playlists: List<PlaylistModel>,
+    showDownloadSheet: Boolean,
+    onDismissDownloadSheet: () -> Unit,
+    showDownloadedOptionsDialog: Boolean,
+    onDismissDownloadedOptionsDialog: () -> Unit,
+    onOpenDownloadSheetFromDialog: () -> Unit,
+    showSpeedSheet: Boolean,
+    onDismissSpeedSheet: () -> Unit,
+    onSelectSpeed: (Float) -> Unit,
+    showCaptionsSheet: Boolean,
+    onDismissCaptionsSheet: () -> Unit,
+    showQualitySheet: Boolean,
+    onDismissQualitySheet: () -> Unit,
+    onSelectQuality: (Int, String) -> Unit,
+    showPlaylistSheet: Boolean,
+    onDismissPlaylistSheet: () -> Unit,
+    onOpenPlaylists: () -> Unit,
+    viewModel: PlayerViewModel
+) {
+    if (showDownloadSheet) {
+        ModalBottomSheet(
+            onDismissRequest = onDismissDownloadSheet,
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+            containerColor = MaterialTheme.colorScheme.surface
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 18.dp, vertical = 8.dp)
+                    .padding(bottom = 24.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                SheetHeader("Download Media", onDismissDownloadSheet)
+                DownloadOptionCard(
+                    icon = Icons.Filled.Videocam,
+                    iconTint = MaterialTheme.colorScheme.primary,
+                    title = "Video + Audio (MP4)",
+                    subtitle = "Downloads MP4 video (muxes HD video + audio on device)",
+                    onClick = {
+                        onDismissDownloadSheet()
+                        viewModel.startDownload(DownloadFormat.MP4)
+                    },
+                    testTag = "download_option_mp4"
+                )
+                DownloadOptionCard(
+                    icon = Icons.Filled.MusicNote,
+                    iconTint = HampVidColors.SuccessAlt,
+                    title = "Audio Only",
+                    subtitle = "Direct audio first. Extracts AAC into an M4A file when needed.",
+                    onClick = {
+                        onDismissDownloadSheet()
+                        viewModel.startDownload(DownloadFormat.AUDIO)
+                    },
+                    testTag = "download_option_audio"
+                )
+            }
+        }
+    }
+
+    if (showDownloadedOptionsDialog) {
+        AlertDialog(
+            onDismissRequest = onDismissDownloadedOptionsDialog,
+            containerColor = MaterialTheme.colorScheme.surface,
+            title = { Text("Offline Media") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Text("\"${state.title}\" has saved formats in your Library. Save a format again to repair a missing file.")
+                    TextButton(
+                        onClick = {
+                            onDismissDownloadedOptionsDialog()
+                            viewModel.deleteDownloadsForVideo()
+                        },
+                        modifier = Modifier.testTag("offline_options_delete_button")
+                    ) {
+                        Text("Delete saved formats", color = HampVidColors.Destructive)
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        onDismissDownloadedOptionsDialog()
+                        onOpenDownloadSheetFromDialog()
+                    },
+                    modifier = Modifier.testTag("offline_options_save_another_button")
+                ) {
+                    Text("Save another format")
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = onDismissDownloadedOptionsDialog,
+                    modifier = Modifier.testTag("offline_options_cancel_button")
+                ) {
+                    Text("Cancel")
+                }
+            }
+        )
+    }
+
+    if (showSpeedSheet) {
+        ModalBottomSheet(
+            onDismissRequest = onDismissSpeedSheet,
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+            containerColor = MaterialTheme.colorScheme.surface
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 18.dp, vertical = 8.dp)
+                    .padding(bottom = 24.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                SheetHeader("Playback Speed", onDismissSpeedSheet)
+                listOf(0.25f, 0.5f, 0.75f, 1.0f, 1.25f, 1.5f, 1.75f, 2.0f).forEach { s ->
+                    val selected = state.playbackSpeed == s
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .minimumInteractiveComponentSize()
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(
+                                if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
+                                else Color.Transparent
+                            )
+                            .clickable(role = Role.Button) {
+                                onSelectSpeed(s)
+                                onDismissSpeedSheet()
+                            }
+                            .padding(horizontal = 12.dp, vertical = 12.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = if (s == 1.0f) "Normal (1×)" else "${s}×",
+                            color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onBackground,
+                            style = MaterialTheme.typography.titleSmall
+                        )
+                        if (selected) {
+                            Icon(Icons.Filled.CheckCircle, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (showCaptionsSheet) {
+        ModalBottomSheet(
+            onDismissRequest = onDismissCaptionsSheet,
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+            containerColor = MaterialTheme.colorScheme.surface
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 18.dp, vertical = 8.dp)
+                    .padding(bottom = 24.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                SheetHeader("Captions", onDismissCaptionsSheet)
+                if (state.captionLoading) {
+                    Text("Loading captions…", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                state.captionError?.let {
+                    Text(it, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.primary)
+                }
+                if (state.captionTracks.isEmpty()) {
+                    Text(
+                        text = if (state.detailsLoading) "Loading caption tracks…" else "No caption tracks were returned for this video.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .minimumInteractiveComponentSize()
+                        .clip(RoundedCornerShape(10.dp))
+                        .clickable {
+                            viewModel.selectCaptionTrack(null)
+                            onDismissCaptionsSheet()
+                        }
+                        .padding(horizontal = 12.dp, vertical = 12.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text("Off", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onBackground)
+                    if (state.selectedCaptionTrackId == null) {
+                        Icon(Icons.Filled.CheckCircle, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                    }
+                }
+                state.captionTracks.forEach { track ->
+                    val selected = state.selectedCaptionTrackId == track.id
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .minimumInteractiveComponentSize()
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.12f) else Color.Transparent)
+                            .clickable {
+                                viewModel.selectCaptionTrack(track.id)
+                                onDismissCaptionsSheet()
+                            }
+                            .padding(horizontal = 12.dp, vertical = 12.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = track.label + if (track.autoGenerated) " (auto-generated)" else "",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onBackground
+                        )
+                        if (selected) {
+                            Icon(Icons.Filled.CheckCircle, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                        }
+                    }
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (state.captionError != null && state.selectedCaptionTrackId != null) {
+                        Button(onClick = { viewModel.retryCaptions() }) {
+                            Text("Retry captions")
+                        }
+                    }
+                    Button(
+                        onClick = { viewModel.refreshCaptionTracks() },
+                        enabled = !state.captionRefreshing && !state.detailsLoading,
+                        colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary)
+                    ) {
+                        Text(if (state.captionRefreshing) "Refreshing…" else "Refresh caption tracks")
+                    }
+                }
+            }
+        }
+    }
+
+    if (showQualitySheet) {
+        ModalBottomSheet(
+            onDismissRequest = onDismissQualitySheet,
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+            containerColor = MaterialTheme.colorScheme.surface
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 18.dp, vertical = 8.dp)
+                    .padding(bottom = 24.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                SheetHeader("Stream Quality", onDismissQualitySheet)
+                state.allCandidates.forEachIndexed { idx, candidate ->
+                    val selected = idx == state.candidateIndex
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .minimumInteractiveComponentSize()
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.12f) else Color.Transparent)
+                            .clickable {
+                                onSelectQuality(idx, candidate.qualityLabel)
+                                onDismissQualitySheet()
+                            }
+                            .padding(horizontal = 12.dp, vertical = 12.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = candidate.qualityLabel,
+                                style = MaterialTheme.typography.titleSmall,
+                                color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onBackground
+                            )
+                            Text(
+                                text = buildString {
+                                    append(candidate.contentType.name)
+                                    candidate.height?.let { append(" · ${it}p") }
+                                },
+                                style = MaterialTheme.typography.labelMedium,
+                                color = HampVidColors.ForegroundMuted
+                            )
+                        }
+                        if (selected) {
+                            Icon(Icons.Filled.CheckCircle, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (showPlaylistSheet) {
+        ModalBottomSheet(
+            onDismissRequest = onDismissPlaylistSheet,
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+            containerColor = MaterialTheme.colorScheme.surface
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 18.dp, vertical = 8.dp)
+                    .padding(bottom = 24.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                SheetHeader("Add to playlist", onDismissPlaylistSheet)
+                if (playlists.isEmpty()) {
+                    Text(
+                        text = "Create a playlist in Library to organize this video.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Button(
+                        onClick = {
+                            onDismissPlaylistSheet()
+                            onOpenPlaylists()
+                        },
+                        colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary)
+                    ) {
+                        Icon(Icons.Filled.Add, contentDescription = null)
+                        Spacer(Modifier.width(6.dp))
+                        Text("Open playlists")
+                    }
+                } else {
+                    playlists.forEach { playlist ->
+                        val added = state.videoId in playlist.videoIds
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .minimumInteractiveComponentSize()
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable {
+                                    viewModel.togglePlaylistMembership(playlist.id, playlist.name, added)
+                                }
+                                .padding(vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(38.dp)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(MaterialTheme.colorScheme.background),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = if (playlist.isSyncedWithYouTube) Icons.Filled.CloudDone else Icons.Filled.Lock,
+                                    contentDescription = if (playlist.isSyncedWithYouTube) "Synced with YouTube" else "Local playlist",
+                                    tint = MaterialTheme.colorScheme.primary
+                                )
+                            }
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(playlist.name, style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onBackground)
+                                val syncLabel = if (playlist.isSyncedWithYouTube) "Synced with YouTube" else "Private to this device"
+                                Text(
+                                    "${playlist.videoIds.size} videos · $syncLabel",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = HampVidColors.ForegroundMuted
+                                )
+                            }
+                            Icon(
+                                imageVector = if (added) Icons.Filled.CheckCircle else Icons.Outlined.AddCircleOutline,
+                                contentDescription = if (added) "Remove from playlist" else "Add to playlist",
+                                tint = if (added) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun PlayerControlPill(
+    onClick: () -> Unit,
+    testTag: String,
+    content: @Composable () -> Unit
+) {
+    Box(
+        modifier = Modifier
+            .padding(end = 2.dp)
+            .minimumInteractiveComponentSize()
+            .clip(RoundedCornerShape(8.dp))
+            .clickable(role = Role.Button, onClick = onClick)
+            .testTag(testTag),
+        contentAlignment = Alignment.Center
+    ) {
+        Box(
+            modifier = Modifier
+                .clip(RoundedCornerShape(8.dp))
+                .background(Color.White.copy(alpha = 0.14f))
+                .border(1.dp, Color.White.copy(alpha = 0.22f), RoundedCornerShape(8.dp))
+                .padding(horizontal = 8.dp, vertical = 4.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            content()
+        }
+    }
+}
+
+@Composable
+internal fun PlayerActionButton(
+    icon: ImageVector,
+    label: String,
+    active: Boolean,
+    enabled: Boolean = true,
+    onClick: () -> Unit,
+    testTag: String
+) {
+    val tint = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+    Column(
+        modifier = Modifier
+            .widthIn(min = 64.dp)
+            .minimumInteractiveComponentSize()
+            .clip(RoundedCornerShape(10.dp))
+            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+            .padding(vertical = 4.dp, horizontal = 4.dp)
+            .testTag(testTag),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        Box(
+            modifier = Modifier
+                .size(44.dp)
+                .clip(CircleShape)
+                .background(MaterialTheme.colorScheme.surface)
+                .border(1.dp, MaterialTheme.colorScheme.outline, CircleShape),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(imageVector = icon, contentDescription = label, tint = tint, modifier = Modifier.size(20.dp))
+        }
+        Text(text = label, style = MaterialTheme.typography.labelMedium, color = tint, maxLines = 1)
+    }
+}
+
+@Composable
+internal fun SheetHeader(title: String, onClose: () -> Unit) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(text = title, style = MaterialTheme.typography.titleLarge, color = MaterialTheme.colorScheme.onBackground)
+        IconButton(onClick = onClose) {
+            Icon(Icons.Filled.Close, contentDescription = "Close", tint = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+    }
+}
+
+@Composable
+internal fun DownloadOptionCard(
+    icon: ImageVector,
+    iconTint: Color,
+    title: String,
+    subtitle: String,
+    onClick: () -> Unit,
+    testTag: String
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(MaterialTheme.colorScheme.background)
+            .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(12.dp))
+            .clickable(role = Role.Button, onClick = onClick)
+            .padding(14.dp)
+            .testTag(testTag),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(14.dp)
+    ) {
+        Box(
+            modifier = Modifier
+                .size(44.dp)
+                .clip(CircleShape)
+                .background(iconTint.copy(alpha = 0.15f)),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(imageVector = icon, contentDescription = null, tint = iconTint)
+        }
+        Column(modifier = Modifier.weight(1f)) {
+            Text(title, style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onBackground)
+            Text(subtitle, style = MaterialTheme.typography.bodySmall, color = HampVidColors.ForegroundMuted)
+        }
+        Icon(Icons.Outlined.CloudDownload, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+}
+
+internal fun formatPlayerTime(ms: Long): String {
+    val totalSecs = (ms / 1000L).coerceAtLeast(0L)
+    val mins = totalSecs / 60L
+    val secs = totalSecs % 60L
+    return "%d:%02d".format(mins, secs)
+}
