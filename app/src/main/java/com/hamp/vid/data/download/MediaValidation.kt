@@ -44,8 +44,14 @@ internal object MediaValidation {
                 val format = extractor.getTrackFormat(index)
                 val mime = format.getString(MediaFormat.KEY_MIME) ?: continue
                 if (!mime.startsWith("audio/") && !mime.startsWith("video/")) continue
-                require(format.containsKey(MediaFormat.KEY_DURATION) && format.getLong(MediaFormat.KEY_DURATION) > 0) {
-                    "Media duration is missing."
+                val baseExpected = expectedMime?.substringBefore(';')?.trim()?.lowercase()
+                val requiresExplicitDuration = baseExpected == null || baseExpected in setOf("audio/mp4", "video/mp4")
+                if (format.containsKey(MediaFormat.KEY_DURATION)) {
+                    require(format.getLong(MediaFormat.KEY_DURATION) > 0) {
+                        "Media duration is invalid."
+                    }
+                } else {
+                    require(!requiresExplicitDuration) { "Media duration is missing." }
                 }
                 extractor.selectTrack(index)
                 val size = if (format.containsKey(MediaFormat.KEY_MAX_INPUT_SIZE)) {

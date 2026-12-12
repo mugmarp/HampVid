@@ -40,6 +40,7 @@ class DownloadRepository(
     val storageUsedMB: StateFlow<Double?> = _storageUsedMB.asStateFlow()
 
     private val recoveringJobs = ConcurrentHashMap.newKeySet<Int>()
+    private val refreshMutex = kotlinx.coroutines.sync.Mutex()
     private var watchdogJob: Job? = null
 
     init {
@@ -55,27 +56,32 @@ class DownloadRepository(
         refreshDownloadsInternal()
     }
 
-    @Synchronized
-    private fun refreshDownloadsInternal() {
-        val items = runCatching { native.list() }.getOrElse { _downloads.value }
-        _downloads.value = items
-        _storageUsedMB.value = runCatching { native.storageUsedMB() }.getOrNull()
+    private suspend fun refreshDownloadsInternal() {
+        refreshMutex.lock()
+        val items = try {
+            val loaded = runCatching { native.list() }.getOrElse { _downloads.value }
+            _downloads.value = loaded
+            _storageUsedMB.value = runCatching { native.storageUsedMB() }.getOrNull()
 
-        val hasActiveOrOrphanWatch = items.any {
-            it.status in NativeDownloads.ACTIVE_STATUSES
-        }
-        if (hasActiveOrOrphanWatch) {
-            ensureActiveWatchdog()
-        } else {
-            watchdogJob?.cancel()
-            watchdogJob = null
+            val hasActiveOrOrphanWatch = loaded.any {
+                it.status in NativeDownloads.ACTIVE_STATUSES
+            }
+            if (hasActiveOrOrphanWatch) {
+                ensureActiveWatchdog()
+            } else {
+                watchdogJob?.cancel()
+                watchdogJob = null
+            }
+            loaded
+        } finally {
+            refreshMutex.unlock()
         }
 
         items.filter { it.status == "needs-source" }.forEach { item ->
             if (recoveringJobs.add(item.id)) {
                 scope.launch {
                     try {
-                        recoverSourceForJob(item)
+                        recoverSourceForJob(item, userInitiated = false)
                     } finally {
                         recoveringJobs.remove(item.id)
                         refreshDownloadsInternal()
@@ -97,19 +103,20 @@ class DownloadRepository(
         }
     }
 
-    private suspend fun recoverSourceForJob(item: OfflineDownloadItem) {
+    private suspend fun recoverSourceForJob(item: OfflineDownloadItem, userInitiated: Boolean): Boolean {
         val format = DownloadFormat.fromKey(item.format)
         val details = runCatching {
             youTubeRepository.fetchYouTubeVideo(
                 item.videoId,
                 if (format == DownloadFormat.AUDIO) ResolutionPurpose.DOWNLOAD_AUDIO else ResolutionPurpose.DOWNLOAD_VIDEO
             )
-        }.getOrNull() ?: return
+        }.getOrNull() ?: return false
 
-        val plan = resolveTransferPlan(item.videoId, details, format) ?: return
-        runCatching {
-            native.replaceSource(item.id, plan.toSourceMap(), userInitiated = false)
-        }
+        val plan = resolveTransferPlan(item.videoId, details, format) ?: return false
+        return runCatching {
+            native.replaceSource(item.id, plan.toSourceMap(), userInitiated = userInitiated)
+            true
+        }.getOrDefault(false)
     }
 
     private data class TransferPlan(
@@ -154,10 +161,14 @@ class DownloadRepository(
             now = now
         )
         var latestDetails = initialDetails
-        val isExpiringSoon = selection?.let { sel ->
-            (sel.source.expiresAt != null && sel.source.expiresAt <= now + 60_000L) ||
-                (sel.audioSource?.expiresAt != null && sel.audioSource.expiresAt <= now + 60_000L)
-        } ?: true
+        fun isExpiringWithin(sel: DownloadSourceSelection?, windowMs: Long): Boolean {
+            if (sel == null) return true
+            val refNow = System.currentTimeMillis()
+            val vExp = sel.source.expiresAt != null && sel.source.expiresAt <= refNow + windowMs
+            val aExp = sel.audioSource?.expiresAt != null && sel.audioSource.expiresAt <= refNow + windowMs
+            return vExp || aExp
+        }
+        val isExpiringSoon = isExpiringWithin(selection, 60_000L)
         val onlyLowResProgressive = selection != null &&
             format == DownloadFormat.MP4 &&
             !selection.requiresMux &&
@@ -180,6 +191,10 @@ class DownloadRepository(
                     selection = refreshedSelection
                 }
             }
+        }
+
+        if (isExpiringWithin(selection, 15_000L)) {
+            selection = null
         }
 
         if (selection != null) {
@@ -218,15 +233,16 @@ class DownloadRepository(
 
         if (format == DownloadFormat.AUDIO) {
             var mp4 = MediaSelection.selectDownloadSource(latestDetails.nativePlaybackCandidates, DownloadFormat.MP4)
-            if (mp4 == null) {
+            if (mp4 == null || isExpiringWithin(mp4, 60_000L)) {
                 val refreshed = runCatching {
                     youTubeRepository.fetchYouTubeVideo(videoId, ResolutionPurpose.DOWNLOAD_VIDEO)
                 }.getOrNull()
                 if (refreshed != null) {
-                    mp4 = MediaSelection.selectDownloadSource(refreshed.nativePlaybackCandidates, DownloadFormat.MP4)
+                    val freshMp4 = MediaSelection.selectDownloadSource(refreshed.nativePlaybackCandidates, DownloadFormat.MP4)
+                    if (freshMp4 != null) mp4 = freshMp4
                 }
             }
-            if (mp4 != null) {
+            if (mp4 != null && !isExpiringWithin(mp4, 15_000L)) {
                 val audioOnlyCandidate = mp4.audioSource ?: mp4.source
                 val usesDirectAudio = mp4.audioSource != null
                 val expectedBytes = audioOnlyCandidate.contentLength?.toLongOrNull()?.takeIf { it > 0 }
@@ -294,10 +310,19 @@ class DownloadRepository(
     }
 
     suspend fun resumeOrRetryDownload(item: OfflineDownloadItem) = withContext(Dispatchers.IO) {
-        val nextStatus = native.resume(item.id)
-        refreshDownloadsInternal()
-        if (nextStatus == "needs-source") {
-            recoverSourceForJob(item)
+        if (!recoveringJobs.add(item.id)) {
+            return@withContext
+        }
+        try {
+            val nextStatus = native.resume(item.id)
+            if (nextStatus == "needs-source") {
+                val recovered = recoverSourceForJob(item, userInitiated = true)
+                if (!recovered) {
+                    error("Could not refresh expired media link. Open the video and try again.")
+                }
+            }
+        } finally {
+            recoveringJobs.remove(item.id)
             refreshDownloadsInternal()
         }
     }

@@ -117,14 +117,18 @@ fun LibraryScreen(
     var playlistToDelete by remember { mutableStateOf<PlaylistModel?>(null) }
     var downloadToDelete by remember { mutableStateOf<OfflineDownloadItem?>(null) }
     var confirmClearOffline by remember { mutableStateOf(false) }
-    var pendingResumeItem by remember { mutableStateOf<OfflineDownloadItem?>(null) }
+    var pendingResumeItemId by rememberSaveable { mutableStateOf<Int?>(null) }
+    val currentDownloads by androidx.compose.runtime.rememberUpdatedState(downloads)
     var askedNotifPermission by rememberSaveable { mutableStateOf(false) }
     val notifPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
     ) { _ ->
-        pendingResumeItem?.let { item ->
-            pendingResumeItem = null
-            viewModel.resumeOrRetryDownload(item)
+        val pendingId = pendingResumeItemId
+        pendingResumeItemId = null
+        if (pendingId != null) {
+            currentDownloads.firstOrNull { it.id == pendingId }?.let { item ->
+                viewModel.resumeOrRetryDownload(item)
+            }
         }
     }
 
@@ -137,7 +141,7 @@ fun LibraryScreen(
             ) != PackageManager.PERMISSION_GRANTED
         ) {
             askedNotifPermission = true
-            pendingResumeItem = item
+            pendingResumeItemId = item.id
             notifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
         } else {
             viewModel.resumeOrRetryDownload(item)

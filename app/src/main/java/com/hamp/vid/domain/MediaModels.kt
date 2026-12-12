@@ -236,12 +236,10 @@ object MediaSelection {
                     candidate.contentType == ContentType.AUDIO &&
                         isMp4Container(candidate) &&
                         (mime == null || mime == "audio/mp4") &&
-                        (candidate.codecs.isEmpty() || candidate.codecs.any { it.startsWith("mp4a", ignoreCase = true) })
+                        candidate.codecs.any { it.startsWith("mp4a", ignoreCase = true) }
                 }
                 .sortedWith(
-                    compareByDescending<PlaybackSource> { src ->
-                        src.codecs.any { it.startsWith("mp4a", ignoreCase = true) }
-                    }.thenByDescending { it.bitrate ?: 0L }
+                    compareByDescending<PlaybackSource> { it.bitrate ?: 0L }
                 )
                 .firstOrNull()
 
@@ -251,7 +249,11 @@ object MediaSelection {
                     candidate.contentType == ContentType.ADAPTIVE_VIDEO &&
                         isMp4Container(candidate) &&
                         (mime == null || mime == "video/mp4") &&
-                        (candidate.codecs.isEmpty() || candidate.codecs.any { it.startsWith("avc1", ignoreCase = true) })
+                        candidate.codecs.any {
+                            it.startsWith("avc1", ignoreCase = true) ||
+                                it.startsWith("hev1", ignoreCase = true) ||
+                                it.startsWith("hvc1", ignoreCase = true)
+                        }
                 }
                 .sortedWith(
                     compareByDescending<PlaybackSource> { src ->

@@ -29,7 +29,6 @@ class NativeDownloadService : JobService() {
         if (row.status in listOf("paused", "completed", "failed", "cancelled", "needs-source")) return false
         val work = RunningTransfer()
         if (downloads.running.putIfAbsent(id, work) != null) {
-            jobFinished(params, true)
             return false
         }
         // Call setNotification synchronously on API 34+ without acquiring row locks or SQLite on the main thread.
@@ -295,18 +294,23 @@ class NativeDownloadService : JobService() {
                 downloads.running.remove(id, work)
                 work.done.countDown()
                 Thread.interrupted()
-                controlExecutor.execute {
-                    downloads.dismissStoppedNotification(id)
-                    if (!work.osStopped && retry) {
-                        downloads.requeue(id, ownedRun)
-                    } else {
-                        downloads.notifyChanged()
-                    }
-                }
                 if (!work.osStopped) {
                     main.post {
                         Log.i("HampVidDownload", "job=$id wantsReschedule=$retry")
-                        jobFinished(params, retry)
+                        jobFinished(params, false)
+                        controlExecutor.execute {
+                            downloads.dismissStoppedNotification(id)
+                            if (retry) {
+                                downloads.requeue(id, ownedRun)
+                            } else {
+                                downloads.notifyChanged()
+                            }
+                        }
+                    }
+                } else {
+                    controlExecutor.execute {
+                        downloads.dismissStoppedNotification(id)
+                        downloads.notifyChanged()
                     }
                 }
             }

@@ -50,6 +50,7 @@ class NativeDownloads private constructor(private val context: Context) {
     private val missingSince = ConcurrentHashMap<Int, Long>()
     private val locks = ConcurrentHashMap<String, ReentrantLock>()
     private val recovering = ConcurrentHashMap.newKeySet<Int>()
+    private val publicationExecutor = java.util.concurrent.Executors.newSingleThreadExecutor()
 
     private val _updates = MutableSharedFlow<Unit>(
         replay = 0,
@@ -147,7 +148,7 @@ class NativeDownloads private constructor(private val context: Context) {
                 JobScheduler.RESULT_FAILURE
             }
         }
-        if (result != JobScheduler.RESULT_SUCCESS && userInitiated) {
+        if (result != JobScheduler.RESULT_SUCCESS) {
             store.state(row.id, "paused", "Android could not start this transfer. Tap Resume.")
             notifyChanged()
         }
@@ -432,14 +433,15 @@ class NativeDownloads private constructor(private val context: Context) {
     }
 
     fun list(): List<OfflineDownloadItem> = store.rows().mapNotNull { row ->
-        if (row.status == "publishing" && running[row.id] == null) recoverPublication(row.id)
+        if (row.status == "publishing" && running[row.id] == null && !recovering.contains(row.id)) {
+            publicationExecutor.execute { recoverPublication(row.id) }
+        }
         val outputCorrupt = row.status == "completed" &&
             (!store.output(row).isFile || store.output(row).length() != row.outputSize)
         val orphanedActive = row.status in ACTIVE_STATUSES &&
             running[row.id] == null &&
             scheduler().getPendingJob(schedulerId(row.id)) == null
         val needsMutationCheck = row.status == "cancelled" ||
-            row.status == "publishing" ||
             outputCorrupt ||
             orphanedActive
 

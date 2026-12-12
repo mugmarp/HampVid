@@ -391,4 +391,40 @@ class MediaSelectionTest {
         assertFalse(selection!!.requiresMux)
         assertEquals("18", selection.source.formatId)
     }
+
+    @Test
+    fun `selectDownloadSource excludes unlabelled adaptive MP4 with empty codecs from mux-av`() {
+        val progressive360 = src(
+            uri = "https://cdn.example.com/prog360.mp4",
+            type = ContentType.PROGRESSIVE,
+            height = 360,
+            bitrate = 500_000L,
+            formatId = "18"
+        )
+        val unlabelledAdaptive1080 = src(
+            uri = "https://cdn.example.com/v1080_unknown.mp4",
+            type = ContentType.ADAPTIVE_VIDEO,
+            codecs = emptyList(),
+            height = 1080,
+            bitrate = 3_500_000L,
+            formatId = "unknown"
+        )
+        val mp4Audio = src(
+            uri = "https://cdn.example.com/audio.m4a",
+            type = ContentType.AUDIO,
+            mime = "audio/mp4",
+            codecs = listOf("mp4a.40.2"),
+            bitrate = 128_000L,
+            formatId = "140"
+        )
+
+        val selection = MediaSelection.selectDownloadSource(
+            sources = listOf(progressive360, unlabelledAdaptive1080, mp4Audio),
+            format = DownloadFormat.MP4,
+            now = now
+        )
+        assertNotNull(selection)
+        assertFalse(selection!!.requiresMux)
+        assertEquals("18", selection.source.formatId)
+    }
 }

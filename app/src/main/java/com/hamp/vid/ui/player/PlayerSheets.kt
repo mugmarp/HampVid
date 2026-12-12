@@ -87,7 +87,7 @@ internal fun PlayerModalSheets(
     viewModel: PlayerViewModel
 ) {
     val context = LocalContext.current
-    var pendingDownloadFormat by remember { mutableStateOf<DownloadFormat?>(null) }
+    var pendingDownloadFormat by rememberSaveable { mutableStateOf<DownloadFormat?>(null) }
     var askedNotificationPermission by rememberSaveable { mutableStateOf(false) }
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
