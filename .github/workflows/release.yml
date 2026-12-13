@@ -35,6 +35,20 @@ jobs:
             fi
           fi
 
+      - name: Ensure google-services.json exists for Firebase builds
+        env:
+          GOOGLE_SERVICES_JSON_BASE64: ${{ secrets.GOOGLE_SERVICES_JSON_BASE64 }}
+        run: |
+          if [ ! -f app/google-services.json ]; then
+            if [ -z "$GOOGLE_SERVICES_JSON_BASE64" ]; then
+              echo "::error::app/google-services.json is missing and GOOGLE_SERVICES_JSON_BASE64 secret is not set."
+              exit 1
+            fi
+            printf '%s' "$GOOGLE_SERVICES_JSON_BASE64" | tr -d '\n\r ' | base64 --decode > app/google-services.json
+          fi
+          test -s app/google-services.json
+          python3 -m json.tool app/google-services.json > /dev/null
+
       - name: Grant Gradle wrapper execute permission
         run: chmod +x gradlew
 
