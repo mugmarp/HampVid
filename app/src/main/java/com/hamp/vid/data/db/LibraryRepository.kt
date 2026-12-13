@@ -166,7 +166,7 @@ class LibraryRepository(private val dao: HampVidDao) {
             remoteId = remoteId,
             remoteItemIds = remoteItemIds,
             syncedAt = System.currentTimeMillis()
-        )
+        ) ?: throw IllegalStateException("Playlist was removed before upload finished.")
     }
 
     suspend fun getPlaylist(playlistId: String): PlaylistEntity? = dao.getPlaylistById(playlistId)
@@ -267,7 +267,7 @@ class LibraryRepository(private val dao: HampVidDao) {
 
     suspend fun clearHistory() {
         dao.clearHistory()
-        dao.pruneVideoCatalog()
+        dao.pruneVideoCatalog(keepLimit = 0)
     }
 
     suspend fun resetAllLocalData() {

@@ -9,6 +9,8 @@ import com.hamp.vid.data.db.HampVidDatabase
 import com.hamp.vid.data.db.LibraryRepository
 import com.hamp.vid.data.db.LocalVideoMetadata
 import com.hamp.vid.data.db.PlaylistEntity
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import okhttp3.OkHttpClient
@@ -24,6 +26,8 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 import java.net.InetAddress
 import java.net.ServerSocket
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import kotlin.concurrent.thread
 
 @RunWith(RobolectricTestRunner::class)
@@ -1122,6 +1126,115 @@ class YouTubeAccountSyncTest {
                 assertTrue(catalog.containsKey("likedRefVid1"))
                 assertTrue(catalog.containsKey("histVid115"))
                 assertFalse(catalog.containsKey("extraCat1"))
+
+                // clearHistory purges unreferenced history metadata while retaining liked entries
+                repo.clearHistory()
+                assertTrue(repo.history.first().isEmpty())
+                val catalogAfterClear = repo.videoCatalog.first()
+                assertTrue(catalogAfterClear.containsKey("likedRefVid1"))
+                assertFalse(catalogAfterClear.containsKey("histVid115"))
+            } finally {
+                db.close()
+            }
+        }
+
+    @Test
+    fun `signOutAndClearRemoteCache prevents stale in-flight syncAll from repopulating Room or auth state`() =
+        runBlocking {
+            val context = ApplicationProvider.getApplicationContext<Context>()
+            val db = Room.inMemoryDatabaseBuilder(context, HampVidDatabase::class.java)
+                .allowMainThreadQueries()
+                .build()
+
+            val playlistsHit = CountDownLatch(1)
+            val allowPlaylistsContinue = CountDownLatch(1)
+
+            MockHttpServer { req ->
+                when {
+                    req.method == "GET" && req.path == "/youtube/v3/subscriptions" -> {
+                        200 to JSONObject().put(
+                            "items",
+                            JSONArray().put(
+                                JSONObject()
+                                    .put("id", "sub-race-1")
+                                    .put(
+                                        "snippet",
+                                        JSONObject()
+                                            .put("title", "Race Channel")
+                                            .put("resourceId", JSONObject().put("channelId", "UCrace12345678"))
+                                    )
+                            )
+                        ).toString()
+                    }
+                    req.method == "GET" && req.path == "/youtube/v3/playlists" -> {
+                        playlistsHit.countDown()
+                        allowPlaylistsContinue.await(5, TimeUnit.SECONDS)
+                        200 to JSONObject().put(
+                            "items",
+                            JSONArray().put(
+                                JSONObject()
+                                    .put("id", "PLrace1")
+                                    .put("snippet", JSONObject().put("title", "Should Not Leak"))
+                                    .put("status", JSONObject().put("privacyStatus", "private"))
+                                    .put("contentDetails", JSONObject().put("itemCount", 0))
+                            )
+                        ).toString()
+                    }
+                    else -> 404 to "{}"
+                }
+            }.use { server ->
+                try {
+                    val libraryRepo = LibraryRepository(db.hampVidDao())
+                    val api = YouTubeAccountApi(
+                        httpClient = OkHttpClient(),
+                        youtubeBaseUrl = "${server.baseUrl}/youtube/v3",
+                        userInfoUrl = "${server.baseUrl}/userinfo"
+                    )
+                    val authManager = GoogleAuthManager(context, api)
+                    authManager.setSessionForTesting("tok-race")
+                    val syncRepo = YouTubeSyncRepository(authManager, api, libraryRepo)
+
+                    val syncJob = async(Dispatchers.IO) { syncRepo.syncAll() }
+                    assertTrue(playlistsHit.await(5, TimeUnit.SECONDS))
+
+                    // Sign out while syncAll HTTP request is suspended mid-flight
+                    syncRepo.signOutAndClearRemoteCache()
+                    allowPlaylistsContinue.countDown()
+
+                    val syncResult = syncJob.await()
+                    assertTrue(syncResult.isFailure)
+                    assertTrue(libraryRepo.subscriptions.first().isEmpty())
+                    assertTrue(libraryRepo.playlists.first().isEmpty())
+                    assertFalse(authManager.state.value.isSignedIn)
+                    assertFalse(authManager.state.value.hasYouTubeScope)
+                    assertNull(authManager.currentAccessToken())
+                } finally {
+                    allowPlaylistsContinue.countDown()
+                    db.close()
+                }
+            }
+        }
+
+    @Test
+    fun `promoteLocalPlaylistToSynced fails cleanly without creating a ghost playlist when deleted`() =
+        runBlocking {
+            val context = ApplicationProvider.getApplicationContext<Context>()
+            val db = Room.inMemoryDatabaseBuilder(context, HampVidDatabase::class.java)
+                .allowMainThreadQueries()
+                .build()
+            try {
+                val repo = LibraryRepository(db.hampVidDao())
+                val localId = repo.createPlaylist("Ephemeral", ).orEmpty()
+                repo.deletePlaylist(localId)
+
+                var failed = false
+                try {
+                    repo.promoteLocalPlaylistToSynced(localId, "PLghost999", emptyMap())
+                } catch (_: IllegalStateException) {
+                    failed = true
+                }
+                assertTrue(failed)
+                assertTrue(repo.playlists.first().isEmpty())
             } finally {
                 db.close()
             }

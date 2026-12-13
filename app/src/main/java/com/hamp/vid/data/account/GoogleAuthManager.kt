@@ -31,6 +31,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
 import java.security.SecureRandom
+import java.util.concurrent.atomic.AtomicLong
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
@@ -56,10 +57,19 @@ class GoogleAuthManager(
 
     @Volatile
     private var accessToken: String? = null
+    @Volatile
+    private var tokenAcquiredAtMs: Long = 0L
+    @Volatile
+    private var isTestSession: Boolean = false
+
+    private val sessionGeneration = AtomicLong(0L)
+    private val sessionLock = Any()
     private val tokenRefreshMutex = Mutex()
 
     private val _state = MutableStateFlow(loadPersistedState())
     val state: StateFlow<GoogleAuthState> = _state.asStateFlow()
+
+    fun currentSessionGeneration(): Long = sessionGeneration.get()
 
     private fun loadPersistedState(): GoogleAuthState {
         val signedIn = prefs.getBoolean(KEY_SIGNED_IN, false)
@@ -89,58 +99,80 @@ class GoogleAuthManager(
         }.apply()
     }
 
-    fun currentAccessToken(): String? = accessToken
+    fun currentAccessToken(): String? = synchronized(sessionLock) {
+        val tok = accessToken?.takeIf { it.isNotBlank() } ?: return null
+        if (!isTestSession && System.currentTimeMillis() - tokenAcquiredAtMs >= TOKEN_SOFT_TTL_MS) {
+            return null
+        }
+        tok
+    }
 
     @VisibleForTesting
     internal fun setSessionForTesting(token: String?, signedIn: Boolean = !token.isNullOrBlank()) {
-        accessToken = token
-        _state.update {
-            it.copy(
-                isSignedIn = signedIn,
-                hasYouTubeScope = !token.isNullOrBlank()
-            )
+        synchronized(sessionLock) {
+            sessionGeneration.incrementAndGet()
+            accessToken = token
+            tokenAcquiredAtMs = System.currentTimeMillis()
+            isTestSession = !token.isNullOrBlank()
+            _state.update {
+                it.copy(
+                    isSignedIn = signedIn,
+                    hasYouTubeScope = !token.isNullOrBlank(),
+                    errorMessage = null
+                )
+            }
         }
     }
 
-    fun markSyncing(syncing: Boolean, statusMessage: String? = null) {
-        _state.update {
-            it.copy(
-                isSyncing = syncing,
-                statusMessage = statusMessage ?: it.statusMessage,
-                errorMessage = if (syncing) null else it.errorMessage
-            )
+    fun markSyncing(syncing: Boolean, statusMessage: String? = null, expectedGeneration: Long? = null) {
+        synchronized(sessionLock) {
+            if (expectedGeneration != null && expectedGeneration != sessionGeneration.get()) return
+            _state.update {
+                it.copy(
+                    isSyncing = syncing,
+                    statusMessage = statusMessage ?: it.statusMessage,
+                    errorMessage = if (syncing) null else it.errorMessage
+                )
+            }
         }
     }
 
-    fun markSyncSuccess(message: String) {
-        val now = System.currentTimeMillis()
-        persistProfile(
-            signedIn = _state.value.isSignedIn,
-            email = _state.value.email,
-            displayName = _state.value.displayName,
-            avatarUrl = _state.value.avatarUrl,
-            lastSyncedAt = now
-        )
-        _state.update {
-            it.copy(
-                isSyncing = false,
-                lastSyncedAt = now,
-                statusMessage = message,
-                errorMessage = null
+    fun markSyncSuccess(message: String, expectedGeneration: Long? = null) {
+        synchronized(sessionLock) {
+            if (expectedGeneration != null && expectedGeneration != sessionGeneration.get()) return
+            val now = System.currentTimeMillis()
+            persistProfile(
+                signedIn = _state.value.isSignedIn,
+                email = _state.value.email,
+                displayName = _state.value.displayName,
+                avatarUrl = _state.value.avatarUrl,
+                lastSyncedAt = now
             )
+            _state.update {
+                it.copy(
+                    isSyncing = false,
+                    lastSyncedAt = now,
+                    statusMessage = message,
+                    errorMessage = null
+                )
+            }
         }
     }
 
-    fun markSyncError(message: String, expired: Boolean = false) {
-        if (expired) {
-            accessToken = null
-        }
-        _state.update {
-            it.copy(
-                isSyncing = false,
-                hasYouTubeScope = if (expired) false else it.hasYouTubeScope,
-                errorMessage = message
-            )
+    fun markSyncError(message: String, expired: Boolean = false, expectedGeneration: Long? = null) {
+        synchronized(sessionLock) {
+            if (expectedGeneration != null && expectedGeneration != sessionGeneration.get()) return
+            if (expired) {
+                accessToken = null
+                tokenAcquiredAtMs = 0L
+            }
+            _state.update {
+                it.copy(
+                    isSyncing = false,
+                    hasYouTubeScope = if (expired) false else it.hasYouTubeScope,
+                    errorMessage = message
+                )
+            }
         }
     }
 
@@ -298,17 +330,35 @@ class GoogleAuthManager(
 
     suspend fun ensureSilentSessionOnStartup(): Boolean {
         if (!_state.value.isSignedIn) return false
-        return !tryRefreshSilentAccessToken().isNullOrBlank()
+        return !tryRefreshSilentAccessToken(timeoutMs = STARTUP_REFRESH_TIMEOUT_MS).isNullOrBlank()
     }
 
-    suspend fun tryRefreshSilentAccessToken(): String? = tokenRefreshMutex.withLock {
-        accessToken?.takeIf { it.isNotBlank() }?.let { return it }
-        if (!_state.value.isSignedIn) return null
+    suspend fun refreshAccessTokenOnExpiry(failedToken: String?): String? {
+        val shouldRefresh = synchronized(sessionLock) {
+            if (isTestSession || !_state.value.isSignedIn) return@synchronized false
+            if (failedToken == null || accessToken == failedToken) {
+                accessToken = null
+                tokenAcquiredAtMs = 0L
+            }
+            true
+        }
+        if (!shouldRefresh) return null
+        return tryRefreshSilentAccessToken()
+    }
+
+    suspend fun tryRefreshSilentAccessToken(
+        timeoutMs: Long = SILENT_REFRESH_TIMEOUT_MS
+    ): String? = tokenRefreshMutex.withLock {
+        currentAccessToken()?.let { return it }
+        val startGen = synchronized(sessionLock) {
+            if (isTestSession || !_state.value.isSignedIn) return null
+            sessionGeneration.get()
+        }
         return runCatching {
             val authRequest = AuthorizationRequest.builder()
                 .setRequestedScopes(YOUTUBE_SCOPES)
                 .build()
-            val result = withTimeoutOrNull(2_000L) {
+            val result = withTimeoutOrNull(timeoutMs) {
                 Identity.getAuthorizationClient(appContext)
                     .authorize(authRequest)
                     .awaitResult()
@@ -317,9 +367,16 @@ class GoogleAuthManager(
                 val granted = result.grantedScopes
                 val hasYt = granted.isEmpty() || YOUTUBE_SCOPE in granted
                 if (hasYt) {
-                    accessToken = result.accessToken
-                    _state.update { it.copy(hasYouTubeScope = true, errorMessage = null) }
-                    result.accessToken
+                    synchronized(sessionLock) {
+                        if (sessionGeneration.get() != startGen || !_state.value.isSignedIn) {
+                            return null
+                        }
+                        accessToken = result.accessToken
+                        tokenAcquiredAtMs = System.currentTimeMillis()
+                        isTestSession = false
+                        _state.update { it.copy(hasYouTubeScope = true, errorMessage = null) }
+                        result.accessToken
+                    }
                 } else {
                     null
                 }
@@ -336,61 +393,80 @@ class GoogleAuthManager(
         val cleanToken = token?.takeIf { it.isNotBlank() }
         val hasYouTube = cleanToken != null && (grantedScopes.isEmpty() || YOUTUBE_SCOPE in grantedScopes)
         if (!hasYouTube) {
-            accessToken = null
-            _state.update {
-                it.copy(
-                    isAuthorizing = false,
-                    hasYouTubeScope = false,
-                    errorMessage = "YouTube read/write permission was not granted."
-                )
+            synchronized(sessionLock) {
+                accessToken = null
+                tokenAcquiredAtMs = 0L
+                _state.update {
+                    it.copy(
+                        isAuthorizing = false,
+                        hasYouTubeScope = false,
+                        errorMessage = "YouTube read/write permission was not granted."
+                    )
+                }
             }
             return false
         }
 
-        accessToken = cleanToken
+        val startGen = sessionGeneration.get()
         val existing = _state.value
         val userInfo = if (existing.email.isNullOrBlank() || existing.displayName.isNullOrBlank()) {
             runCatching { api.fetchUserInfo(cleanToken) }.getOrNull()
         } else {
             null
         }
-        val finalEmail = userInfo?.email ?: existing.email
-        val finalName = userInfo?.name ?: existing.displayName ?: finalEmail ?: "Google Account"
-        val finalAvatar = userInfo?.pictureUrl ?: existing.avatarUrl
 
-        persistProfile(
-            signedIn = true,
-            email = finalEmail,
-            displayName = finalName,
-            avatarUrl = finalAvatar
-        )
-        _state.update {
-            it.copy(
-                isSignedIn = true,
-                email = finalEmail,
-                displayName = finalName,
-                avatarUrl = finalAvatar,
-                hasYouTubeScope = true,
-                isAuthorizing = false,
-                statusMessage = "Connected to YouTube sync",
-                errorMessage = null
-            )
+        return synchronized(sessionLock) {
+            if (sessionGeneration.get() != startGen) {
+                false
+            } else {
+                val latest = _state.value
+                val finalEmail = userInfo?.email ?: latest.email
+                val finalName = userInfo?.name ?: latest.displayName ?: finalEmail ?: "Google Account"
+                val finalAvatar = userInfo?.pictureUrl ?: latest.avatarUrl
+
+                accessToken = cleanToken
+                tokenAcquiredAtMs = System.currentTimeMillis()
+                isTestSession = false
+                persistProfile(
+                    signedIn = true,
+                    email = finalEmail,
+                    displayName = finalName,
+                    avatarUrl = finalAvatar
+                )
+                _state.update {
+                    it.copy(
+                        isSignedIn = true,
+                        email = finalEmail,
+                        displayName = finalName,
+                        avatarUrl = finalAvatar,
+                        hasYouTubeScope = true,
+                        isAuthorizing = false,
+                        statusMessage = "Connected to YouTube sync",
+                        errorMessage = null
+                    )
+                }
+                true
+            }
         }
-        return true
     }
 
     suspend fun signOut() {
-        accessToken = null
-        persistProfile(signedIn = false, email = null, displayName = null, avatarUrl = null, lastSyncedAt = null)
+        synchronized(sessionLock) {
+            sessionGeneration.incrementAndGet()
+            accessToken = null
+            tokenAcquiredAtMs = 0L
+            isTestSession = false
+            persistProfile(signedIn = false, email = null, displayName = null, avatarUrl = null, lastSyncedAt = null)
+            _state.value = GoogleAuthState(
+                isSignedIn = false,
+                statusMessage = "Signed out. Anonymous local mode is active."
+            )
+        }
         withTimeoutOrNull(1_500L) {
             runCatching {
                 CredentialManager.create(appContext).clearCredentialState(ClearCredentialStateRequest())
             }
         }
-        _state.value = GoogleAuthState(
-            isSignedIn = false,
-            statusMessage = "Signed out. Anonymous local mode is active."
-        )
     }
 
     private suspend fun <T> Task<T>.awaitResult(): T = suspendCancellableCoroutine { cont ->
@@ -418,6 +494,9 @@ class GoogleAuthManager(
         private const val KEY_DISPLAY_NAME = "display_name"
         private const val KEY_AVATAR_URL = "avatar_url"
         private const val KEY_LAST_SYNCED_AT = "last_synced_at"
+        private const val TOKEN_SOFT_TTL_MS = 50L * 60_000L
+        private const val SILENT_REFRESH_TIMEOUT_MS = 4_000L
+        private const val STARTUP_REFRESH_TIMEOUT_MS = 5_000L
 
         const val YOUTUBE_SCOPE = "https://www.googleapis.com/auth/youtube"
         private val YOUTUBE_SCOPES = listOf(

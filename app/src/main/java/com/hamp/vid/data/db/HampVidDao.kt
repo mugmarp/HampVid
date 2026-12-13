@@ -208,16 +208,16 @@ interface HampVidDao {
         remoteId: String,
         remoteItemIds: Map<String, String>,
         syncedAt: Long
-    ): String {
-        val existing = getPlaylistById(localPlaylistId)
+    ): String? {
+        val existing = getPlaylistById(localPlaylistId) ?: return null
         val existingItems = getPlaylistItemsForPlaylist(localPlaylistId)
         val newId = "yt-$remoteId"
         insertPlaylist(
             PlaylistEntity(
                 id = newId,
-                name = existing?.name ?: "YouTube Playlist",
-                isPrivate = existing?.isPrivate ?: true,
-                createdAt = existing?.createdAt ?: syncedAt,
+                name = existing.name,
+                isPrivate = existing.isPrivate,
+                createdAt = existing.createdAt,
                 source = PlaylistEntity.SOURCE_YOUTUBE,
                 remoteId = remoteId,
                 syncedAt = syncedAt

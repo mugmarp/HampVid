@@ -22,20 +22,50 @@ class YouTubeSyncRepository(
     private val libraryRepository: LibraryRepository
 ) {
     private val syncMutex = Mutex()
+    private val dbCommitMutex = Mutex()
 
     private suspend fun activeTokenOrNull(): String? {
         return authManager.currentAccessToken() ?: authManager.tryRefreshSilentAccessToken()
     }
 
+    private suspend fun <T> executeWithAuthRetry(
+        initialToken: String,
+        startGen: Long,
+        allowRefreshRetry: Boolean = true,
+        block: suspend (token: String) -> T
+    ): T {
+        return try {
+            block(initialToken)
+        } catch (expired: YouTubeAuthExpiredException) {
+            if (!allowRefreshRetry || startGen != authManager.currentSessionGeneration()) {
+                throw expired
+            }
+            val refreshed = authManager.refreshAccessTokenOnExpiry(initialToken) ?: throw expired
+            if (refreshed == initialToken || startGen != authManager.currentSessionGeneration()) {
+                throw expired
+            }
+            block(refreshed)
+        }
+    }
+
     suspend fun syncAll(tokenOverride: String? = null): Result<SyncSummary> = syncMutex.withLock {
+        val startGen = authManager.currentSessionGeneration()
+        val expectedGen = if (tokenOverride == null) startGen else null
         val token = tokenOverride ?: activeTokenOrNull()
         if (token.isNullOrBlank()) {
             return Result.failure(IllegalStateException("Sign in and authorize YouTube access to sync."))
         }
-        authManager.markSyncing(true, "Syncing YouTube subscriptions & playlists…")
+        authManager.markSyncing(true, "Syncing YouTube subscriptions & playlists…", expectedGeneration = expectedGen)
         return try {
-            val remoteSubs = api.fetchSubscriptions(token)
-            val remotePlaylists = api.fetchPlaylistsWithItems(token)
+            val (remoteSubs, remotePlaylists) = executeWithAuthRetry(
+                initialToken = token,
+                startGen = startGen,
+                allowRefreshRetry = tokenOverride == null
+            ) { activeToken ->
+                val subs = api.fetchSubscriptions(activeToken)
+                val playlists = api.fetchPlaylistsWithItems(activeToken)
+                subs to playlists
+            }
             val now = System.currentTimeMillis()
 
             val subEntities = remoteSubs.mapIndexed { idx, sub ->
@@ -48,7 +78,6 @@ class YouTubeSyncRepository(
                     remoteSubscriptionId = sub.subscriptionId
                 )
             }
-            libraryRepository.replaceRemoteSubscriptions(subEntities)
 
             val plEntities = mutableListOf<PlaylistEntity>()
             val plItemEntities = mutableListOf<PlaylistItemEntity>()
@@ -86,11 +115,22 @@ class YouTubeSyncRepository(
                 }
             }
 
-            libraryRepository.replaceRemotePlaylists(
-                playlists = plEntities,
-                items = plItemEntities,
-                catalog = catalogEntries.values.toList()
-            )
+            val committed = dbCommitMutex.withLock {
+                if (expectedGen != null && expectedGen != authManager.currentSessionGeneration()) {
+                    false
+                } else {
+                    libraryRepository.replaceRemoteSubscriptions(subEntities)
+                    libraryRepository.replaceRemotePlaylists(
+                        playlists = plEntities,
+                        items = plItemEntities,
+                        catalog = catalogEntries.values.toList()
+                    )
+                    true
+                }
+            }
+            if (!committed) {
+                return Result.failure(IllegalStateException("Signed out while sync was in progress."))
+            }
 
             val summary = SyncSummary(
                 subscriptionCount = subEntities.size,
@@ -98,16 +138,24 @@ class YouTubeSyncRepository(
                 playlistItemCount = plItemEntities.size
             )
             authManager.markSyncSuccess(
-                "Synced ${summary.subscriptionCount} subscriptions & ${summary.playlistCount} playlists"
+                "Synced ${summary.subscriptionCount} subscriptions & ${summary.playlistCount} playlists",
+                expectedGeneration = expectedGen
             )
             Result.success(summary)
         } catch (ce: CancellationException) {
             throw ce
         } catch (expired: YouTubeAuthExpiredException) {
-            authManager.markSyncError(expired.message ?: "YouTube session expired.", expired = true)
+            authManager.markSyncError(
+                expired.message ?: "YouTube session expired.",
+                expired = true,
+                expectedGeneration = expectedGen
+            )
             Result.failure(expired)
         } catch (err: Exception) {
-            authManager.markSyncError(err.message ?: "YouTube sync failed.")
+            authManager.markSyncError(
+                err.message ?: "YouTube sync failed.",
+                expectedGeneration = expectedGen
+            )
             Result.failure(err)
         }
     }
@@ -124,6 +172,7 @@ class YouTubeSyncRepository(
             return Result.failure(IllegalArgumentException("Channel identifier is missing."))
         }
 
+        val startGen = authManager.currentSessionGeneration()
         val existingSub = libraryRepository.getSubscription(canonicalOrRaw)
             ?: if (canonicalOrRaw != rawTrimmed) libraryRepository.getSubscription(rawTrimmed) else null
         val token = activeTokenOrNull()
@@ -140,30 +189,42 @@ class YouTubeSyncRepository(
             }
 
             return try {
-                val resolvedId = api.resolveChannelId(token, existingSub?.channelId ?: canonicalOrRaw)
+                val resolvedId = executeWithAuthRetry(token, startGen) { activeToken ->
+                    val resolved = api.resolveChannelId(activeToken, existingSub?.channelId ?: canonicalOrRaw)
+                    if (resolved != null) {
+                        try {
+                            api.unsubscribe(
+                                accessToken = activeToken,
+                                subscriptionId = existingSub?.remoteSubscriptionId,
+                                channelId = resolved
+                            )
+                        } catch (apiErr: YouTubeApiException) {
+                            if (apiErr.code != 404) throw apiErr
+                        }
+                    }
+                    resolved
+                }
                 if (resolvedId == null) {
                     removeSubscriptionRows(canonicalOrRaw, rawTrimmed, existingSub?.channelId)
                     return Result.success("Unsubscribed locally")
-                }
-                try {
-                    api.unsubscribe(
-                        accessToken = token,
-                        subscriptionId = existingSub?.remoteSubscriptionId,
-                        channelId = resolvedId
-                    )
-                } catch (apiErr: YouTubeApiException) {
-                    if (apiErr.code != 404) throw apiErr
                 }
                 removeSubscriptionRows(resolvedId, canonicalOrRaw, rawTrimmed, existingSub?.channelId)
                 Result.success("Unsubscribed on YouTube & device")
             } catch (ce: CancellationException) {
                 throw ce
             } catch (expired: YouTubeAuthExpiredException) {
-                authManager.markSyncError(expired.message ?: "Session expired.", expired = true)
+                authManager.markSyncError(
+                    expired.message ?: "Session expired.",
+                    expired = true,
+                    expectedGeneration = startGen
+                )
                 Result.failure(expired)
             } catch (err: Exception) {
                 if (existingSub?.isRemote == true) {
-                    authManager.markSyncError(err.message ?: "Could not unsubscribe on YouTube.")
+                    authManager.markSyncError(
+                        err.message ?: "Could not unsubscribe on YouTube.",
+                        expectedGeneration = startGen
+                    )
                     Result.failure(err)
                 } else {
                     removeSubscriptionRows(canonicalOrRaw, rawTrimmed, existingSub?.channelId)
@@ -191,8 +252,28 @@ class YouTubeSyncRepository(
         }
 
         return try {
-            val resolvedId = api.resolveChannelId(token, canonicalOrRaw)
-            if (resolvedId == null) {
+            val outcome = executeWithAuthRetry(token, startGen) { activeToken ->
+                val resolvedId = api.resolveChannelId(activeToken, canonicalOrRaw)
+                    ?: return@executeWithAuthRetry null
+                val remoteSub = try {
+                    api.subscribe(activeToken, resolvedId)
+                } catch (apiErr: YouTubeApiException) {
+                    if (apiErr.reason == "subscriptionDuplicate") {
+                        val remoteId = runCatching { api.findSubscriptionIdForChannel(activeToken, resolvedId) }.getOrNull()
+                        RemoteSubscription(
+                            subscriptionId = remoteId ?: existingSub?.remoteSubscriptionId.orEmpty(),
+                            channelId = resolvedId,
+                            title = cleanName,
+                            thumbnail = thumbnail
+                        )
+                    } else {
+                        throw apiErr
+                    }
+                }
+                resolvedId to remoteSub
+            }
+
+            if (outcome == null) {
                 val localEntity = SubscriptionEntity(
                     channelId = canonicalOrRaw,
                     name = cleanName,
@@ -207,22 +288,7 @@ class YouTubeSyncRepository(
                 return Result.success("Subscribed locally (channel ID could not be matched to YouTube)")
             }
 
-            val remoteSub = try {
-                api.subscribe(token, resolvedId)
-            } catch (apiErr: YouTubeApiException) {
-                if (apiErr.reason == "subscriptionDuplicate") {
-                    val remoteId = runCatching { api.findSubscriptionIdForChannel(token, resolvedId) }.getOrNull()
-                    RemoteSubscription(
-                        subscriptionId = remoteId ?: existingSub?.remoteSubscriptionId.orEmpty(),
-                        channelId = resolvedId,
-                        title = cleanName,
-                        thumbnail = thumbnail
-                    )
-                } else {
-                    throw apiErr
-                }
-            }
-
+            val (resolvedId, remoteSub) = outcome
             val syncedEntity = SubscriptionEntity(
                 channelId = resolvedId,
                 name = remoteSub.title.ifBlank { cleanName },
@@ -233,20 +299,41 @@ class YouTubeSyncRepository(
                 isLocal = existingSub?.isLocal ?: false,
                 isRemote = true
             )
-            libraryRepository.mergeChannelSubscriptionId(existingSub?.channelId ?: canonicalOrRaw, syncedEntity)
-            if (rawTrimmed != resolvedId && rawTrimmed != existingSub?.channelId) {
-                libraryRepository.deleteSubscription(rawTrimmed)
+            val committed = dbCommitMutex.withLock {
+                if (startGen != authManager.currentSessionGeneration()) {
+                    false
+                } else {
+                    libraryRepository.mergeChannelSubscriptionId(existingSub?.channelId ?: canonicalOrRaw, syncedEntity)
+                    if (rawTrimmed != resolvedId && rawTrimmed != existingSub?.channelId) {
+                        libraryRepository.deleteSubscription(rawTrimmed)
+                    }
+                    true
+                }
+            }
+            if (!committed) {
+                return Result.failure(IllegalStateException("Signed out while subscription sync was in progress."))
             }
             Result.success("Subscribed on YouTube & device")
         } catch (ce: CancellationException) {
             throw ce
         } catch (expired: YouTubeAuthExpiredException) {
-            saveLocalSubscriptionFallback(canonicalOrRaw, rawTrimmed, cleanName, thumbnail, existingSub, now)
-            authManager.markSyncError(expired.message ?: "Session expired.", expired = true)
+            if (startGen == authManager.currentSessionGeneration()) {
+                saveLocalSubscriptionFallback(canonicalOrRaw, rawTrimmed, cleanName, thumbnail, existingSub, now)
+                authManager.markSyncError(
+                    expired.message ?: "Session expired.",
+                    expired = true,
+                    expectedGeneration = startGen
+                )
+            }
             Result.failure(expired)
         } catch (err: Exception) {
-            saveLocalSubscriptionFallback(canonicalOrRaw, rawTrimmed, cleanName, thumbnail, existingSub, now)
-            authManager.markSyncError(err.message ?: "Could not sync subscription.")
+            if (startGen == authManager.currentSessionGeneration()) {
+                saveLocalSubscriptionFallback(canonicalOrRaw, rawTrimmed, cleanName, thumbnail, existingSub, now)
+                authManager.markSyncError(
+                    err.message ?: "Could not sync subscription.",
+                    expectedGeneration = startGen
+                )
+            }
             Result.failure(err)
         }
     }
@@ -271,7 +358,7 @@ class YouTubeSyncRepository(
             thumbnail = thumbnail,
             subscribedAt = existingSub?.subscribedAt ?: now,
             source = PlaylistEntity.SOURCE_LOCAL,
-            remoteSubscriptionId = null,
+            remoteSubscriptionId = existingSub?.remoteSubscriptionId,
             isLocal = true,
             isRemote = existingSub?.isRemote ?: false
         )
@@ -287,6 +374,7 @@ class YouTubeSyncRepository(
         if (cleanName.isEmpty()) {
             return Result.failure(IllegalArgumentException("Playlist name cannot be empty."))
         }
+        val startGen = authManager.currentSessionGeneration()
         val token = if (syncToYouTube) activeTokenOrNull() else null
         if (!syncToYouTube || token.isNullOrBlank()) {
             val localId = libraryRepository.createPlaylist(cleanName)
@@ -294,17 +382,28 @@ class YouTubeSyncRepository(
             return Result.success(localId)
         }
         return try {
-            val created = api.createPlaylist(token, cleanName, isPrivate = isPrivate)
-            val id = libraryRepository.upsertSyncedPlaylist(
-                remoteId = created.playlistId,
-                name = created.title,
-                isPrivate = created.isPrivate
-            )
+            val created = executeWithAuthRetry(token, startGen) { activeToken ->
+                api.createPlaylist(activeToken, cleanName, isPrivate = isPrivate)
+            }
+            val id = dbCommitMutex.withLock {
+                if (startGen != authManager.currentSessionGeneration()) {
+                    throw IllegalStateException("Signed out while creating playlist.")
+                }
+                libraryRepository.upsertSyncedPlaylist(
+                    remoteId = created.playlistId,
+                    name = created.title,
+                    isPrivate = created.isPrivate
+                )
+            }
             Result.success(id)
         } catch (ce: CancellationException) {
             throw ce
         } catch (expired: YouTubeAuthExpiredException) {
-            authManager.markSyncError(expired.message ?: "Session expired.", expired = true)
+            authManager.markSyncError(
+                expired.message ?: "Session expired.",
+                expired = true,
+                expectedGeneration = startGen
+            )
             Result.failure(expired)
         } catch (err: Exception) {
             Result.failure(err)
@@ -312,6 +411,7 @@ class YouTubeSyncRepository(
     }
 
     suspend fun pushLocalPlaylistToYouTube(localPlaylistId: String): Result<String> = syncMutex.withLock {
+        val startGen = authManager.currentSessionGeneration()
         val token = activeTokenOrNull()
             ?: return Result.failure(IllegalStateException("Sign in and authorize YouTube access first."))
         val localPlaylist = libraryRepository.getPlaylist(localPlaylistId)
@@ -321,8 +421,15 @@ class YouTubeSyncRepository(
         }
         return try {
             val remotePlaylistId = localPlaylist.remoteId?.takeIf { it.isNotBlank() } ?: run {
-                val created = api.createPlaylist(token, localPlaylist.name, isPrivate = localPlaylist.isPrivate)
-                libraryRepository.savePlaylistRemoteId(localPlaylistId, created.playlistId)
+                val created = executeWithAuthRetry(token, startGen) { activeToken ->
+                    api.createPlaylist(activeToken, localPlaylist.name, isPrivate = localPlaylist.isPrivate)
+                }
+                dbCommitMutex.withLock {
+                    if (startGen != authManager.currentSessionGeneration()) {
+                        throw IllegalStateException("Signed out while uploading playlist.")
+                    }
+                    libraryRepository.savePlaylistRemoteId(localPlaylistId, created.playlistId)
+                }
                 created.playlistId
             }
             val items = libraryRepository.getPlaylistItems(localPlaylistId)
@@ -332,21 +439,38 @@ class YouTubeSyncRepository(
                 if (existingItemId != null) {
                     remoteItemMap[item.videoId] = existingItemId
                 } else {
-                    val added = api.addVideoToPlaylist(token, remotePlaylistId, item.videoId)
-                    libraryRepository.savePlaylistItemRemoteId(localPlaylistId, item.videoId, added.playlistItemId)
+                    val activeTok = activeTokenOrNull() ?: token
+                    val added = executeWithAuthRetry(activeTok, startGen) { currentTok ->
+                        api.addVideoToPlaylist(currentTok, remotePlaylistId, item.videoId)
+                    }
+                    dbCommitMutex.withLock {
+                        if (startGen != authManager.currentSessionGeneration()) {
+                            throw IllegalStateException("Signed out while uploading playlist.")
+                        }
+                        libraryRepository.savePlaylistItemRemoteId(localPlaylistId, item.videoId, added.playlistItemId)
+                    }
                     remoteItemMap[item.videoId] = added.playlistItemId
                 }
             }
-            val newId = libraryRepository.promoteLocalPlaylistToSynced(
-                localPlaylistId = localPlaylistId,
-                remoteId = remotePlaylistId,
-                remoteItemIds = remoteItemMap
-            )
+            val newId = dbCommitMutex.withLock {
+                if (startGen != authManager.currentSessionGeneration()) {
+                    throw IllegalStateException("Signed out while uploading playlist.")
+                }
+                libraryRepository.promoteLocalPlaylistToSynced(
+                    localPlaylistId = localPlaylistId,
+                    remoteId = remotePlaylistId,
+                    remoteItemIds = remoteItemMap
+                )
+            }
             Result.success(newId)
         } catch (ce: CancellationException) {
             throw ce
         } catch (expired: YouTubeAuthExpiredException) {
-            authManager.markSyncError(expired.message ?: "Session expired.", expired = true)
+            authManager.markSyncError(
+                expired.message ?: "Session expired.",
+                expired = true,
+                expectedGeneration = startGen
+            )
             Result.failure(expired)
         } catch (err: Exception) {
             Result.failure(err)
@@ -354,17 +478,24 @@ class YouTubeSyncRepository(
     }
 
     suspend fun deletePlaylistWithSync(playlistId: String): Result<String> {
+        val startGen = authManager.currentSessionGeneration()
         val playlist = libraryRepository.getPlaylist(playlistId)
         val remoteId = playlist?.remoteId
         val token = activeTokenOrNull()
 
         if (remoteId != null && !token.isNullOrBlank()) {
             try {
-                api.deletePlaylist(token, remoteId)
+                executeWithAuthRetry(token, startGen) { activeToken ->
+                    api.deletePlaylist(activeToken, remoteId)
+                }
             } catch (ce: CancellationException) {
                 throw ce
             } catch (expired: YouTubeAuthExpiredException) {
-                authManager.markSyncError(expired.message ?: "Session expired.", expired = true)
+                authManager.markSyncError(
+                    expired.message ?: "Session expired.",
+                    expired = true,
+                    expectedGeneration = startGen
+                )
                 return Result.failure(expired)
             } catch (apiErr: YouTubeApiException) {
                 if (apiErr.code != 404) return Result.failure(apiErr)
@@ -384,6 +515,7 @@ class YouTubeSyncRepository(
         videoId: String,
         meta: LocalVideoMetadata?
     ): Result<String> {
+        val startGen = authManager.currentSessionGeneration()
         val playlist = libraryRepository.getPlaylist(playlistId)
         val remoteId = playlist?.remoteId
         val token = activeTokenOrNull()
@@ -392,13 +524,19 @@ class YouTubeSyncRepository(
 
         if (remoteId != null && !token.isNullOrBlank()) {
             try {
-                val added = api.addVideoToPlaylist(token, remoteId, videoId)
+                val added = executeWithAuthRetry(token, startGen) { activeToken ->
+                    api.addVideoToPlaylist(activeToken, remoteId, videoId)
+                }
                 remoteItemId = added.playlistItemId
                 remoteSynced = true
             } catch (ce: CancellationException) {
                 throw ce
             } catch (expired: YouTubeAuthExpiredException) {
-                authManager.markSyncError(expired.message ?: "Session expired.", expired = true)
+                authManager.markSyncError(
+                    expired.message ?: "Session expired.",
+                    expired = true,
+                    expectedGeneration = startGen
+                )
                 return Result.failure(expired)
             } catch (err: Exception) {
                 return Result.failure(err)
@@ -418,6 +556,7 @@ class YouTubeSyncRepository(
         playlistId: String,
         videoId: String
     ): Result<String> {
+        val startGen = authManager.currentSessionGeneration()
         val playlist = libraryRepository.getPlaylist(playlistId)
         val item = libraryRepository.getPlaylistItem(playlistId, videoId)
         val remoteId = playlist?.remoteId
@@ -426,17 +565,23 @@ class YouTubeSyncRepository(
 
         if (remoteId != null && !token.isNullOrBlank()) {
             try {
-                api.removeVideoFromPlaylist(
-                    accessToken = token,
-                    playlistId = remoteId,
-                    videoId = videoId,
-                    playlistItemId = item?.remoteItemId
-                )
+                executeWithAuthRetry(token, startGen) { activeToken ->
+                    api.removeVideoFromPlaylist(
+                        accessToken = activeToken,
+                        playlistId = remoteId,
+                        videoId = videoId,
+                        playlistItemId = item?.remoteItemId
+                    )
+                }
                 remoteSynced = true
             } catch (ce: CancellationException) {
                 throw ce
             } catch (expired: YouTubeAuthExpiredException) {
-                authManager.markSyncError(expired.message ?: "Session expired.", expired = true)
+                authManager.markSyncError(
+                    expired.message ?: "Session expired.",
+                    expired = true,
+                    expectedGeneration = startGen
+                )
                 return Result.failure(expired)
             } catch (apiErr: YouTubeApiException) {
                 if (apiErr.code != 404) return Result.failure(apiErr)
@@ -451,6 +596,8 @@ class YouTubeSyncRepository(
 
     suspend fun signOutAndClearRemoteCache() {
         authManager.signOut()
-        libraryRepository.clearRemoteAccountCache()
+        dbCommitMutex.withLock {
+            libraryRepository.clearRemoteAccountCache()
+        }
     }
 }

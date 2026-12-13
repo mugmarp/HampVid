@@ -6,14 +6,20 @@ import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import okhttp3.Call
+import okhttp3.Callback
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.Response
 import org.json.JSONObject
 import java.io.IOException
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
 
 data class GoogleUserInfo(
     val sub: String,
@@ -80,7 +86,7 @@ class YouTubeAccountApi(
 
     suspend fun fetchSubscriptions(
         accessToken: String,
-        maxPages: Int = 5
+        maxPages: Int = 10
     ): List<RemoteSubscription> = withContext(Dispatchers.IO) {
         requireToken(accessToken)
         val collected = mutableListOf<RemoteSubscription>()
@@ -250,7 +256,7 @@ class YouTubeAccountApi(
 
     suspend fun fetchPlaylistsWithItems(
         accessToken: String,
-        maxPlaylistPages: Int = 3
+        maxPlaylistPages: Int = 5
     ): List<RemotePlaylist> = withContext(Dispatchers.IO) {
         requireToken(accessToken)
         val headers = mutableListOf<RemotePlaylistHeader>()
@@ -321,7 +327,7 @@ class YouTubeAccountApi(
     suspend fun fetchPlaylistItems(
         accessToken: String,
         playlistId: String,
-        maxPages: Int = 4
+        maxPages: Int = 10
     ): List<RemotePlaylistItem> = withContext(Dispatchers.IO) {
         requireToken(accessToken)
         val collected = mutableListOf<RemotePlaylistItem>()
@@ -504,7 +510,7 @@ class YouTubeAccountApi(
         )
     }
 
-    private fun findPlaylistItemId(accessToken: String, playlistId: String, videoId: String): String? {
+    private suspend fun findPlaylistItemId(accessToken: String, playlistId: String, videoId: String): String? {
         val url = "$youtubeBaseUrl/playlistItems".toHttpUrl().newBuilder()
             .addQueryParameter("part", "id")
             .addQueryParameter("playlistId", playlistId)
@@ -521,24 +527,56 @@ class YouTubeAccountApi(
         return json.optJSONArray("items")?.optJSONObject(0)?.optString("id")?.takeIf { it.isNotBlank() }
     }
 
-    private fun executeJson(request: Request): JSONObject {
-        httpClient.newCall(request).execute().use { resp ->
-            val raw = resp.body?.string().orEmpty()
-            if (!resp.isSuccessful) {
-                throw parseError(resp.code, raw)
-            }
-            return if (raw.isBlank()) JSONObject() else JSONObject(raw)
-        }
-    }
+    private suspend fun executeJson(request: Request): JSONObject =
+        suspendCancellableCoroutine { cont ->
+            val call = httpClient.newCall(request)
+            cont.invokeOnCancellation { call.cancel() }
+            call.enqueue(object : Callback {
+                override fun onFailure(call: Call, e: IOException) {
+                    if (cont.isActive) cont.resumeWithException(e)
+                }
 
-    private fun executeEmpty(request: Request) {
-        httpClient.newCall(request).execute().use { resp ->
-            val raw = resp.body?.string().orEmpty()
-            if (!resp.isSuccessful) {
-                throw parseError(resp.code, raw)
-            }
+                override fun onResponse(call: Call, response: Response) {
+                    try {
+                        val json = response.use { resp ->
+                            val raw = resp.body?.string().orEmpty()
+                            if (!resp.isSuccessful) {
+                                throw parseError(resp.code, raw)
+                            }
+                            if (raw.isBlank()) JSONObject() else JSONObject(raw)
+                        }
+                        if (cont.isActive) cont.resume(json)
+                    } catch (err: Throwable) {
+                        if (cont.isActive) cont.resumeWithException(err)
+                    }
+                }
+            })
         }
-    }
+
+    private suspend fun executeEmpty(request: Request) =
+        suspendCancellableCoroutine<Unit> { cont ->
+            val call = httpClient.newCall(request)
+            cont.invokeOnCancellation { call.cancel() }
+            call.enqueue(object : Callback {
+                override fun onFailure(call: Call, e: IOException) {
+                    if (cont.isActive) cont.resumeWithException(e)
+                }
+
+                override fun onResponse(call: Call, response: Response) {
+                    try {
+                        response.use { resp ->
+                            val raw = resp.body?.string().orEmpty()
+                            if (!resp.isSuccessful) {
+                                throw parseError(resp.code, raw)
+                            }
+                        }
+                        if (cont.isActive) cont.resume(Unit)
+                    } catch (err: Throwable) {
+                        if (cont.isActive) cont.resumeWithException(err)
+                    }
+                }
+            })
+        }
 
     private fun parseError(code: Int, raw: String): IOException {
         val errorObj = runCatching { JSONObject(raw).optJSONObject("error") }.getOrNull()
