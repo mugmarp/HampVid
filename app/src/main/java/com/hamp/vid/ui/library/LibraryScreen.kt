@@ -338,6 +338,27 @@ fun LibraryScreen(
                                     detail = "Open a video, choose Playlist, and add it here."
                                 )
                             }
+                        } else if (isTwoColumn) {
+                            val playlistVideoRows = activePlaylist.videoIds.chunked(2)
+                            items(playlistVideoRows, key = { it.first() }) { pair ->
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(16.dp)
+                                ) {
+                                    pair.forEach { vid ->
+                                        val meta = catalog[vid] ?: historyById[vid]
+                                        Box(modifier = Modifier.weight(1f)) {
+                                            LocalVideoRow(
+                                                videoId = vid,
+                                                metadata = meta,
+                                                onOpen = { onOpenVideo(vid, meta?.title, meta?.channel, meta?.thumbnail, null) },
+                                                onRemove = { viewModel.removeVideoFromPlaylist(activePlaylist.id, vid) }
+                                            )
+                                        }
+                                    }
+                                    if (pair.size == 1) Spacer(modifier = Modifier.weight(1f))
+                                }
+                            }
                         } else {
                             items(activePlaylist.videoIds, key = { it }) { vid ->
                                 val meta = catalog[vid] ?: historyById[vid]
@@ -434,57 +455,30 @@ fun LibraryScreen(
                                             detail = "Create a HampVid playlist to organize videos on this device."
                                         )
                                     }
+                                } else if (isTwoColumn) {
+                                    val playlistRows = playlists.chunked(2)
+                                    items(playlistRows, key = { it.first().id }) { pair ->
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.spacedBy(16.dp)
+                                        ) {
+                                            pair.forEach { pl ->
+                                                Box(modifier = Modifier.weight(1f)) {
+                                                    PlaylistListRow(
+                                                        playlist = pl,
+                                                        onClick = { viewModel.selectPlaylist(pl.id) }
+                                                    )
+                                                }
+                                            }
+                                            if (pair.size == 1) Spacer(modifier = Modifier.weight(1f))
+                                        }
+                                    }
                                 } else {
                                     items(playlists, key = { it.id }) { pl ->
-                                        Row(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .clickable(role = Role.Button) { viewModel.selectPlaylist(pl.id) }
-                                                .padding(vertical = 12.dp)
-                                                .testTag("library_playlist_${pl.id}"),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(12.dp)
-                                        ) {
-                                            Box(
-                                                modifier = Modifier
-                                                    .size(44.dp)
-                                                    .clip(RoundedCornerShape(10.dp))
-                                                    .background(MaterialTheme.colorScheme.surface)
-                                                    .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(10.dp)),
-                                                contentAlignment = Alignment.Center
-                                            ) {
-                                                Icon(
-                                                    imageVector = if (pl.isSyncedWithYouTube) Icons.Filled.CloudDone else Icons.Filled.Lock,
-                                                    contentDescription = if (pl.isSyncedWithYouTube) "Synced with YouTube" else "Local playlist",
-                                                    tint = MaterialTheme.colorScheme.primary,
-                                                    modifier = Modifier.size(20.dp)
-                                                )
-                                            }
-                                            Column(modifier = Modifier.weight(1f)) {
-                                                Text(
-                                                    text = pl.name,
-                                                    style = MaterialTheme.typography.bodyLarge,
-                                                    fontWeight = FontWeight.SemiBold,
-                                                    color = MaterialTheme.colorScheme.onBackground
-                                                )
-                                                val badgeText = if (pl.isSyncedWithYouTube) {
-                                                    "Synced with YouTube"
-                                                } else {
-                                                    "Private to this device"
-                                                }
-                                                Text(
-                                                    text = "${pl.videoIds.size} videos · $badgeText",
-                                                    style = MaterialTheme.typography.labelMedium,
-                                                    color = HampVidColors.ForegroundMuted
-                                                )
-                                            }
-                                            Icon(
-                                                imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                                                contentDescription = null,
-                                                tint = HampVidColors.ForegroundMuted
-                                            )
-                                        }
-                                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant, thickness = 0.5.dp)
+                                        PlaylistListRow(
+                                            playlist = pl,
+                                            onClick = { viewModel.selectPlaylist(pl.id) }
+                                        )
                                     }
                                 }
 
@@ -1048,6 +1042,69 @@ private fun OfflineDownloadRow(
         }
     }
     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant, thickness = 0.5.dp)
+}
+
+@Composable
+private fun PlaylistListRow(
+    playlist: com.hamp.vid.data.db.PlaylistModel,
+    onClick: () -> Unit
+) {
+    Column {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 48.dp)
+                .clickable(role = Role.Button, onClick = onClick)
+                .padding(vertical = 12.dp)
+                .testTag("library_playlist_${playlist.id}"),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(44.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(MaterialTheme.colorScheme.surface)
+                    .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(10.dp)),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = if (playlist.isSyncedWithYouTube) Icons.Filled.CloudDone else Icons.Filled.Lock,
+                    contentDescription = if (playlist.isSyncedWithYouTube) "Synced with YouTube" else "Local playlist",
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(20.dp)
+                )
+            }
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = playlist.name,
+                    style = MaterialTheme.typography.bodyLarge,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onBackground,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                val badgeText = if (playlist.isSyncedWithYouTube) {
+                    "Synced with YouTube"
+                } else {
+                    "Private to this device"
+                }
+                Text(
+                    text = "${playlist.videoIds.size} videos · $badgeText",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = HampVidColors.ForegroundMuted,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            Icon(
+                imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                contentDescription = null,
+                tint = HampVidColors.ForegroundMuted
+            )
+        }
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant, thickness = 0.5.dp)
+    }
 }
 
 @Composable

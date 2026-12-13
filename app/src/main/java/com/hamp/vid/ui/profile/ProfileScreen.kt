@@ -752,7 +752,7 @@ fun ProfileScreen(
                     IconButton(onClick = { showSubscriptionsSheet = false }) {
                         Icon(
                             imageVector = Icons.Filled.Close,
-                            contentDescription = "Close",
+                            contentDescription = stringResource(R.string.cd_close),
                             tint = MaterialTheme.colorScheme.onBackground
                         )
                     }

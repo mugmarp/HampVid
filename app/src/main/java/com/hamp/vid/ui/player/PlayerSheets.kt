@@ -56,9 +56,11 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import com.hamp.vid.R
 import com.hamp.vid.data.db.PlaylistModel
 import com.hamp.vid.domain.DownloadFormat
 import com.hamp.vid.ui.theme.HampVidColors
@@ -537,7 +539,7 @@ internal fun SheetHeader(title: String, onClose: () -> Unit) {
     ) {
         Text(text = title, style = MaterialTheme.typography.titleLarge, color = MaterialTheme.colorScheme.onBackground)
         IconButton(onClick = onClose) {
-            Icon(Icons.Filled.Close, contentDescription = "Close", tint = MaterialTheme.colorScheme.onSurfaceVariant)
+            Icon(Icons.Filled.Close, contentDescription = stringResource(R.string.cd_close), tint = MaterialTheme.colorScheme.onSurfaceVariant)
         }
     }
 }

@@ -734,7 +734,7 @@ fun PlayerScreen(
                             movableVideoSurface(
                                 Modifier
                                     .widthIn(max = 920.dp)
-                                    .heightIn(max = (wideMaxHeight * 0.52f).coerceAtLeast(200.dp))
+                                    .heightIn(max = (wideMaxHeight * 0.52f).coerceAtLeast(160.dp))
                                     .aspectRatio(16f / 9f, matchHeightConstraintsFirst = false),
                                 videoProps
                             )
