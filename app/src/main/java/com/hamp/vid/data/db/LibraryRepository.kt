@@ -67,6 +67,8 @@ class LibraryRepository(private val dao: HampVidDao) {
         val safeProgress = if (progress.isFinite()) progress.coerceIn(0f, 1f) else 0f
         dao.upsertVideoCatalog(VideoCatalogEntity(videoId, meta.title, meta.channel, meta.thumbnail, now))
         dao.upsertHistory(HistoryEntity(videoId, meta.title, meta.channel, meta.thumbnail, safeProgress, now))
+        dao.pruneHistory()
+        dao.pruneVideoCatalog()
     }
 
     suspend fun toggleLike(videoId: String, meta: LocalVideoMetadata?, currentlyLiked: Boolean) {
@@ -146,42 +148,25 @@ class LibraryRepository(private val dao: HampVidDao) {
         return id
     }
 
+    suspend fun savePlaylistRemoteId(playlistId: String, remoteId: String) {
+        dao.setPlaylistRemoteId(playlistId, remoteId, System.currentTimeMillis())
+    }
+
+    suspend fun savePlaylistItemRemoteId(playlistId: String, videoId: String, remoteItemId: String) {
+        dao.setPlaylistItemRemoteId(playlistId, videoId, remoteItemId)
+    }
+
     suspend fun promoteLocalPlaylistToSynced(
         localPlaylistId: String,
         remoteId: String,
         remoteItemIds: Map<String, String>
     ): String {
-        val existing = dao.getPlaylistById(localPlaylistId)
-        val existingItems = dao.getPlaylistItemsForPlaylist(localPlaylistId)
-        val now = System.currentTimeMillis()
-        val newId = "yt-$remoteId"
-        dao.insertPlaylist(
-            PlaylistEntity(
-                id = newId,
-                name = existing?.name ?: "YouTube Playlist",
-                isPrivate = existing?.isPrivate ?: true,
-                createdAt = existing?.createdAt ?: now,
-                source = PlaylistEntity.SOURCE_YOUTUBE,
-                remoteId = remoteId,
-                syncedAt = now
-            )
+        return dao.promoteLocalPlaylist(
+            localPlaylistId = localPlaylistId,
+            remoteId = remoteId,
+            remoteItemIds = remoteItemIds,
+            syncedAt = System.currentTimeMillis()
         )
-        if (existingItems.isNotEmpty()) {
-            dao.upsertPlaylistItems(
-                existingItems.map { item ->
-                    PlaylistItemEntity(
-                        playlistId = newId,
-                        videoId = item.videoId,
-                        position = item.position,
-                        remoteItemId = remoteItemIds[item.videoId]
-                    )
-                }
-            )
-        }
-        if (localPlaylistId != newId) {
-            dao.deletePlaylist(localPlaylistId)
-        }
-        return newId
     }
 
     suspend fun getPlaylist(playlistId: String): PlaylistEntity? = dao.getPlaylistById(playlistId)
@@ -224,13 +209,19 @@ class LibraryRepository(private val dao: HampVidDao) {
     suspend fun getSubscription(channelId: String): SubscriptionEntity? =
         dao.getSubscriptionByChannelId(channelId)
 
+    suspend fun deleteSubscription(channelId: String) {
+        dao.deleteSubscription(channelId)
+    }
+
     suspend fun toggleSubscription(
         channelId: String,
         name: String,
         thumbnail: String,
         currentlySubscribed: Boolean,
         source: String = PlaylistEntity.SOURCE_LOCAL,
-        remoteSubscriptionId: String? = null
+        remoteSubscriptionId: String? = null,
+        isLocal: Boolean = (source == PlaylistEntity.SOURCE_LOCAL),
+        isRemote: Boolean = (source == PlaylistEntity.SOURCE_YOUTUBE)
     ) {
         if (currentlySubscribed) {
             dao.deleteSubscription(channelId)
@@ -242,7 +233,9 @@ class LibraryRepository(private val dao: HampVidDao) {
                     thumbnail = thumbnail,
                     subscribedAt = System.currentTimeMillis(),
                     source = source,
-                    remoteSubscriptionId = remoteSubscriptionId
+                    remoteSubscriptionId = remoteSubscriptionId,
+                    isLocal = isLocal,
+                    isRemote = isRemote
                 )
             )
         }
@@ -250,6 +243,10 @@ class LibraryRepository(private val dao: HampVidDao) {
 
     suspend fun upsertSubscriptionDirect(sub: SubscriptionEntity) {
         dao.upsertSubscription(sub)
+    }
+
+    suspend fun mergeChannelSubscriptionId(oldChannelId: String, replacement: SubscriptionEntity) {
+        dao.mergeChannelSubscriptionId(oldChannelId, replacement)
     }
 
     suspend fun replaceRemoteSubscriptions(subs: List<SubscriptionEntity>) {
@@ -270,6 +267,7 @@ class LibraryRepository(private val dao: HampVidDao) {
 
     suspend fun clearHistory() {
         dao.clearHistory()
+        dao.pruneVideoCatalog()
     }
 
     suspend fun resetAllLocalData() {

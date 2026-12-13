@@ -453,7 +453,7 @@ class YouTubeAccountSyncTest {
             v1Helper.close()
 
             val db = Room.databaseBuilder(context, HampVidDatabase::class.java, dbName)
-                .addMigrations(HampVidDatabase.MIGRATION_1_2)
+                .addMigrations(HampVidDatabase.MIGRATION_1_2, HampVidDatabase.MIGRATION_2_3)
                 .allowMainThreadQueries()
                 .build()
             try {
@@ -470,10 +470,126 @@ class YouTubeAccountSyncTest {
                 assertEquals(1, subs.size)
                 assertEquals("UC_LOCAL_ONLY", subs[0].channelId)
                 assertEquals(PlaylistEntity.SOURCE_LOCAL, subs[0].source)
+                assertTrue(subs[0].isLocal)
+                assertFalse(subs[0].isRemote)
                 assertNull(subs[0].remoteSubscriptionId)
 
                 val history = repo.history.first()
                 assertEquals(1, history.size)
+            } finally {
+                db.close()
+                context.deleteDatabase(dbName)
+            }
+        }
+
+    @Test
+    fun `HampVidDatabase MIGRATION_2_3 backfills isLocal and isRemote provenance flags from source`() =
+        runBlocking {
+            val context = ApplicationProvider.getApplicationContext<Context>()
+            val dbName = "hampvid_migration_2_3_test.db"
+            context.deleteDatabase(dbName)
+
+            val v2Helper = object : SQLiteOpenHelper(context, dbName, null, 2) {
+                override fun onCreate(db: SQLiteDatabase) {
+                    db.execSQL(
+                        """CREATE TABLE history(
+                            videoId TEXT NOT NULL PRIMARY KEY,
+                            title TEXT NOT NULL,
+                            channel TEXT NOT NULL,
+                            thumbnail TEXT NOT NULL,
+                            progress REAL NOT NULL,
+                            lastWatchedAt INTEGER NOT NULL
+                        )"""
+                    )
+                    db.execSQL(
+                        """CREATE TABLE likes(
+                            videoId TEXT NOT NULL PRIMARY KEY,
+                            title TEXT NOT NULL,
+                            channel TEXT NOT NULL,
+                            thumbnail TEXT NOT NULL,
+                            likedAt INTEGER NOT NULL
+                        )"""
+                    )
+                    db.execSQL(
+                        """CREATE TABLE saves(
+                            videoId TEXT NOT NULL PRIMARY KEY,
+                            title TEXT NOT NULL,
+                            channel TEXT NOT NULL,
+                            thumbnail TEXT NOT NULL,
+                            savedAt INTEGER NOT NULL
+                        )"""
+                    )
+                    db.execSQL(
+                        """CREATE TABLE playlists(
+                            id TEXT NOT NULL PRIMARY KEY,
+                            name TEXT NOT NULL,
+                            isPrivate INTEGER NOT NULL,
+                            createdAt INTEGER NOT NULL,
+                            source TEXT NOT NULL DEFAULT 'local',
+                            remoteId TEXT,
+                            syncedAt INTEGER
+                        )"""
+                    )
+                    db.execSQL(
+                        """CREATE TABLE playlist_items(
+                            playlistId TEXT NOT NULL,
+                            videoId TEXT NOT NULL,
+                            position INTEGER NOT NULL,
+                            remoteItemId TEXT,
+                            PRIMARY KEY(playlistId, videoId),
+                            FOREIGN KEY(playlistId) REFERENCES playlists(id) ON DELETE CASCADE
+                        )"""
+                    )
+                    db.execSQL("CREATE INDEX index_playlist_items_playlistId ON playlist_items(playlistId)")
+                    db.execSQL(
+                        """CREATE TABLE subscriptions(
+                            channelId TEXT NOT NULL PRIMARY KEY,
+                            name TEXT NOT NULL,
+                            thumbnail TEXT NOT NULL,
+                            subscribedAt INTEGER NOT NULL,
+                            source TEXT NOT NULL DEFAULT 'local',
+                            remoteSubscriptionId TEXT
+                        )"""
+                    )
+                    db.execSQL(
+                        """CREATE TABLE video_catalog(
+                            videoId TEXT NOT NULL PRIMARY KEY,
+                            title TEXT NOT NULL,
+                            channel TEXT NOT NULL,
+                            thumbnail TEXT NOT NULL,
+                            updatedAt INTEGER NOT NULL
+                        )"""
+                    )
+
+                    db.execSQL(
+                        "INSERT INTO subscriptions(channelId, name, thumbnail, subscribedAt, source, remoteSubscriptionId) VALUES('UClocal2', 'Local V2', '', 1000, 'local', NULL)"
+                    )
+                    db.execSQL(
+                        "INSERT INTO subscriptions(channelId, name, thumbnail, subscribedAt, source, remoteSubscriptionId) VALUES('UCremote2', 'Remote V2', '', 2000, 'youtube', 'sub-v2')"
+                    )
+                }
+
+                override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) = Unit
+            }
+            v2Helper.writableDatabase.close()
+            v2Helper.close()
+
+            val db = Room.databaseBuilder(context, HampVidDatabase::class.java, dbName)
+                .addMigrations(HampVidDatabase.MIGRATION_2_3)
+                .allowMainThreadQueries()
+                .build()
+            try {
+                val repo = LibraryRepository(db.hampVidDao())
+                val subs = repo.subscriptions.first().associateBy { it.channelId }
+                val local = subs.getValue("UClocal2")
+                assertTrue(local.isLocal)
+                assertFalse(local.isRemote)
+                assertFalse(local.isSyncedWithYouTube)
+
+                val remote = subs.getValue("UCremote2")
+                assertFalse(remote.isLocal)
+                assertTrue(remote.isRemote)
+                assertTrue(remote.isSyncedWithYouTube)
             } finally {
                 db.close()
                 context.deleteDatabase(dbName)
@@ -684,4 +800,334 @@ class YouTubeAccountSyncTest {
                 }
             }
         }
+
+    @Test
+    fun `Phase 4 preserves dual-provenance subscriptions across sync and sign-out and normalizes channel handles`() =
+        runBlocking {
+            val context = ApplicationProvider.getApplicationContext<Context>()
+            val db = Room.inMemoryDatabaseBuilder(context, HampVidDatabase::class.java)
+                .allowMainThreadQueries()
+                .build()
+
+            var returnRemoteOverlap = true
+            var subscribeCalls = 0
+            MockHttpServer { req ->
+                when {
+                    req.method == "GET" && req.path == "/youtube/v3/subscriptions" -> {
+                        val arr = JSONArray()
+                        if (returnRemoteOverlap) {
+                            arr.put(
+                                JSONObject()
+                                    .put("id", "sub-overlap-1")
+                                    .put(
+                                        "snippet",
+                                        JSONObject()
+                                            .put("title", "Overlap Channel Remote")
+                                            .put("resourceId", JSONObject().put("channelId", "UCoverlap123456"))
+                                    )
+                            )
+                        }
+                        if (req.query.contains("forChannelId=UCdupChannel1234")) {
+                            arr.clearCompat()
+                            arr.put(JSONObject().put("id", "sub-existing-dup"))
+                        }
+                        200 to JSONObject().put("items", arr).toString()
+                    }
+                    req.method == "GET" && req.path == "/youtube/v3/playlists" -> {
+                        200 to JSONObject().put("items", JSONArray()).toString()
+                    }
+                    req.method == "GET" && req.path == "/youtube/v3/channels" -> {
+                        val handle = req.query.substringAfter("forHandle=").substringBefore("&")
+                        val id = if (handle.contains("dup")) "UCdupChannel1234" else "UChandleResolved1"
+                        200 to JSONObject()
+                            .put("items", JSONArray().put(JSONObject().put("id", id)))
+                            .toString()
+                    }
+                    req.method == "POST" && req.path == "/youtube/v3/subscriptions" -> {
+                        subscribeCalls++
+                        val chId = JSONObject(req.body).getJSONObject("snippet")
+                            .getJSONObject("resourceId").getString("channelId")
+                        if (chId == "UCdupChannel1234") {
+                            400 to JSONObject().put(
+                                "error",
+                                JSONObject()
+                                    .put("code", 400)
+                                    .put("errors", JSONArray().put(JSONObject().put("reason", "subscriptionDuplicate")))
+                            ).toString()
+                        } else {
+                            200 to JSONObject()
+                                .put("id", "sub-$chId")
+                                .put(
+                                    "snippet",
+                                    JSONObject()
+                                        .put("title", "Handle Creator")
+                                        .put("resourceId", JSONObject().put("channelId", chId))
+                                )
+                                .toString()
+                        }
+                    }
+                    else -> 404 to "{}"
+                }
+            }.use { server ->
+                try {
+                    val libraryRepo = LibraryRepository(db.hampVidDao())
+                    val api = YouTubeAccountApi(
+                        httpClient = OkHttpClient(),
+                        youtubeBaseUrl = "${server.baseUrl}/youtube/v3",
+                        userInfoUrl = "${server.baseUrl}/userinfo"
+                    )
+                    val authManager = GoogleAuthManager(context, api)
+                    authManager.signOut()
+                    val syncRepo = YouTubeSyncRepository(authManager, api, libraryRepo)
+
+                    // Subscribe locally using raw channel URL -> normalized to UCoverlap123456
+                    syncRepo.toggleSubscriptionWithSync(
+                        channelId = "https://www.youtube.com/channel/UCoverlap123456?sub_confirmation=1",
+                        name = "Overlap Local",
+                        thumbnail = "",
+                        currentlySubscribed = false
+                    ).getOrThrow()
+
+                    // Subscribe locally using @handle before sign-in
+                    syncRepo.toggleSubscriptionWithSync("@mycreator", "Creator", "", false).getOrThrow()
+
+                    authManager.setSessionForTesting("tok-phase4")
+                    syncRepo.syncAll().getOrThrow()
+
+                    val afterSync = libraryRepo.subscriptions.first().associateBy { it.channelId }
+                    val overlap = afterSync.getValue("UCoverlap123456")
+                    assertTrue(overlap.isLocal)
+                    assertTrue(overlap.isRemote)
+                    assertTrue(overlap.isSyncedWithYouTube)
+
+                    // Remote unfollows UCoverlap123456 -> keeps local bookmark, clears remote provenance
+                    returnRemoteOverlap = false
+                    syncRepo.syncAll().getOrThrow()
+                    val afterRemoteRemove = libraryRepo.subscriptions.first().associateBy { it.channelId }
+                    val demoted = afterRemoteRemove.getValue("UCoverlap123456")
+                    assertTrue(demoted.isLocal)
+                    assertFalse(demoted.isRemote)
+                    assertFalse(demoted.isSyncedWithYouTube)
+                    assertNull(demoted.remoteSubscriptionId)
+
+                    // Handle resolves & migrates @mycreator -> UChandleResolved1 without leaving a duplicate row
+                    syncRepo.toggleSubscriptionWithSync("@mycreator", "Creator", "", false).getOrThrow()
+                    val afterHandleSync = libraryRepo.subscriptions.first()
+                    assertFalse(afterHandleSync.any { it.channelId == "@mycreator" })
+                    assertTrue(afterHandleSync.any { it.channelId == "UChandleResolved1" && it.isSyncedWithYouTube })
+
+                    // subscriptionDuplicate resolves cleanly and records remoteSubscriptionId
+                    syncRepo.toggleSubscriptionWithSync("@dupcreator", "Dup", "", false).getOrThrow()
+                    val dup = libraryRepo.getSubscription("UCdupChannel1234")!!
+                    assertTrue(dup.isSyncedWithYouTube)
+                    assertEquals("sub-existing-dup", dup.remoteSubscriptionId)
+
+                    // Sign-out detaches remote overlap while preserving local subs
+                    returnRemoteOverlap = true
+                    syncRepo.syncAll().getOrThrow()
+                    syncRepo.signOutAndClearRemoteCache()
+                    val afterSignOut = libraryRepo.subscriptions.first().associateBy { it.channelId }
+                    assertTrue(afterSignOut.containsKey("UCoverlap123456"))
+                    assertFalse(afterSignOut.getValue("UCoverlap123456").isRemote)
+                    assertTrue(afterSignOut.getValue("UCoverlap123456").isLocal)
+                    assertFalse(afterSignOut.containsKey("UCdupChannel1234"))
+                } finally {
+                    db.close()
+                }
+            }
+        }
+
+    @Test
+    fun `pushLocalPlaylistToYouTube resumes partial failure idempotently without duplicating remote playlist`() =
+        runBlocking {
+            val context = ApplicationProvider.getApplicationContext<Context>()
+            val db = Room.inMemoryDatabaseBuilder(context, HampVidDatabase::class.java)
+                .allowMainThreadQueries()
+                .build()
+
+            var createPlaylistCount = 0
+            val uploadedVideos = mutableListOf<String>()
+            var failOnSecondVideo = true
+
+            MockHttpServer { req ->
+                when {
+                    req.method == "POST" && req.path == "/youtube/v3/playlists" -> {
+                        createPlaylistCount++
+                        200 to JSONObject()
+                            .put("id", "PLidemp$createPlaylistCount")
+                            .put("snippet", JSONObject().put("title", "Roadtrip"))
+                            .put("status", JSONObject().put("privacyStatus", "private"))
+                            .toString()
+                    }
+                    req.method == "POST" && req.path == "/youtube/v3/playlistItems" -> {
+                        val vid = JSONObject(req.body).getJSONObject("snippet")
+                            .getJSONObject("resourceId").getString("videoId")
+                        if (failOnSecondVideo && vid == "vidTwo22222") {
+                            500 to JSONObject().put("error", JSONObject().put("message", "Transient outage")).toString()
+                        } else {
+                            uploadedVideos.add(vid)
+                            200 to JSONObject()
+                                .put("id", "PLI-$vid")
+                                .put("snippet", JSONObject().put("title", vid).put("position", 0))
+                                .toString()
+                        }
+                    }
+                    else -> 404 to "{}"
+                }
+            }.use { server ->
+                try {
+                    val libraryRepo = LibraryRepository(db.hampVidDao())
+                    val api = YouTubeAccountApi(
+                        httpClient = OkHttpClient(),
+                        youtubeBaseUrl = "${server.baseUrl}/youtube/v3",
+                        userInfoUrl = "${server.baseUrl}/userinfo"
+                    )
+                    val authManager = GoogleAuthManager(context, api)
+                    authManager.setSessionForTesting("tok-idemp")
+                    val syncRepo = YouTubeSyncRepository(authManager, api, libraryRepo)
+
+                    val localId = syncRepo.createPlaylist("Roadtrip", syncToYouTube = false).getOrThrow()
+                    libraryRepo.addVideoToPlaylist(localId, "vidOne11111", LocalVideoMetadata("One", "C1", ""))
+                    libraryRepo.addVideoToPlaylist(localId, "vidTwo22222", LocalVideoMetadata("Two", "C2", ""))
+
+                    // First attempt fails on 2nd video after creating playlist & uploading 1st video
+                    val firstTry = syncRepo.pushLocalPlaylistToYouTube(localId)
+                    assertTrue(firstTry.isFailure)
+                    assertEquals(1, createPlaylistCount)
+                    assertEquals(listOf("vidOne11111"), uploadedVideos)
+                    assertEquals("PLidemp1", libraryRepo.getPlaylist(localId)?.remoteId)
+                    assertEquals("PLI-vidOne11111", libraryRepo.getPlaylistItem(localId, "vidOne11111")?.remoteItemId)
+
+                    // Second attempt reuses PLidemp1 and skips vidOne11111
+                    failOnSecondVideo = false
+                    val promotedId = syncRepo.pushLocalPlaylistToYouTube(localId).getOrThrow()
+                    assertEquals("yt-PLidemp1", promotedId)
+                    assertEquals(1, createPlaylistCount)
+                    assertEquals(listOf("vidOne11111", "vidTwo22222"), uploadedVideos)
+                    val promoted = libraryRepo.playlists.first().single { it.id == promotedId }
+                    assertTrue(promoted.isSyncedWithYouTube)
+                    assertEquals(listOf("vidOne11111", "vidTwo22222"), promoted.videoIds)
+                } finally {
+                    db.close()
+                }
+            }
+        }
+
+    @Test
+    fun `YouTubeAccountApi guards repeated pagination tokens and fetches playlist items across multiple playlists`() =
+        runBlocking {
+            var playlistItemCalls = 0
+            MockHttpServer { req ->
+                when {
+                    req.method == "GET" && req.path == "/youtube/v3/subscriptions" -> {
+                        // Server mistakenly loops the exact same nextPageToken forever
+                        200 to JSONObject()
+                            .put("nextPageToken", "stuck-token")
+                            .put(
+                                "items",
+                                JSONArray().put(
+                                    JSONObject()
+                                        .put("id", "sub-loop")
+                                        .put(
+                                            "snippet",
+                                            JSONObject()
+                                                .put("title", "Looping Channel")
+                                                .put("resourceId", JSONObject().put("channelId", "UCloop12345678"))
+                                        )
+                                )
+                            )
+                            .toString()
+                    }
+                    req.method == "GET" && req.path == "/youtube/v3/playlists" -> {
+                        val arr = JSONArray()
+                        for (i in 1..6) {
+                            arr.put(
+                                JSONObject()
+                                    .put("id", "PL-$i")
+                                    .put("snippet", JSONObject().put("title", "Playlist $i"))
+                                    .put("status", JSONObject().put("privacyStatus", "private"))
+                                    .put("contentDetails", JSONObject().put("itemCount", 1))
+                            )
+                        }
+                        200 to JSONObject().put("items", arr).toString()
+                    }
+                    req.method == "GET" && req.path == "/youtube/v3/playlistItems" -> {
+                        playlistItemCalls++
+                        val plId = req.query.substringAfter("playlistId=").substringBefore("&")
+                        val vid = "vid${plId.replace("-", "")}0000"
+                        200 to JSONObject().put(
+                            "items",
+                            JSONArray().put(
+                                JSONObject()
+                                    .put("id", "PLI-$plId")
+                                    .put("snippet", JSONObject().put("title", "Video $plId").put("position", 0))
+                                    .put("contentDetails", JSONObject().put("videoId", vid))
+                            )
+                        ).toString()
+                    }
+                    else -> 404 to "{}"
+                }
+            }.use { server ->
+                val api = YouTubeAccountApi(
+                    httpClient = OkHttpClient(),
+                    youtubeBaseUrl = "${server.baseUrl}/youtube/v3",
+                    userInfoUrl = "${server.baseUrl}/userinfo"
+                )
+                val subs = api.fetchSubscriptions("tok-loop", maxPages = 10)
+                assertEquals(1, subs.size)
+                assertEquals(2, server.requests.count { it.path == "/youtube/v3/subscriptions" })
+
+                val playlists = api.fetchPlaylistsWithItems("tok-loop")
+                assertEquals(6, playlists.size)
+                assertEquals(6, playlistItemCalls)
+                assertEquals((1..6).map { "PL-$it" }, playlists.map { it.playlistId })
+            }
+        }
+
+    @Test
+    fun `LibraryRepository prunes history to 100 and video_catalog while retaining liked and saved references`() =
+        runBlocking {
+            val context = ApplicationProvider.getApplicationContext<Context>()
+            val db = Room.inMemoryDatabaseBuilder(context, HampVidDatabase::class.java)
+                .allowMainThreadQueries()
+                .build()
+            try {
+                val dao = db.hampVidDao()
+                val repo = LibraryRepository(dao)
+
+                repo.toggleLike("likedRefVid1", LocalVideoMetadata("Liked Keep", "Ch", ""), currentlyLiked = false)
+                for (i in 1..115) {
+                    repo.recordHistory(
+                        "histVid$i",
+                        LocalVideoMetadata("Title $i", "Channel", ""),
+                        progress = 0.25f
+                    )
+                }
+                assertEquals(100, repo.history.first().size)
+
+                // Insert 520 unreferenced catalog rows directly and prune
+                val extraCatalog = (1..520).map { idx ->
+                    com.hamp.vid.data.db.VideoCatalogEntity(
+                        videoId = "extraCat$idx",
+                        title = "Extra $idx",
+                        channel = "Ch",
+                        thumbnail = "",
+                        updatedAt = idx.toLong()
+                    )
+                }
+                dao.upsertVideoCatalogList(extraCatalog)
+                dao.pruneVideoCatalog(keepLimit = 500)
+
+                val catalog = repo.videoCatalog.first()
+                assertTrue(catalog.containsKey("likedRefVid1"))
+                assertTrue(catalog.containsKey("histVid115"))
+                assertFalse(catalog.containsKey("extraCat1"))
+            } finally {
+                db.close()
+            }
+        }
+
+    private fun JSONArray.clearCompat() {
+        while (length() > 0) remove(length() - 1)
+    }
 }

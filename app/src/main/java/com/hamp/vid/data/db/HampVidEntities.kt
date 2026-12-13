@@ -76,10 +76,12 @@ data class SubscriptionEntity(
     val thumbnail: String,
     val subscribedAt: Long,
     val source: String = PlaylistEntity.SOURCE_LOCAL,
-    val remoteSubscriptionId: String? = null
+    val remoteSubscriptionId: String? = null,
+    val isLocal: Boolean = source == PlaylistEntity.SOURCE_LOCAL,
+    val isRemote: Boolean = source == PlaylistEntity.SOURCE_YOUTUBE
 ) {
     val isSyncedWithYouTube: Boolean
-        get() = source == PlaylistEntity.SOURCE_YOUTUBE && !remoteSubscriptionId.isNullOrBlank()
+        get() = isRemote && !remoteSubscriptionId.isNullOrBlank()
 }
 
 @Entity(tableName = "video_catalog")

@@ -3,6 +3,7 @@ package com.hamp.vid.ui.player
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.hamp.vid.data.YouTubeRepository
+import com.hamp.vid.data.account.YouTubeAccountApi
 import com.hamp.vid.data.account.YouTubeSyncRepository
 import com.hamp.vid.data.captions.CaptionsService
 import com.hamp.vid.data.db.LibraryRepository
@@ -398,9 +399,12 @@ class PlayerViewModel(
 
     fun toggleSubscription(): Boolean {
         val state = _uiState.value
-        val channelId = state.details?.channelId?.takeIf { it.isNotBlank() } ?: state.channel
+        val raw = (state.details?.channelId?.takeIf { it.isNotBlank() } ?: state.channel).trim()
+        val channelId = YouTubeAccountApi.extractCanonicalChannelIdOrNull(raw) ?: raw
         if (channelId.isBlank()) return false
-        val currentlySubscribed = subscriptions.value.any { it.channelId == channelId }
+        val currentlySubscribed = subscriptions.value.any { sub ->
+            sub.channelId == channelId || sub.channelId == raw
+        }
         viewModelScope.launch {
             youTubeSyncRepository.toggleSubscriptionWithSync(
                 channelId = channelId,
@@ -418,8 +422,11 @@ class PlayerViewModel(
 
     fun isChannelSubscribed(): Boolean {
         val state = _uiState.value
-        val channelId = state.details?.channelId?.takeIf { it.isNotBlank() } ?: state.channel
-        return channelId.isNotBlank() && subscriptions.value.any { it.channelId == channelId }
+        val raw = (state.details?.channelId?.takeIf { it.isNotBlank() } ?: state.channel).trim()
+        val canonical = YouTubeAccountApi.extractCanonicalChannelIdOrNull(raw) ?: raw
+        return canonical.isNotBlank() && subscriptions.value.any { sub ->
+            sub.channelId == canonical || sub.channelId == raw
+        }
     }
 
     fun togglePlaylistMembership(playlistId: String, playlistName: String, currentlyAdded: Boolean) {

@@ -11,11 +11,20 @@ import com.hamp.vid.data.download.DownloadRepository
 import com.hamp.vid.data.innertube.AndroidBotGuardPoTokenProvider
 import com.hamp.vid.data.innertube.CipherDecipherer
 import com.hamp.vid.data.innertube.InnerTubeClient
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 
 class HampVidApplication : Application() {
+    private val applicationScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
     override fun onCreate() {
         super.onCreate()
         CipherDecipherer.initDiskCache(cacheDir)
+        applicationScope.launch {
+            googleAuthManager.ensureSilentSessionOnStartup()
+        }
     }
 
     private val innerTubeClient: InnerTubeClient by lazy { InnerTubeClient() }

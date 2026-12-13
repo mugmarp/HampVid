@@ -27,6 +27,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
 import java.security.SecureRandom
 import kotlin.coroutines.resume
@@ -54,6 +56,7 @@ class GoogleAuthManager(
 
     @Volatile
     private var accessToken: String? = null
+    private val tokenRefreshMutex = Mutex()
 
     private val _state = MutableStateFlow(loadPersistedState())
     val state: StateFlow<GoogleAuthState> = _state.asStateFlow()
@@ -293,7 +296,12 @@ class GoogleAuthManager(
         }
     }
 
-    suspend fun tryRefreshSilentAccessToken(): String? {
+    suspend fun ensureSilentSessionOnStartup(): Boolean {
+        if (!_state.value.isSignedIn) return false
+        return !tryRefreshSilentAccessToken().isNullOrBlank()
+    }
+
+    suspend fun tryRefreshSilentAccessToken(): String? = tokenRefreshMutex.withLock {
         accessToken?.takeIf { it.isNotBlank() }?.let { return it }
         if (!_state.value.isSignedIn) return null
         return runCatching {

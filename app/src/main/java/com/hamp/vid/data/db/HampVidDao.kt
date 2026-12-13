@@ -15,6 +15,9 @@ interface HampVidDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertHistory(item: HistoryEntity)
 
+    @Query("DELETE FROM history WHERE videoId NOT IN (SELECT videoId FROM history ORDER BY lastWatchedAt DESC LIMIT :keepLimit)")
+    suspend fun pruneHistory(keepLimit: Int = 100)
+
     @Query("DELETE FROM history")
     suspend fun clearHistory()
 
@@ -63,6 +66,15 @@ interface HampVidDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertPlaylists(playlists: List<PlaylistEntity>)
 
+    @Query("UPDATE playlists SET remoteId = :remoteId, syncedAt = :syncedAt WHERE id = :playlistId")
+    suspend fun setPlaylistRemoteId(playlistId: String, remoteId: String, syncedAt: Long)
+
+    @Query("UPDATE playlists SET remoteId = NULL, syncedAt = NULL WHERE source = 'local' AND remoteId IS NOT NULL")
+    suspend fun clearPartialLocalPlaylistRemoteIds()
+
+    @Query("UPDATE playlist_items SET remoteItemId = NULL WHERE playlistId IN (SELECT id FROM playlists WHERE source = 'local')")
+    suspend fun clearPartialLocalPlaylistItemRemoteIds()
+
     @Query("DELETE FROM playlists WHERE id = :playlistId")
     suspend fun deletePlaylist(playlistId: String)
 
@@ -78,11 +90,17 @@ interface HampVidDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertPlaylistItems(items: List<PlaylistItemEntity>)
 
+    @Query("UPDATE playlist_items SET remoteItemId = :remoteItemId WHERE playlistId = :playlistId AND videoId = :videoId")
+    suspend fun setPlaylistItemRemoteId(playlistId: String, videoId: String, remoteItemId: String)
+
     @Query("DELETE FROM playlist_items WHERE playlistId = :playlistId AND videoId = :videoId")
     suspend fun removeVideoFromPlaylist(playlistId: String, videoId: String)
 
     @Query("SELECT * FROM subscriptions ORDER BY subscribedAt DESC")
     fun observeSubscriptions(): Flow<List<SubscriptionEntity>>
+
+    @Query("SELECT * FROM subscriptions")
+    suspend fun getAllSubscriptionsOnce(): List<SubscriptionEntity>
 
     @Query("SELECT * FROM subscriptions WHERE channelId = :channelId LIMIT 1")
     suspend fun getSubscriptionByChannelId(channelId: String): SubscriptionEntity?
@@ -96,8 +114,17 @@ interface HampVidDao {
     @Query("DELETE FROM subscriptions WHERE channelId = :channelId")
     suspend fun deleteSubscription(channelId: String)
 
-    @Query("DELETE FROM subscriptions WHERE source = 'youtube'")
-    suspend fun clearRemoteSubscriptions()
+    @Query("UPDATE subscriptions SET isRemote = 0, remoteSubscriptionId = NULL, source = 'local' WHERE isLocal = 1 AND isRemote = 1")
+    suspend fun detachRemoteFromLocalSubscriptions()
+
+    @Query("DELETE FROM subscriptions WHERE isLocal = 0")
+    suspend fun deleteRemoteOnlySubscriptions()
+
+    @Transaction
+    suspend fun clearRemoteSubscriptions() {
+        detachRemoteFromLocalSubscriptions()
+        deleteRemoteOnlySubscriptions()
+    }
 
     @Query("DELETE FROM subscriptions")
     suspend fun clearSubscriptions()
@@ -111,13 +138,107 @@ interface HampVidDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertVideoCatalogList(entries: List<VideoCatalogEntity>)
 
+    @Query(
+        """
+        DELETE FROM video_catalog
+        WHERE videoId NOT IN (
+            SELECT videoId FROM history
+            UNION SELECT videoId FROM likes
+            UNION SELECT videoId FROM saves
+            UNION SELECT videoId FROM playlist_items
+        )
+        AND videoId NOT IN (
+            SELECT videoId FROM video_catalog ORDER BY updatedAt DESC LIMIT :keepLimit
+        )
+        """
+    )
+    suspend fun pruneVideoCatalog(keepLimit: Int = 500)
+
     @Query("DELETE FROM video_catalog")
     suspend fun clearVideoCatalog()
 
     @Transaction
+    suspend fun mergeChannelSubscriptionId(oldChannelId: String, replacement: SubscriptionEntity) {
+        if (oldChannelId != replacement.channelId) {
+            deleteSubscription(oldChannelId)
+        }
+        upsertSubscription(replacement)
+    }
+
+    @Transaction
     suspend fun replaceRemoteSubscriptions(subs: List<SubscriptionEntity>) {
-        clearRemoteSubscriptions()
-        if (subs.isNotEmpty()) upsertSubscriptions(subs)
+        val existingById = getAllSubscriptionsOnce().associateBy { it.channelId }
+        val incomingIds = subs.mapTo(HashSet(subs.size)) { it.channelId }
+
+        for ((channelId, existing) in existingById) {
+            if (channelId !in incomingIds) {
+                if (existing.isLocal) {
+                    if (existing.isRemote || existing.remoteSubscriptionId != null || existing.source != PlaylistEntity.SOURCE_LOCAL) {
+                        upsertSubscription(
+                            existing.copy(
+                                source = PlaylistEntity.SOURCE_LOCAL,
+                                remoteSubscriptionId = null,
+                                isRemote = false
+                            )
+                        )
+                    }
+                } else {
+                    deleteSubscription(channelId)
+                }
+            }
+        }
+
+        if (subs.isNotEmpty()) {
+            val merged = subs.map { remote ->
+                val prev = existingById[remote.channelId]
+                remote.copy(
+                    subscribedAt = prev?.subscribedAt ?: remote.subscribedAt,
+                    source = PlaylistEntity.SOURCE_YOUTUBE,
+                    isLocal = prev?.isLocal ?: false,
+                    isRemote = true
+                )
+            }
+            upsertSubscriptions(merged)
+        }
+    }
+
+    @Transaction
+    suspend fun promoteLocalPlaylist(
+        localPlaylistId: String,
+        remoteId: String,
+        remoteItemIds: Map<String, String>,
+        syncedAt: Long
+    ): String {
+        val existing = getPlaylistById(localPlaylistId)
+        val existingItems = getPlaylistItemsForPlaylist(localPlaylistId)
+        val newId = "yt-$remoteId"
+        insertPlaylist(
+            PlaylistEntity(
+                id = newId,
+                name = existing?.name ?: "YouTube Playlist",
+                isPrivate = existing?.isPrivate ?: true,
+                createdAt = existing?.createdAt ?: syncedAt,
+                source = PlaylistEntity.SOURCE_YOUTUBE,
+                remoteId = remoteId,
+                syncedAt = syncedAt
+            )
+        )
+        if (existingItems.isNotEmpty()) {
+            upsertPlaylistItems(
+                existingItems.map { item ->
+                    PlaylistItemEntity(
+                        playlistId = newId,
+                        videoId = item.videoId,
+                        position = item.position,
+                        remoteItemId = remoteItemIds[item.videoId] ?: item.remoteItemId
+                    )
+                }
+            )
+        }
+        if (localPlaylistId != newId) {
+            deletePlaylist(localPlaylistId)
+        }
+        return newId
     }
 
     @Transaction
@@ -130,12 +251,16 @@ interface HampVidDao {
         if (catalog.isNotEmpty()) upsertVideoCatalogList(catalog)
         if (playlists.isNotEmpty()) upsertPlaylists(playlists)
         if (items.isNotEmpty()) upsertPlaylistItems(items)
+        pruneVideoCatalog()
     }
 
     @Transaction
     suspend fun clearRemoteAccountCache() {
         clearRemoteSubscriptions()
         clearRemotePlaylists()
+        clearPartialLocalPlaylistItemRemoteIds()
+        clearPartialLocalPlaylistRemoteIds()
+        pruneVideoCatalog()
     }
 
     @Transaction

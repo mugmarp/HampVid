@@ -7,6 +7,8 @@ import com.hamp.vid.data.db.PlaylistItemEntity
 import com.hamp.vid.data.db.SubscriptionEntity
 import com.hamp.vid.data.db.VideoCatalogEntity
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 data class SyncSummary(
     val subscriptionCount: Int,
@@ -19,11 +21,13 @@ class YouTubeSyncRepository(
     private val api: YouTubeAccountApi,
     private val libraryRepository: LibraryRepository
 ) {
+    private val syncMutex = Mutex()
+
     private suspend fun activeTokenOrNull(): String? {
         return authManager.currentAccessToken() ?: authManager.tryRefreshSilentAccessToken()
     }
 
-    suspend fun syncAll(tokenOverride: String? = null): Result<SyncSummary> {
+    suspend fun syncAll(tokenOverride: String? = null): Result<SyncSummary> = syncMutex.withLock {
         val token = tokenOverride ?: activeTokenOrNull()
         if (token.isNullOrBlank()) {
             return Result.failure(IllegalStateException("Sign in and authorize YouTube access to sync."))
@@ -114,58 +118,164 @@ class YouTubeSyncRepository(
         thumbnail: String,
         currentlySubscribed: Boolean
     ): Result<String> {
-        val existingSub = libraryRepository.getSubscription(channelId)
-        libraryRepository.toggleSubscription(
-            channelId = channelId,
-            name = name,
-            thumbnail = thumbnail,
-            currentlySubscribed = currentlySubscribed
-        )
+        val rawTrimmed = channelId.trim()
+        val canonicalOrRaw = YouTubeAccountApi.extractCanonicalChannelIdOrNull(rawTrimmed) ?: rawTrimmed
+        if (canonicalOrRaw.isBlank()) {
+            return Result.failure(IllegalArgumentException("Channel identifier is missing."))
+        }
 
+        val existingSub = libraryRepository.getSubscription(canonicalOrRaw)
+            ?: if (canonicalOrRaw != rawTrimmed) libraryRepository.getSubscription(rawTrimmed) else null
         val token = activeTokenOrNull()
+
+        if (currentlySubscribed) {
+            if (token.isNullOrBlank()) {
+                if (authManager.state.value.isSignedIn && existingSub?.isRemote == true) {
+                    return Result.failure(
+                        IllegalStateException("Authorize YouTube sync to unsubscribe from a synced channel.")
+                    )
+                }
+                removeSubscriptionRows(canonicalOrRaw, rawTrimmed, existingSub?.channelId)
+                return Result.success("Unsubscribed locally")
+            }
+
+            return try {
+                val resolvedId = api.resolveChannelId(token, existingSub?.channelId ?: canonicalOrRaw)
+                if (resolvedId == null) {
+                    removeSubscriptionRows(canonicalOrRaw, rawTrimmed, existingSub?.channelId)
+                    return Result.success("Unsubscribed locally")
+                }
+                try {
+                    api.unsubscribe(
+                        accessToken = token,
+                        subscriptionId = existingSub?.remoteSubscriptionId,
+                        channelId = resolvedId
+                    )
+                } catch (apiErr: YouTubeApiException) {
+                    if (apiErr.code != 404) throw apiErr
+                }
+                removeSubscriptionRows(resolvedId, canonicalOrRaw, rawTrimmed, existingSub?.channelId)
+                Result.success("Unsubscribed on YouTube & device")
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (expired: YouTubeAuthExpiredException) {
+                authManager.markSyncError(expired.message ?: "Session expired.", expired = true)
+                Result.failure(expired)
+            } catch (err: Exception) {
+                if (existingSub?.isRemote == true) {
+                    authManager.markSyncError(err.message ?: "Could not unsubscribe on YouTube.")
+                    Result.failure(err)
+                } else {
+                    removeSubscriptionRows(canonicalOrRaw, rawTrimmed, existingSub?.channelId)
+                    Result.success("Unsubscribed locally")
+                }
+            }
+        }
+
+        val now = System.currentTimeMillis()
+        val cleanName = name.ifBlank { canonicalOrRaw }
+
         if (token.isNullOrBlank()) {
-            return Result.success(
-                if (currentlySubscribed) "Unsubscribed locally" else "Subscribed locally"
+            val localEntity = SubscriptionEntity(
+                channelId = canonicalOrRaw,
+                name = cleanName,
+                thumbnail = thumbnail,
+                subscribedAt = existingSub?.subscribedAt ?: now,
+                source = PlaylistEntity.SOURCE_LOCAL,
+                remoteSubscriptionId = null,
+                isLocal = true,
+                isRemote = false
             )
+            libraryRepository.mergeChannelSubscriptionId(existingSub?.channelId ?: rawTrimmed, localEntity)
+            return Result.success("Subscribed locally")
         }
 
         return try {
-            val resolvedId = api.resolveChannelId(token, channelId)
+            val resolvedId = api.resolveChannelId(token, canonicalOrRaw)
             if (resolvedId == null) {
-                return Result.success(
-                    if (currentlySubscribed) "Unsubscribed locally" else "Subscribed locally (channel ID could not be matched to YouTube)"
+                val localEntity = SubscriptionEntity(
+                    channelId = canonicalOrRaw,
+                    name = cleanName,
+                    thumbnail = thumbnail,
+                    subscribedAt = existingSub?.subscribedAt ?: now,
+                    source = PlaylistEntity.SOURCE_LOCAL,
+                    remoteSubscriptionId = null,
+                    isLocal = true,
+                    isRemote = false
                 )
+                libraryRepository.mergeChannelSubscriptionId(existingSub?.channelId ?: rawTrimmed, localEntity)
+                return Result.success("Subscribed locally (channel ID could not be matched to YouTube)")
             }
-            if (currentlySubscribed) {
-                api.unsubscribe(
-                    accessToken = token,
-                    subscriptionId = existingSub?.remoteSubscriptionId,
-                    channelId = resolvedId
-                )
-                Result.success("Unsubscribed on YouTube & device")
-            } else {
-                val created = api.subscribe(token, resolvedId)
-                libraryRepository.upsertSubscriptionDirect(
-                    SubscriptionEntity(
-                        channelId = channelId,
-                        name = created.title.ifBlank { name },
-                        thumbnail = created.thumbnail.ifBlank { thumbnail },
-                        subscribedAt = System.currentTimeMillis(),
-                        source = PlaylistEntity.SOURCE_YOUTUBE,
-                        remoteSubscriptionId = created.subscriptionId
+
+            val remoteSub = try {
+                api.subscribe(token, resolvedId)
+            } catch (apiErr: YouTubeApiException) {
+                if (apiErr.reason == "subscriptionDuplicate") {
+                    val remoteId = runCatching { api.findSubscriptionIdForChannel(token, resolvedId) }.getOrNull()
+                    RemoteSubscription(
+                        subscriptionId = remoteId ?: existingSub?.remoteSubscriptionId.orEmpty(),
+                        channelId = resolvedId,
+                        title = cleanName,
+                        thumbnail = thumbnail
                     )
-                )
-                Result.success("Subscribed on YouTube & device")
+                } else {
+                    throw apiErr
+                }
             }
+
+            val syncedEntity = SubscriptionEntity(
+                channelId = resolvedId,
+                name = remoteSub.title.ifBlank { cleanName },
+                thumbnail = remoteSub.thumbnail.ifBlank { thumbnail },
+                subscribedAt = existingSub?.subscribedAt ?: now,
+                source = PlaylistEntity.SOURCE_YOUTUBE,
+                remoteSubscriptionId = remoteSub.subscriptionId.takeIf { it.isNotBlank() },
+                isLocal = existingSub?.isLocal ?: false,
+                isRemote = true
+            )
+            libraryRepository.mergeChannelSubscriptionId(existingSub?.channelId ?: canonicalOrRaw, syncedEntity)
+            if (rawTrimmed != resolvedId && rawTrimmed != existingSub?.channelId) {
+                libraryRepository.deleteSubscription(rawTrimmed)
+            }
+            Result.success("Subscribed on YouTube & device")
         } catch (ce: CancellationException) {
             throw ce
         } catch (expired: YouTubeAuthExpiredException) {
+            saveLocalSubscriptionFallback(canonicalOrRaw, rawTrimmed, cleanName, thumbnail, existingSub, now)
             authManager.markSyncError(expired.message ?: "Session expired.", expired = true)
             Result.failure(expired)
         } catch (err: Exception) {
+            saveLocalSubscriptionFallback(canonicalOrRaw, rawTrimmed, cleanName, thumbnail, existingSub, now)
             authManager.markSyncError(err.message ?: "Could not sync subscription.")
             Result.failure(err)
         }
+    }
+
+    private suspend fun removeSubscriptionRows(vararg ids: String?) {
+        ids.filterNotNull().distinct().forEach { id ->
+            if (id.isNotBlank()) libraryRepository.deleteSubscription(id)
+        }
+    }
+
+    private suspend fun saveLocalSubscriptionFallback(
+        canonicalOrRaw: String,
+        rawTrimmed: String,
+        cleanName: String,
+        thumbnail: String,
+        existingSub: SubscriptionEntity?,
+        now: Long
+    ) {
+        val fallback = SubscriptionEntity(
+            channelId = existingSub?.channelId ?: canonicalOrRaw,
+            name = cleanName,
+            thumbnail = thumbnail,
+            subscribedAt = existingSub?.subscribedAt ?: now,
+            source = PlaylistEntity.SOURCE_LOCAL,
+            remoteSubscriptionId = null,
+            isLocal = true,
+            isRemote = existingSub?.isRemote ?: false
+        )
+        libraryRepository.mergeChannelSubscriptionId(existingSub?.channelId ?: rawTrimmed, fallback)
     }
 
     suspend fun createPlaylist(
@@ -201,25 +311,35 @@ class YouTubeSyncRepository(
         }
     }
 
-    suspend fun pushLocalPlaylistToYouTube(localPlaylistId: String): Result<String> {
+    suspend fun pushLocalPlaylistToYouTube(localPlaylistId: String): Result<String> = syncMutex.withLock {
         val token = activeTokenOrNull()
             ?: return Result.failure(IllegalStateException("Sign in and authorize YouTube access first."))
         val localPlaylist = libraryRepository.getPlaylist(localPlaylistId)
             ?: return Result.failure(IllegalStateException("Playlist no longer exists."))
-        if (localPlaylist.remoteId != null) {
+        if (localPlaylist.source == PlaylistEntity.SOURCE_YOUTUBE && localPlaylist.remoteId != null) {
             return Result.success(localPlaylistId)
         }
         return try {
-            val created = api.createPlaylist(token, localPlaylist.name, isPrivate = localPlaylist.isPrivate)
+            val remotePlaylistId = localPlaylist.remoteId?.takeIf { it.isNotBlank() } ?: run {
+                val created = api.createPlaylist(token, localPlaylist.name, isPrivate = localPlaylist.isPrivate)
+                libraryRepository.savePlaylistRemoteId(localPlaylistId, created.playlistId)
+                created.playlistId
+            }
             val items = libraryRepository.getPlaylistItems(localPlaylistId)
             val remoteItemMap = mutableMapOf<String, String>()
             for (item in items) {
-                val added = api.addVideoToPlaylist(token, created.playlistId, item.videoId)
-                remoteItemMap[item.videoId] = added.playlistItemId
+                val existingItemId = item.remoteItemId?.takeIf { it.isNotBlank() }
+                if (existingItemId != null) {
+                    remoteItemMap[item.videoId] = existingItemId
+                } else {
+                    val added = api.addVideoToPlaylist(token, remotePlaylistId, item.videoId)
+                    libraryRepository.savePlaylistItemRemoteId(localPlaylistId, item.videoId, added.playlistItemId)
+                    remoteItemMap[item.videoId] = added.playlistItemId
+                }
             }
             val newId = libraryRepository.promoteLocalPlaylistToSynced(
                 localPlaylistId = localPlaylistId,
-                remoteId = created.playlistId,
+                remoteId = remotePlaylistId,
                 remoteItemIds = remoteItemMap
             )
             Result.success(newId)

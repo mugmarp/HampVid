@@ -1,6 +1,11 @@
 package com.hamp.vid.data.account
 
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.MediaType.Companion.toMediaType
@@ -79,6 +84,7 @@ class YouTubeAccountApi(
     ): List<RemoteSubscription> = withContext(Dispatchers.IO) {
         requireToken(accessToken)
         val collected = mutableListOf<RemoteSubscription>()
+        val seenTokens = HashSet<String>()
         var pageToken: String? = null
         var pages = 0
 
@@ -118,9 +124,10 @@ class YouTubeAccountApi(
                     )
                 }
             }
-            pageToken = json.optString("nextPageToken").takeIf { it.isNotBlank() }
+            val nextToken = json.optString("nextPageToken").takeIf { it.isNotBlank() }
             pages++
-            if (pageToken == null) break
+            if (nextToken == null || !seenTokens.add(nextToken)) break
+            pageToken = nextToken
         }
         collected.distinctBy { it.channelId }
     }
@@ -130,15 +137,11 @@ class YouTubeAccountApi(
         rawChannelIdOrHandle: String
     ): String? = withContext(Dispatchers.IO) {
         val trimmed = rawChannelIdOrHandle.trim()
-        if (CANONICAL_CHANNEL_ID.matches(trimmed)) return@withContext trimmed
+        extractCanonicalChannelIdOrNull(trimmed)?.let { return@withContext it }
 
         val handle = when {
-            trimmed.startsWith("@") -> trimmed
-            trimmed.contains("/@") -> "@" + trimmed.substringAfter("/@").substringBefore('/').substringBefore('?')
-            trimmed.contains("/channel/") -> {
-                val id = trimmed.substringAfter("/channel/").substringBefore('/').substringBefore('?')
-                if (CANONICAL_CHANNEL_ID.matches(id)) return@withContext id else null
-            }
+            trimmed.startsWith("@") -> trimmed.substringBefore('/').substringBefore('?').substringBefore('#')
+            trimmed.contains("/@") -> "@" + trimmed.substringAfter("/@").substringBefore('/').substringBefore('?').substringBefore('#')
             else -> null
         } ?: return@withContext null
 
@@ -220,28 +223,38 @@ class YouTubeAccountApi(
         )
     }
 
-    private fun findSubscriptionIdForChannel(accessToken: String, channelId: String): String? {
-        val url = "$youtubeBaseUrl/subscriptions".toHttpUrl().newBuilder()
-            .addQueryParameter("part", "id")
-            .addQueryParameter("mine", "true")
-            .addQueryParameter("forChannelId", channelId)
-            .build()
-        val json = executeJson(
-            Request.Builder()
-                .url(url)
-                .header("Authorization", "Bearer $accessToken")
-                .get()
+    suspend fun findSubscriptionIdForChannel(accessToken: String, channelId: String): String? =
+        withContext(Dispatchers.IO) {
+            requireToken(accessToken)
+            val url = "$youtubeBaseUrl/subscriptions".toHttpUrl().newBuilder()
+                .addQueryParameter("part", "id")
+                .addQueryParameter("mine", "true")
+                .addQueryParameter("forChannelId", channelId)
                 .build()
-        )
-        return json.optJSONArray("items")?.optJSONObject(0)?.optString("id")?.takeIf { it.isNotBlank() }
-    }
+            val json = executeJson(
+                Request.Builder()
+                    .url(url)
+                    .header("Authorization", "Bearer $accessToken")
+                    .get()
+                    .build()
+            )
+            json.optJSONArray("items")?.optJSONObject(0)?.optString("id")?.takeIf { it.isNotBlank() }
+        }
+
+    private data class RemotePlaylistHeader(
+        val playlistId: String,
+        val title: String,
+        val isPrivate: Boolean,
+        val itemCount: Int
+    )
 
     suspend fun fetchPlaylistsWithItems(
         accessToken: String,
         maxPlaylistPages: Int = 3
     ): List<RemotePlaylist> = withContext(Dispatchers.IO) {
         requireToken(accessToken)
-        val playlists = mutableListOf<RemotePlaylist>()
+        val headers = mutableListOf<RemotePlaylistHeader>()
+        val seenTokens = HashSet<String>()
         var pageToken: String? = null
         var pages = 0
 
@@ -269,23 +282,40 @@ class YouTubeAccountApi(
                     val title = snippet?.optString("title")?.takeIf { it.isNotBlank() } ?: "Untitled Playlist"
                     val privacy = obj.optJSONObject("status")?.optString("privacyStatus") ?: "private"
                     val count = obj.optJSONObject("contentDetails")?.optInt("itemCount", 0) ?: 0
-                    val playlistItems = fetchPlaylistItems(accessToken, playlistId)
-                    playlists.add(
-                        RemotePlaylist(
+                    headers.add(
+                        RemotePlaylistHeader(
                             playlistId = playlistId,
                             title = title,
                             isPrivate = privacy == "private",
-                            itemCount = count,
-                            items = playlistItems
+                            itemCount = count
                         )
                     )
                 }
             }
-            pageToken = json.optString("nextPageToken").takeIf { it.isNotBlank() }
+            val nextToken = json.optString("nextPageToken").takeIf { it.isNotBlank() }
             pages++
-            if (pageToken == null) break
+            if (nextToken == null || !seenTokens.add(nextToken)) break
+            pageToken = nextToken
         }
-        playlists
+
+        val uniqueHeaders = headers.distinctBy { it.playlistId }
+        val semaphore = Semaphore(4)
+        coroutineScope {
+            uniqueHeaders.map { header ->
+                async {
+                    val playlistItems = semaphore.withPermit {
+                        fetchPlaylistItems(accessToken, header.playlistId)
+                    }
+                    RemotePlaylist(
+                        playlistId = header.playlistId,
+                        title = header.title,
+                        isPrivate = header.isPrivate,
+                        itemCount = header.itemCount,
+                        items = playlistItems
+                    )
+                }
+            }.awaitAll()
+        }
     }
 
     suspend fun fetchPlaylistItems(
@@ -295,6 +325,7 @@ class YouTubeAccountApi(
     ): List<RemotePlaylistItem> = withContext(Dispatchers.IO) {
         requireToken(accessToken)
         val collected = mutableListOf<RemotePlaylistItem>()
+        val seenTokens = HashSet<String>()
         var pageToken: String? = null
         var pages = 0
 
@@ -342,9 +373,10 @@ class YouTubeAccountApi(
                     )
                 }
             }
-            pageToken = json.optString("nextPageToken").takeIf { it.isNotBlank() }
+            val nextToken = json.optString("nextPageToken").takeIf { it.isNotBlank() }
             pages++
-            if (pageToken == null) break
+            if (nextToken == null || !seenTokens.add(nextToken)) break
+            pageToken = nextToken
         }
         collected.distinctBy { it.videoId }
     }
@@ -546,5 +578,19 @@ class YouTubeAccountApi(
         private val CANONICAL_CHANNEL_ID = Regex("""^UC[\w-]{10,}$""")
         private val VALID_VIDEO_ID = Regex("""^[\w-]{6,20}$""")
         private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
+
+        fun extractCanonicalChannelIdOrNull(raw: String): String? {
+            val trimmed = raw.trim()
+            if (CANONICAL_CHANNEL_ID.matches(trimmed)) return trimmed
+            if (trimmed.contains("/channel/")) {
+                val id = trimmed.substringAfter("/channel/")
+                    .substringBefore('/')
+                    .substringBefore('?')
+                    .substringBefore('#')
+                    .trim()
+                if (CANONICAL_CHANNEL_ID.matches(id)) return id
+            }
+            return null
+        }
     }
 }

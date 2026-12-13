@@ -17,8 +17,8 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         SubscriptionEntity::class,
         VideoCatalogEntity::class
     ],
-    version = 2,
-    exportSchema = false
+    version = 3,
+    exportSchema = true
 )
 abstract class HampVidDatabase : RoomDatabase() {
     abstract fun hampVidDao(): HampVidDao
@@ -35,6 +35,16 @@ abstract class HampVidDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_2_3 = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE subscriptions ADD COLUMN isLocal INTEGER NOT NULL DEFAULT 1")
+                db.execSQL("ALTER TABLE subscriptions ADD COLUMN isRemote INTEGER NOT NULL DEFAULT 0")
+                db.execSQL(
+                    "UPDATE subscriptions SET isLocal = CASE WHEN source = 'local' THEN 1 ELSE 0 END, isRemote = CASE WHEN source = 'youtube' THEN 1 ELSE 0 END"
+                )
+            }
+        }
+
         @Volatile
         private var instance: HampVidDatabase? = null
 
@@ -45,7 +55,7 @@ abstract class HampVidDatabase : RoomDatabase() {
                     HampVidDatabase::class.java,
                     "hampvid_local.db"
                 )
-                    .addMigrations(MIGRATION_1_2)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
                     .setJournalMode(JournalMode.WRITE_AHEAD_LOGGING)
                     .build()
                     .also { instance = it }
