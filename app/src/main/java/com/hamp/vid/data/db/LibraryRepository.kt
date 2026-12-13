@@ -1,5 +1,9 @@
 package com.hamp.vid.data.db
 
+import com.hamp.vid.data.cloud.CloudLibraryItem
+import com.hamp.vid.data.cloud.CloudPlaylistRecord
+import com.hamp.vid.data.cloud.CloudSubscriptionRecord
+import com.hamp.vid.data.cloud.FirestoreLibraryRepository
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.map
@@ -11,7 +15,11 @@ data class LocalVideoMetadata(
     val thumbnail: String
 )
 
-class LibraryRepository(private val dao: HampVidDao) {
+class LibraryRepository(
+    private val dao: HampVidDao,
+    private val cloudSync: FirestoreLibraryRepository? = null,
+    private val isCloudSyncActive: () -> Boolean = { false }
+) {
 
     val history: Flow<List<HistoryEntity>> = dao.observeHistory()
 
@@ -62,6 +70,160 @@ class LibraryRepository(private val dao: HampVidDao) {
         map
     }
 
+    suspend fun getSnapshotForCloudUpload(): CloudUploadSnapshot {
+        val hist = dao.getHistoryOnce()
+        val likes = dao.getLikesOnce().mapTo(HashSet()) { it.videoId }
+        val saves = dao.getSavesOnce().mapTo(HashSet()) { it.videoId }
+        val pls = dao.getPlaylistsOnce()
+        val subs = dao.getAllSubscriptionsOnce()
+        val catalog = buildMap {
+            hist.forEach {
+                if (it.title.isNotBlank()) put(it.videoId, LocalVideoMetadata(it.title, it.channel, it.thumbnail))
+            }
+        }
+        val playlistModels = pls.map { pl ->
+            val items = dao.getPlaylistItemsForPlaylist(pl.id)
+            PlaylistModel(
+                id = pl.id,
+                name = pl.name,
+                isPrivate = pl.isPrivate,
+                createdAt = pl.createdAt,
+                videoIds = items.map { it.videoId },
+                source = pl.source,
+                remoteId = pl.remoteId,
+                syncedAt = pl.syncedAt
+            )
+        }
+        return CloudUploadSnapshot(hist, likes, saves, playlistModels, subs, catalog)
+    }
+
+    suspend fun mergeLibraryItemsFromCloud(items: List<CloudLibraryItem>) {
+        if (items.isEmpty()) return
+        val existingHistory = dao.getHistoryOnce().associateBy { it.videoId }
+        val existingLikes = dao.getLikesOnce().associateBy { it.videoId }
+        val existingSaves = dao.getSavesOnce().associateBy { it.videoId }
+        val catalogEntries = mutableListOf<VideoCatalogEntity>()
+
+        for (item in items) {
+            val vid = item.videoId.ifBlank { item.id }
+            if (vid.isBlank()) continue
+            val updatedMs = (item.updatedAt?.toDate()?.time ?: item.lastWatchedAtMs).coerceAtLeast(1L)
+            if (item.title.isNotBlank()) {
+                catalogEntries.add(
+                    VideoCatalogEntity(
+                        videoId = vid,
+                        title = item.title,
+                        channel = item.channel,
+                        thumbnail = item.thumbnail,
+                        updatedAt = updatedMs
+                    )
+                )
+            }
+            if (item.lastWatchedAtMs > 0L) {
+                val localHist = existingHistory[vid]
+                if (localHist == null || item.lastWatchedAtMs > localHist.lastWatchedAt) {
+                    dao.upsertHistory(
+                        HistoryEntity(
+                            videoId = vid,
+                            title = item.title,
+                            channel = item.channel,
+                            thumbnail = item.thumbnail,
+                            progress = item.watchProgress.toFloat().coerceIn(0f, 1f),
+                            lastWatchedAt = item.lastWatchedAtMs
+                        )
+                    )
+                }
+            }
+            if (item.liked && vid !in existingLikes) {
+                dao.upsertLike(
+                    LikedVideoEntity(
+                        videoId = vid,
+                        title = item.title,
+                        channel = item.channel,
+                        thumbnail = item.thumbnail,
+                        likedAt = (item.likedAtMs ?: updatedMs).coerceAtLeast(1L)
+                    )
+                )
+            }
+            if (item.saved && vid !in existingSaves) {
+                dao.upsertSave(
+                    SavedVideoEntity(
+                        videoId = vid,
+                        title = item.title,
+                        channel = item.channel,
+                        thumbnail = item.thumbnail,
+                        savedAt = (item.savedAtMs ?: updatedMs).coerceAtLeast(1L)
+                    )
+                )
+            }
+        }
+        if (catalogEntries.isNotEmpty()) {
+            dao.upsertVideoCatalogList(catalogEntries)
+        }
+        dao.pruneHistory()
+    }
+
+    suspend fun mergePlaylistsFromCloud(cloudPlaylists: List<CloudPlaylistRecord>) {
+        if (cloudPlaylists.isEmpty()) return
+        val existingById = dao.getPlaylistsOnce().associateBy { it.id }
+        for (cloudPl in cloudPlaylists) {
+            val plId = cloudPl.id.trim()
+            if (plId.isBlank() || cloudPl.name.isBlank()) continue
+            val existing = existingById[plId]
+            if (existing == null) {
+                dao.insertPlaylist(
+                    PlaylistEntity(
+                        id = plId,
+                        name = cloudPl.name,
+                        isPrivate = cloudPl.privateOnly,
+                        createdAt = cloudPl.createdAtMs.coerceAtLeast(1L),
+                        source = cloudPl.source,
+                        remoteId = cloudPl.remoteId,
+                        syncedAt = cloudPl.syncedAtMs
+                    )
+                )
+            }
+            val existingItemIds = dao.getPlaylistItemsForPlaylist(plId).mapTo(HashSet()) { it.videoId }
+            val newItems = cloudPl.videoIds
+                .filter { it.isNotBlank() && it !in existingItemIds }
+                .mapIndexed { idx, vid ->
+                    PlaylistItemEntity(
+                        playlistId = plId,
+                        videoId = vid,
+                        position = (existingItemIds.size + idx).toLong(),
+                        remoteItemId = null
+                    )
+                }
+            if (newItems.isNotEmpty()) {
+                dao.upsertPlaylistItems(newItems)
+            }
+        }
+    }
+
+    suspend fun mergeSubscriptionsFromCloud(cloudSubs: List<CloudSubscriptionRecord>) {
+        if (cloudSubs.isEmpty()) return
+        val existingById = dao.getAllSubscriptionsOnce().associateBy { it.channelId }
+        val toUpsert = mutableListOf<SubscriptionEntity>()
+        for (cloudSub in cloudSubs) {
+            if (cloudSub.channelId.isBlank() || cloudSub.channelId in existingById) continue
+            toUpsert.add(
+                SubscriptionEntity(
+                    channelId = cloudSub.channelId,
+                    name = cloudSub.name.ifBlank { cloudSub.channelId },
+                    thumbnail = cloudSub.thumbnail,
+                    subscribedAt = cloudSub.subscribedAtMs.coerceAtLeast(1L),
+                    source = cloudSub.source,
+                    remoteSubscriptionId = cloudSub.remoteSubscriptionId,
+                    isLocal = cloudSub.localFlag,
+                    isRemote = cloudSub.remoteFlag
+                )
+            )
+        }
+        if (toUpsert.isNotEmpty()) {
+            dao.upsertSubscriptions(toUpsert)
+        }
+    }
+
     suspend fun recordHistory(videoId: String, meta: LocalVideoMetadata, progress: Float = 0f) {
         val now = System.currentTimeMillis()
         val safeProgress = if (progress.isFinite()) progress.coerceIn(0f, 1f) else 0f
@@ -69,13 +231,16 @@ class LibraryRepository(private val dao: HampVidDao) {
         dao.upsertHistory(HistoryEntity(videoId, meta.title, meta.channel, meta.thumbnail, safeProgress, now))
         dao.pruneHistory()
         dao.pruneVideoCatalog()
+        if (cloudSync != null && isCloudSyncActive()) {
+            cloudSync.upsertLibraryItemProgress(videoId, meta.title, meta.channel, meta.thumbnail, safeProgress, now)
+        }
     }
 
     suspend fun toggleLike(videoId: String, meta: LocalVideoMetadata?, currentlyLiked: Boolean) {
+        val now = System.currentTimeMillis()
         if (currentlyLiked) {
             dao.deleteLike(videoId)
         } else {
-            val now = System.currentTimeMillis()
             if (meta != null) {
                 dao.upsertVideoCatalog(VideoCatalogEntity(videoId, meta.title, meta.channel, meta.thumbnail, now))
             }
@@ -89,13 +254,23 @@ class LibraryRepository(private val dao: HampVidDao) {
                 )
             )
         }
+        if (cloudSync != null && isCloudSyncActive()) {
+            cloudSync.setVideoLiked(
+                videoId = videoId,
+                title = meta?.title.orEmpty(),
+                channel = meta?.channel.orEmpty(),
+                thumbnail = meta?.thumbnail.orEmpty(),
+                liked = !currentlyLiked,
+                likedAtMs = now
+            )
+        }
     }
 
     suspend fun toggleSave(videoId: String, meta: LocalVideoMetadata?, currentlySaved: Boolean) {
+        val now = System.currentTimeMillis()
         if (currentlySaved) {
             dao.deleteSave(videoId)
         } else {
-            val now = System.currentTimeMillis()
             if (meta != null) {
                 dao.upsertVideoCatalog(VideoCatalogEntity(videoId, meta.title, meta.channel, meta.thumbnail, now))
             }
@@ -109,21 +284,33 @@ class LibraryRepository(private val dao: HampVidDao) {
                 )
             )
         }
+        if (cloudSync != null && isCloudSyncActive()) {
+            cloudSync.setVideoSaved(
+                videoId = videoId,
+                title = meta?.title.orEmpty(),
+                channel = meta?.channel.orEmpty(),
+                thumbnail = meta?.thumbnail.orEmpty(),
+                saved = !currentlySaved,
+                savedAtMs = now
+            )
+        }
     }
 
     suspend fun createPlaylist(name: String): String? {
         val normalized = name.trim()
         if (normalized.isEmpty()) return null
-        val id = "local-${System.currentTimeMillis()}-${UUID.randomUUID().toString().take(6)}"
+        val now = System.currentTimeMillis()
+        val id = "local-$now-${UUID.randomUUID().toString().take(6)}"
         dao.insertPlaylist(
             PlaylistEntity(
                 id = id,
                 name = normalized,
                 isPrivate = true,
-                createdAt = System.currentTimeMillis(),
+                createdAt = now,
                 source = PlaylistEntity.SOURCE_LOCAL
             )
         )
+        syncPlaylistToCloud(id)
         return id
     }
 
@@ -145,11 +332,13 @@ class LibraryRepository(private val dao: HampVidDao) {
                 syncedAt = now
             )
         )
+        syncPlaylistToCloud(id)
         return id
     }
 
     suspend fun savePlaylistRemoteId(playlistId: String, remoteId: String) {
         dao.setPlaylistRemoteId(playlistId, remoteId, System.currentTimeMillis())
+        syncPlaylistToCloud(playlistId)
     }
 
     suspend fun savePlaylistItemRemoteId(playlistId: String, videoId: String, remoteItemId: String) {
@@ -161,12 +350,17 @@ class LibraryRepository(private val dao: HampVidDao) {
         remoteId: String,
         remoteItemIds: Map<String, String>
     ): String {
-        return dao.promoteLocalPlaylist(
+        val newId = dao.promoteLocalPlaylist(
             localPlaylistId = localPlaylistId,
             remoteId = remoteId,
             remoteItemIds = remoteItemIds,
             syncedAt = System.currentTimeMillis()
         ) ?: throw IllegalStateException("Playlist was removed before upload finished.")
+        if (cloudSync != null && isCloudSyncActive() && localPlaylistId != newId) {
+            cloudSync.deletePlaylist(localPlaylistId)
+        }
+        syncPlaylistToCloud(newId)
+        return newId
     }
 
     suspend fun getPlaylist(playlistId: String): PlaylistEntity? = dao.getPlaylistById(playlistId)
@@ -196,14 +390,19 @@ class LibraryRepository(private val dao: HampVidDao) {
                 remoteItemId = remoteItemId ?: existing?.remoteItemId
             )
         )
+        syncPlaylistToCloud(playlistId)
     }
 
     suspend fun removeVideoFromPlaylist(playlistId: String, videoId: String) {
         dao.removeVideoFromPlaylist(playlistId, videoId)
+        syncPlaylistToCloud(playlistId)
     }
 
     suspend fun deletePlaylist(playlistId: String) {
         dao.deletePlaylist(playlistId)
+        if (cloudSync != null && isCloudSyncActive()) {
+            cloudSync.deletePlaylist(playlistId)
+        }
     }
 
     suspend fun getSubscription(channelId: String): SubscriptionEntity? =
@@ -211,6 +410,9 @@ class LibraryRepository(private val dao: HampVidDao) {
 
     suspend fun deleteSubscription(channelId: String) {
         dao.deleteSubscription(channelId)
+        if (cloudSync != null && isCloudSyncActive()) {
+            cloudSync.deleteSubscription(channelId)
+        }
     }
 
     suspend fun toggleSubscription(
@@ -225,32 +427,51 @@ class LibraryRepository(private val dao: HampVidDao) {
     ) {
         if (currentlySubscribed) {
             dao.deleteSubscription(channelId)
+            if (cloudSync != null && isCloudSyncActive()) {
+                cloudSync.deleteSubscription(channelId)
+            }
         } else {
-            dao.upsertSubscription(
-                SubscriptionEntity(
-                    channelId = channelId,
-                    name = name,
-                    thumbnail = thumbnail,
-                    subscribedAt = System.currentTimeMillis(),
-                    source = source,
-                    remoteSubscriptionId = remoteSubscriptionId,
-                    isLocal = isLocal,
-                    isRemote = isRemote
-                )
+            val entity = SubscriptionEntity(
+                channelId = channelId,
+                name = name,
+                thumbnail = thumbnail,
+                subscribedAt = System.currentTimeMillis(),
+                source = source,
+                remoteSubscriptionId = remoteSubscriptionId,
+                isLocal = isLocal,
+                isRemote = isRemote
             )
+            dao.upsertSubscription(entity)
+            if (cloudSync != null && isCloudSyncActive()) {
+                cloudSync.upsertSubscription(entity)
+            }
         }
     }
 
     suspend fun upsertSubscriptionDirect(sub: SubscriptionEntity) {
         dao.upsertSubscription(sub)
+        if (cloudSync != null && isCloudSyncActive()) {
+            cloudSync.upsertSubscription(sub)
+        }
     }
 
     suspend fun mergeChannelSubscriptionId(oldChannelId: String, replacement: SubscriptionEntity) {
         dao.mergeChannelSubscriptionId(oldChannelId, replacement)
+        if (cloudSync != null && isCloudSyncActive()) {
+            if (oldChannelId != replacement.channelId) {
+                cloudSync.deleteSubscription(oldChannelId)
+            }
+            cloudSync.upsertSubscription(replacement)
+        }
     }
 
     suspend fun replaceRemoteSubscriptions(subs: List<SubscriptionEntity>) {
         dao.replaceRemoteSubscriptions(subs)
+        if (cloudSync != null && isCloudSyncActive()) {
+            for (sub in subs.take(50)) {
+                cloudSync.upsertSubscription(sub)
+            }
+        }
     }
 
     suspend fun replaceRemotePlaylists(
@@ -259,6 +480,23 @@ class LibraryRepository(private val dao: HampVidDao) {
         catalog: List<VideoCatalogEntity>
     ) {
         dao.replaceRemotePlaylists(playlists, items, catalog)
+        if (cloudSync != null && isCloudSyncActive()) {
+            val grouped = items.groupBy { it.playlistId }
+            for (pl in playlists.take(30)) {
+                cloudSync.upsertPlaylist(
+                    PlaylistModel(
+                        id = pl.id,
+                        name = pl.name,
+                        isPrivate = pl.isPrivate,
+                        createdAt = pl.createdAt,
+                        videoIds = grouped[pl.id]?.map { it.videoId }.orEmpty(),
+                        source = pl.source,
+                        remoteId = pl.remoteId,
+                        syncedAt = pl.syncedAt
+                    )
+                )
+            }
+        }
     }
 
     suspend fun clearRemoteAccountCache() {
@@ -273,4 +511,31 @@ class LibraryRepository(private val dao: HampVidDao) {
     suspend fun resetAllLocalData() {
         dao.resetAllLocalData()
     }
+
+    private suspend fun syncPlaylistToCloud(playlistId: String) {
+        if (cloudSync == null || !isCloudSyncActive()) return
+        val pl = dao.getPlaylistById(playlistId) ?: return
+        val items = dao.getPlaylistItemsForPlaylist(playlistId)
+        cloudSync.upsertPlaylist(
+            PlaylistModel(
+                id = pl.id,
+                name = pl.name,
+                isPrivate = pl.isPrivate,
+                createdAt = pl.createdAt,
+                videoIds = items.map { it.videoId },
+                source = pl.source,
+                remoteId = pl.remoteId,
+                syncedAt = pl.syncedAt
+            )
+        )
+    }
 }
+
+data class CloudUploadSnapshot(
+    val history: List<HistoryEntity>,
+    val likedIds: Set<String>,
+    val savedIds: Set<String>,
+    val playlists: List<PlaylistModel>,
+    val subscriptions: List<SubscriptionEntity>,
+    val catalog: Map<String, LocalVideoMetadata>
+)

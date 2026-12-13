@@ -1,5 +1,8 @@
 package com.hamp.vid
 
+import android.app.Activity
+import android.content.Context
+import android.content.ContextWrapper
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
@@ -35,17 +38,21 @@ import androidx.compose.material3.windowsizeclass.calculateWindowSizeClass
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavDestination.Companion.hasRoute
 import androidx.navigation.NavGraph.Companion.findStartDestination
@@ -54,6 +61,11 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.toRoute
+import com.google.firebase.Firebase
+import com.google.firebase.FirebaseApp
+import com.google.firebase.auth.auth
+import com.hamp.vid.data.cloud.CloudSyncViewModel
+import com.hamp.vid.data.cloud.authStateFlow
 import com.hamp.vid.ui.explore.ExploreScreen
 import com.hamp.vid.ui.explore.ExploreViewModel
 import com.hamp.vid.ui.hampVidViewModelFactory
@@ -102,6 +114,40 @@ private data class HampVidTabDestination(
 
 @Composable
 private fun HampVidAppShell(widthSizeClass: WindowWidthSizeClass) {
+    val context = LocalContext.current
+    val activity = remember(context) { context.findActivity() }
+    val app = remember(context) { context.applicationContext as HampVidApplication }
+    val firebaseAvailable = remember(context) { FirebaseApp.getApps(context.applicationContext).isNotEmpty() }
+    val firebaseAuth = remember(firebaseAvailable) { if (firebaseAvailable) Firebase.auth else null }
+    val currentUser = if (firebaseAuth != null) {
+        val stateUser by firebaseAuth.authStateFlow()
+            .collectAsStateWithLifecycle(initialValue = firebaseAuth.currentUser)
+        stateUser
+    } else {
+        null
+    }
+    var cloudSyncError by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(activity) {
+        if (activity != null) {
+            app.googleAuthManager.attemptAutoSignIn(activity)
+        }
+    }
+
+    val activeUid = currentUser?.uid
+    if (activeUid != null) {
+        key(activeUid) {
+            CloudSyncCoordinator(
+                currentUserId = activeUid,
+                onSyncError = { cloudSyncError = it }
+            )
+        }
+    } else {
+        LaunchedEffect(Unit) {
+            cloudSyncError = null
+        }
+    }
+
     val navController = rememberNavController()
     val backStackEntry by navController.currentBackStackEntryAsState()
     val currentDest = backStackEntry?.destination
@@ -317,16 +363,18 @@ private fun HampVidAppShell(widthSizeClass: WindowWidthSizeClass) {
 
                     composable<ProfileRoute> {
                         val vm: ProfileSettingsViewModel = viewModel(
-                            factory = hampVidViewModelFactory { app ->
+                            key = activeUid ?: "anon_profile",
+                            factory = hampVidViewModelFactory { appInstance ->
                                 ProfileSettingsViewModel(
-                                    libraryRepository = app.libraryRepository,
-                                    downloadRepository = app.downloadRepository,
-                                    youTubeSyncRepository = app.youTubeSyncRepository
+                                    libraryRepository = appInstance.libraryRepository,
+                                    downloadRepository = appInstance.downloadRepository,
+                                    youTubeSyncRepository = appInstance.youTubeSyncRepository
                                 )
                             }
                         )
                         ProfileScreen(
                             viewModel = vm,
+                            cloudSyncError = cloudSyncError,
                             onOpenSettings = { navController.navigate(SettingsRoute) },
                             onOpenLibraryTab = { tabKey -> openLibraryTab(tabKey) },
                             onOpenVideo = { id, title, channel, thumb ->
@@ -339,11 +387,12 @@ private fun HampVidAppShell(widthSizeClass: WindowWidthSizeClass) {
 
                     composable<SettingsRoute> {
                         val vm: ProfileSettingsViewModel = viewModel(
-                            factory = hampVidViewModelFactory { app ->
+                            key = activeUid ?: "anon_settings",
+                            factory = hampVidViewModelFactory { appInstance ->
                                 ProfileSettingsViewModel(
-                                    libraryRepository = app.libraryRepository,
-                                    downloadRepository = app.downloadRepository,
-                                    youTubeSyncRepository = app.youTubeSyncRepository
+                                    libraryRepository = appInstance.libraryRepository,
+                                    downloadRepository = appInstance.downloadRepository,
+                                    youTubeSyncRepository = appInstance.youTubeSyncRepository
                                 )
                             }
                         )
@@ -403,4 +452,36 @@ private fun HampVidAppShell(widthSizeClass: WindowWidthSizeClass) {
             }
         }
     }
+}
+
+@Composable
+private fun CloudSyncCoordinator(
+    currentUserId: String,
+    onSyncError: (String?) -> Unit
+) {
+    val syncViewModel: CloudSyncViewModel = viewModel(
+        key = currentUserId,
+        factory = hampVidViewModelFactory { app ->
+            CloudSyncViewModel(
+                firestoreRepository = app.firestoreLibraryRepository,
+                libraryRepository = app.libraryRepository,
+                authManager = app.googleAuthManager,
+                currentUserId = currentUserId
+            )
+        }
+    )
+    syncViewModel.userProfileState.collectAsStateWithLifecycle()
+    syncViewModel.cloudLibraryState.collectAsStateWithLifecycle()
+    syncViewModel.cloudPlaylistsState.collectAsStateWithLifecycle()
+    syncViewModel.cloudSubscriptionsState.collectAsStateWithLifecycle()
+    val errorMsg by syncViewModel.syncErrorMessage.collectAsStateWithLifecycle()
+    LaunchedEffect(errorMsg) {
+        onSyncError(errorMsg)
+    }
+}
+
+private tailrec fun Context?.findActivity(): Activity? = when (this) {
+    is Activity -> this
+    is ContextWrapper -> baseContext.findActivity()
+    else -> null
 }

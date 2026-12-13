@@ -5,6 +5,7 @@ import com.hamp.vid.data.YouTubeRepository
 import com.hamp.vid.data.account.GoogleAuthManager
 import com.hamp.vid.data.account.YouTubeAccountApi
 import com.hamp.vid.data.account.YouTubeSyncRepository
+import com.hamp.vid.data.cloud.FirestoreLibraryRepository
 import com.hamp.vid.data.db.HampVidDatabase
 import com.hamp.vid.data.db.LibraryRepository
 import com.hamp.vid.data.download.DownloadRepository
@@ -36,9 +37,8 @@ class HampVidApplication : Application() {
         )
     }
     val database: HampVidDatabase by lazy { HampVidDatabase.getInstance(this) }
-    val libraryRepository: LibraryRepository by lazy { LibraryRepository(database.hampVidDao()) }
-    val downloadRepository: DownloadRepository by lazy {
-        DownloadRepository(this, youTubeRepository)
+    val firestoreLibraryRepository: FirestoreLibraryRepository by lazy {
+        FirestoreLibraryRepository(this)
     }
     val youTubeAccountApi: YouTubeAccountApi by lazy {
         YouTubeAccountApi(innerTubeClient.httpClient)
@@ -46,7 +46,25 @@ class HampVidApplication : Application() {
     val googleAuthManager: GoogleAuthManager by lazy {
         GoogleAuthManager(this, youTubeAccountApi)
     }
+    val libraryRepository: LibraryRepository by lazy {
+        LibraryRepository(
+            dao = database.hampVidDao(),
+            cloudSync = firestoreLibraryRepository,
+            isCloudSyncActive = {
+                googleAuthManager.cloudSessionActive.value &&
+                    !googleAuthManager.currentFirebaseUid().isNullOrBlank()
+            }
+        )
+    }
+    val downloadRepository: DownloadRepository by lazy {
+        DownloadRepository(this, youTubeRepository)
+    }
     val youTubeSyncRepository: YouTubeSyncRepository by lazy {
-        YouTubeSyncRepository(googleAuthManager, youTubeAccountApi, libraryRepository)
+        YouTubeSyncRepository(
+            authManager = googleAuthManager,
+            api = youTubeAccountApi,
+            libraryRepository = libraryRepository,
+            cloudSync = firestoreLibraryRepository
+        )
     }
 }

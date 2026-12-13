@@ -1,0 +1,210 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidUserProfile(data, uid) {
+      return data.userId is string &&
+             data.userId == uid &&
+             isValidId(data.userId) &&
+             data.displayName is string &&
+             data.displayName.size() >= 1 &&
+             data.displayName.size() <= 120 &&
+             (!('email' in data) || (data.email is string && data.email.size() <= 160)) &&
+             (!('avatarUrl' in data) || (data.avatarUrl is string && data.avatarUrl.size() <= 512)) &&
+             data.youtubeSyncEnabled is bool &&
+             data.createdAt is timestamp &&
+             data.createdAt <= request.time &&
+             data.updatedAt is timestamp &&
+             data.updatedAt <= request.time;
+    }
+
+    function isValidLibraryItem(data, uid, docId) {
+      return data.userId is string &&
+             data.userId == uid &&
+             isValidId(data.userId) &&
+             data.videoId is string &&
+             data.videoId == docId &&
+             data.videoId.size() >= 1 &&
+             data.videoId.size() <= 128 &&
+             data.title is string &&
+             data.title.size() <= 240 &&
+             data.channel is string &&
+             data.channel.size() <= 160 &&
+             data.thumbnail is string &&
+             data.thumbnail.size() <= 512 &&
+             data.liked is bool &&
+             data.saved is bool &&
+             data.watchProgress is number &&
+             data.watchProgress >= 0 &&
+             data.watchProgress <= 1 &&
+             data.lastWatchedAtMs is int &&
+             data.lastWatchedAtMs >= 0 &&
+             (!('likedAtMs' in data) || (data.likedAtMs is int && data.likedAtMs >= 0)) &&
+             (!('savedAtMs' in data) || (data.savedAtMs is int && data.savedAtMs >= 0)) &&
+             data.createdAt is timestamp &&
+             data.createdAt <= request.time &&
+             data.updatedAt is timestamp &&
+             data.updatedAt <= request.time;
+    }
+
+    function isValidPlaylistRecord(data, uid) {
+      return data.userId is string &&
+             data.userId == uid &&
+             isValidId(data.userId) &&
+             data.name is string &&
+             data.name.size() >= 1 &&
+             data.name.size() <= 120 &&
+             data.privateOnly is bool &&
+             data.source in ['local', 'youtube'] &&
+             (!('remoteId' in data) || (data.remoteId is string && data.remoteId.size() <= 128)) &&
+             data.videoIds is list &&
+             data.videoIds.size() <= 200 &&
+             (data.videoIds.size() == 0 || (data.videoIds[0] is string && data.videoIds[0].size() <= 64)) &&
+             data.createdAtMs is int &&
+             data.createdAtMs >= 0 &&
+             (!('syncedAtMs' in data) || (data.syncedAtMs is int && data.syncedAtMs >= 0)) &&
+             data.createdAt is timestamp &&
+             data.createdAt <= request.time &&
+             data.updatedAt is timestamp &&
+             data.updatedAt <= request.time;
+    }
+
+    function isValidSubscriptionRecord(data, uid) {
+      return data.userId is string &&
+             data.userId == uid &&
+             isValidId(data.userId) &&
+             data.channelId is string &&
+             data.channelId.size() >= 1 &&
+             data.channelId.size() <= 160 &&
+             data.name is string &&
+             data.name.size() >= 1 &&
+             data.name.size() <= 160 &&
+             data.thumbnail is string &&
+             data.thumbnail.size() <= 512 &&
+             data.source in ['local', 'youtube'] &&
+             (!('remoteSubscriptionId' in data) || (data.remoteSubscriptionId is string && data.remoteSubscriptionId.size() <= 160)) &&
+             data.localFlag is bool &&
+             data.remoteFlag is bool &&
+             data.subscribedAtMs is int &&
+             data.subscribedAtMs >= 0 &&
+             data.createdAt is timestamp &&
+             data.createdAt <= request.time &&
+             data.updatedAt is timestamp &&
+             data.updatedAt <= request.time;
+    }
+
+    match /users/{userId} {
+      allow get: if isOwner(userId) && isValidId(userId);
+      allow list: if false;
+
+      allow create: if isOwner(userId) &&
+                       isValidId(userId) &&
+                       incoming().keys().hasAll(['userId', 'displayName', 'youtubeSyncEnabled', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['userId', 'displayName', 'email', 'avatarUrl', 'youtubeSyncEnabled', 'createdAt', 'updatedAt']) &&
+                       isValidUserProfile(incoming(), userId);
+
+      allow update: if isOwner(userId) &&
+                       isValidId(userId) &&
+                       isValidUserProfile(incoming(), userId) &&
+                       incoming().userId == existing().userId &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'email', 'avatarUrl', 'youtubeSyncEnabled', 'updatedAt']);
+
+      allow delete: if isOwner(userId) && isValidId(userId);
+
+      match /libraryItems/{videoId} {
+        allow get: if isOwner(userId) && isValidId(videoId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+                         isValidId(videoId) &&
+                         incoming().keys().hasAll(['userId', 'videoId', 'title', 'channel', 'thumbnail', 'liked', 'saved', 'watchProgress', 'lastWatchedAtMs', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['userId', 'videoId', 'title', 'channel', 'thumbnail', 'liked', 'saved', 'watchProgress', 'lastWatchedAtMs', 'likedAtMs', 'savedAtMs', 'createdAt', 'updatedAt']) &&
+                         isValidLibraryItem(incoming(), userId, videoId);
+
+        allow update: if isOwner(userId) &&
+                         isValidId(videoId) &&
+                         isValidLibraryItem(incoming(), userId, videoId) &&
+                         incoming().userId == existing().userId &&
+                         incoming().videoId == existing().videoId &&
+                         incoming().createdAt == existing().createdAt &&
+                         (
+                           incoming().diff(existing()).affectedKeys().hasOnly(['title', 'channel', 'thumbnail', 'watchProgress', 'lastWatchedAtMs', 'updatedAt']) ||
+                           incoming().diff(existing()).affectedKeys().hasOnly(['title', 'channel', 'thumbnail', 'liked', 'likedAtMs', 'updatedAt']) ||
+                           incoming().diff(existing()).affectedKeys().hasOnly(['title', 'channel', 'thumbnail', 'saved', 'savedAtMs', 'updatedAt']) ||
+                           incoming().diff(existing()).affectedKeys().hasOnly(['title', 'channel', 'thumbnail', 'liked', 'saved', 'watchProgress', 'lastWatchedAtMs', 'likedAtMs', 'savedAtMs', 'updatedAt'])
+                         );
+
+        allow delete: if isOwner(userId) && isValidId(videoId);
+      }
+
+      match /playlists/{playlistId} {
+        allow get: if isOwner(userId) && isValidId(playlistId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+                         isValidId(playlistId) &&
+                         incoming().keys().hasAll(['userId', 'name', 'privateOnly', 'source', 'videoIds', 'createdAtMs', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['userId', 'name', 'privateOnly', 'source', 'remoteId', 'videoIds', 'createdAtMs', 'syncedAtMs', 'createdAt', 'updatedAt']) &&
+                         isValidPlaylistRecord(incoming(), userId);
+
+        allow update: if isOwner(userId) &&
+                         isValidId(playlistId) &&
+                         isValidPlaylistRecord(incoming(), userId) &&
+                         incoming().userId == existing().userId &&
+                         incoming().createdAt == existing().createdAt &&
+                         (
+                           incoming().diff(existing()).affectedKeys().hasOnly(['videoIds', 'updatedAt']) ||
+                           incoming().diff(existing()).affectedKeys().hasOnly(['name', 'privateOnly', 'updatedAt']) ||
+                           incoming().diff(existing()).affectedKeys().hasOnly(['name', 'privateOnly', 'source', 'remoteId', 'videoIds', 'syncedAtMs', 'updatedAt'])
+                         );
+
+        allow delete: if isOwner(userId) && isValidId(playlistId);
+      }
+
+      match /subscriptions/{subDocId} {
+        allow get: if isOwner(userId) && isValidId(subDocId);
+        allow list: if isOwner(userId);
+
+        allow create: if isOwner(userId) &&
+                         isValidId(subDocId) &&
+                         incoming().keys().hasAll(['userId', 'channelId', 'name', 'thumbnail', 'source', 'localFlag', 'remoteFlag', 'subscribedAtMs', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['userId', 'channelId', 'name', 'thumbnail', 'source', 'remoteSubscriptionId', 'localFlag', 'remoteFlag', 'subscribedAtMs', 'createdAt', 'updatedAt']) &&
+                         isValidSubscriptionRecord(incoming(), userId);
+
+        allow update: if isOwner(userId) &&
+                         isValidId(subDocId) &&
+                         isValidSubscriptionRecord(incoming(), userId) &&
+                         incoming().userId == existing().userId &&
+                         incoming().channelId == existing().channelId &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['name', 'thumbnail', 'source', 'remoteSubscriptionId', 'localFlag', 'remoteFlag', 'subscribedAtMs', 'updatedAt']);
+
+        allow delete: if isOwner(userId) && isValidId(subDocId);
+      }
+    }
+  }
+}

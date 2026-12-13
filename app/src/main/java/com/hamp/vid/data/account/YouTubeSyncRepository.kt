@@ -1,5 +1,6 @@
 package com.hamp.vid.data.account
 
+import com.hamp.vid.data.cloud.FirestoreLibraryRepository
 import com.hamp.vid.data.db.LibraryRepository
 import com.hamp.vid.data.db.LocalVideoMetadata
 import com.hamp.vid.data.db.PlaylistEntity
@@ -19,7 +20,8 @@ data class SyncSummary(
 class YouTubeSyncRepository(
     val authManager: GoogleAuthManager,
     private val api: YouTubeAccountApi,
-    private val libraryRepository: LibraryRepository
+    private val libraryRepository: LibraryRepository,
+    private val cloudSync: FirestoreLibraryRepository? = null
 ) {
     private val syncMutex = Mutex()
     private val dbCommitMutex = Mutex()
@@ -599,5 +601,10 @@ class YouTubeSyncRepository(
         dbCommitMutex.withLock {
             libraryRepository.clearRemoteAccountCache()
         }
+    }
+
+    suspend fun clearAllCloudAndLocalData() {
+        cloudSync?.clearAllCloudDataForUser()
+        signOutAndClearRemoteCache()
     }
 }

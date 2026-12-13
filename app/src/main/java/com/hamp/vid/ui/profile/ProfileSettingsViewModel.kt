@@ -104,7 +104,7 @@ class ProfileSettingsViewModel(
 
     fun clearAllLocalData() {
         viewModelScope.launch {
-            youTubeSyncRepository.signOutAndClearRemoteCache()
+            youTubeSyncRepository.clearAllCloudAndLocalData()
             downloadRepository.clearAllDownloads()
             libraryRepository.resetAllLocalData()
         }

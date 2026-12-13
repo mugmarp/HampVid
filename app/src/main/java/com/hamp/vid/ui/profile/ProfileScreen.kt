@@ -89,7 +89,8 @@ fun ProfileScreen(
     onOpenSettings: () -> Unit,
     onOpenLibraryTab: (String) -> Unit,
     onOpenVideo: (videoId: String, title: String, channel: String, thumbnail: String) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    cloudSyncError: String? = null
 ) {
     val authState by viewModel.authState.collectAsStateWithLifecycle()
     val history by viewModel.history.collectAsStateWithLifecycle()
@@ -190,13 +191,20 @@ fun ProfileScreen(
                                 horizontalArrangement = Arrangement.spacedBy(4.dp)
                             ) {
                                 Icon(
-                                    imageVector = if (authState.hasYouTubeScope) Icons.Filled.CloudDone else Icons.Filled.VerifiedUser,
+                                    imageVector = when {
+                                        authState.hasYouTubeScope || authState.isCloudSynced -> Icons.Filled.CloudDone
+                                        else -> Icons.Filled.VerifiedUser
+                                    },
                                     contentDescription = null,
                                     tint = HampVidColors.Success,
                                     modifier = Modifier.size(12.dp)
                                 )
                                 Text(
-                                    text = if (authState.hasYouTubeScope) "Synced" else "Private",
+                                    text = when {
+                                        authState.hasYouTubeScope -> "Synced"
+                                        authState.isCloudSynced -> "Cloud Synced"
+                                        else -> "Private"
+                                    },
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.primary,
                                     fontWeight = FontWeight.SemiBold
@@ -307,7 +315,8 @@ fun ProfileScreen(
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
                                     text = when {
-                                        authState.hasYouTubeScope -> "Google YouTube Sync Connected"
+                                        authState.hasYouTubeScope -> "Cloud + YouTube Sync Connected"
+                                        authState.isCloudSynced -> "Cloud Library Synced · YouTube optional"
                                         authState.isSignedIn -> "Signed in · Needs YouTube permission"
                                         else -> "Local Private Profile"
                                     },
@@ -317,8 +326,9 @@ fun ProfileScreen(
                                 val subtitleText = when {
                                     authState.lastSyncedAt != null ->
                                         "Last synced ${DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT).format(Date(authState.lastSyncedAt!!))}"
+                                    authState.isCloudSynced -> authState.email ?: "Firestore cloud backup active"
                                     authState.isSignedIn -> authState.email ?: "Authorize YouTube scope to sync"
-                                    else -> "Local SQLite only · Connect Google to sync subscriptions & playlists"
+                                    else -> "Local SQLite only · Sign in with Google for Cloud Firestore backup & YouTube sync"
                                 }
                                 Text(
                                     text = subtitleText,
@@ -333,7 +343,10 @@ fun ProfileScreen(
                                     .padding(horizontal = 8.dp, vertical = 4.dp)
                             ) {
                                 Text(
-                                    text = if (authState.hasYouTubeScope) "Synced" else "Local",
+                                    text = when {
+                                        authState.hasYouTubeScope || authState.isCloudSynced -> "Cloud"
+                                        else -> "Local"
+                                    },
                                     style = MaterialTheme.typography.labelMedium,
                                     fontWeight = FontWeight.SemiBold,
                                     color = HampVidColors.Success
@@ -348,7 +361,7 @@ fun ProfileScreen(
                                 color = HampVidColors.Success
                             )
                         }
-                        authState.errorMessage?.let { err ->
+                        (authState.errorMessage ?: cloudSyncError)?.let { err ->
                             Text(
                                 text = err,
                                 style = MaterialTheme.typography.bodySmall,
@@ -358,7 +371,7 @@ fun ProfileScreen(
 
                         if (!authState.isSignedIn) {
                             Text(
-                                text = "Anonymous use works offline with no account. Sign in with Google only if you want two-way YouTube subscriptions and playlists sync.",
+                                text = "Anonymous use works offline with no account. Sign in with Google to back up your library to Cloud Firestore and optionally sync YouTube subscriptions and playlists.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -855,7 +868,7 @@ fun ProfileScreen(
     }
 }
 
-private tailrec fun Context.findActivity(): Activity? = when (this) {
+private tailrec fun Context?.findActivity(): Activity? = when (this) {
     is Activity -> this
     is ContextWrapper -> baseContext.findActivity()
     else -> null

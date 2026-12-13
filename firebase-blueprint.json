@@ -1,0 +1,274 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Authenticated user's profile and cloud sync status.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Firebase Auth UID owning this profile document."
+        },
+        "displayName": {
+          "type": "string",
+          "description": "Display name shown in the Profile header (1..120 chars)."
+        },
+        "email": {
+          "type": "string",
+          "description": "Optional account email address (PII restricted to owner)."
+        },
+        "avatarUrl": {
+          "type": "string",
+          "description": "Optional Google profile picture URL."
+        },
+        "youtubeSyncEnabled": {
+          "type": "boolean",
+          "description": "Whether two-way YouTube Data API sync is connected."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Creation timestamp written with FieldValue.serverTimestamp()."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Last modification timestamp written with FieldValue.serverTimestamp()."
+        }
+      },
+      "required": [
+        "userId",
+        "displayName",
+        "youtubeSyncEnabled",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "LibraryItem": {
+      "title": "LibraryItem",
+      "description": "Synced watch progress, like state, save state, and metadata for a video.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Owner Firebase Auth UID."
+        },
+        "videoId": {
+          "type": "string",
+          "description": "YouTube video identifier matching document ID."
+        },
+        "title": {
+          "type": "string",
+          "description": "Video title."
+        },
+        "channel": {
+          "type": "string",
+          "description": "Channel title."
+        },
+        "thumbnail": {
+          "type": "string",
+          "description": "Video thumbnail URL."
+        },
+        "liked": {
+          "type": "boolean",
+          "description": "Whether the video is liked by the user."
+        },
+        "saved": {
+          "type": "boolean",
+          "description": "Whether the video is saved to Watch Later / Saved."
+        },
+        "watchProgress": {
+          "type": "number",
+          "description": "Normalized watch progress between 0.0 and 1.0."
+        },
+        "lastWatchedAtMs": {
+          "type": "integer",
+          "description": "Client epoch milliseconds when last watched (0 if unwatched)."
+        },
+        "likedAtMs": {
+          "type": "integer",
+          "description": "Optional epoch milliseconds when liked."
+        },
+        "savedAtMs": {
+          "type": "integer",
+          "description": "Optional epoch milliseconds when saved."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Creation timestamp written with FieldValue.serverTimestamp()."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Last modification timestamp written with FieldValue.serverTimestamp()."
+        }
+      },
+      "required": [
+        "userId",
+        "videoId",
+        "title",
+        "channel",
+        "thumbnail",
+        "liked",
+        "saved",
+        "watchProgress",
+        "lastWatchedAtMs",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "PlaylistRecord": {
+      "title": "PlaylistRecord",
+      "description": "User-created or YouTube-synced playlist containing bounded video IDs.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Owner Firebase Auth UID."
+        },
+        "name": {
+          "type": "string",
+          "description": "Playlist name (1..120 chars)."
+        },
+        "privateOnly": {
+          "type": "boolean",
+          "description": "Whether the playlist is private."
+        },
+        "source": {
+          "type": "string",
+          "enum": ["local", "youtube"],
+          "description": "Provenance of the playlist."
+        },
+        "remoteId": {
+          "type": "string",
+          "description": "Optional remote YouTube playlist ID."
+        },
+        "videoIds": {
+          "type": "array",
+          "description": "Ordered list of video IDs (max 200)."
+        },
+        "createdAtMs": {
+          "type": "integer",
+          "description": "Client epoch milliseconds when created."
+        },
+        "syncedAtMs": {
+          "type": "integer",
+          "description": "Optional epoch milliseconds of last remote sync."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Creation timestamp written with FieldValue.serverTimestamp()."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Last modification timestamp written with FieldValue.serverTimestamp()."
+        }
+      },
+      "required": [
+        "userId",
+        "name",
+        "privateOnly",
+        "source",
+        "videoIds",
+        "createdAtMs",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "SubscriptionRecord": {
+      "title": "SubscriptionRecord",
+      "description": "Subscribed channel record scoped to the authenticated user.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Owner Firebase Auth UID."
+        },
+        "channelId": {
+          "type": "string",
+          "description": "Canonical YouTube channel ID or handle."
+        },
+        "name": {
+          "type": "string",
+          "description": "Channel display name."
+        },
+        "thumbnail": {
+          "type": "string",
+          "description": "Channel avatar URL."
+        },
+        "source": {
+          "type": "string",
+          "enum": ["local", "youtube"],
+          "description": "Provenance of the subscription."
+        },
+        "remoteSubscriptionId": {
+          "type": "string",
+          "description": "Optional YouTube subscription resource ID."
+        },
+        "localFlag": {
+          "type": "boolean",
+          "description": "Whether the user explicitly followed this channel locally."
+        },
+        "remoteFlag": {
+          "type": "boolean",
+          "description": "Whether this subscription is backed by YouTube Data API."
+        },
+        "subscribedAtMs": {
+          "type": "integer",
+          "description": "Epoch milliseconds when subscribed."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Creation timestamp written with FieldValue.serverTimestamp()."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Last modification timestamp written with FieldValue.serverTimestamp()."
+        }
+      },
+      "required": [
+        "userId",
+        "channelId",
+        "name",
+        "thumbnail",
+        "source",
+        "localFlag",
+        "remoteFlag",
+        "subscribedAtMs",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": {
+        "$ref": "#/entities/UserProfile"
+      },
+      "description": "Authenticated user profile document."
+    },
+    "/users/{userId}/libraryItems/{videoId}": {
+      "schema": {
+        "$ref": "#/entities/LibraryItem"
+      },
+      "description": "User's synced video history, likes, and saves."
+    },
+    "/users/{userId}/playlists/{playlistId}": {
+      "schema": {
+        "$ref": "#/entities/PlaylistRecord"
+      },
+      "description": "User's synced playlists."
+    },
+    "/users/{userId}/subscriptions/{subDocId}": {
+      "schema": {
+        "$ref": "#/entities/SubscriptionRecord"
+      },
+      "description": "User's synced channel subscriptions."
+    }
+  }
+}

@@ -2,9 +2,10 @@ package com.hamp.vid.data.account
 
 import android.app.Activity
 import android.content.Context
+import android.content.ContextWrapper
 import android.content.Intent
-import android.content.MutableContextWrapper
 import android.util.Base64
+import android.util.Log
 import androidx.activity.result.IntentSenderRequest
 import androidx.annotation.VisibleForTesting
 import androidx.credentials.ClearCredentialStateRequest
@@ -19,9 +20,19 @@ import com.google.android.gms.auth.api.identity.Identity
 import com.google.android.gms.common.api.ApiException
 import com.google.android.gms.common.api.Scope
 import com.google.android.gms.tasks.Task
+import com.google.android.libraries.identity.googleid.GetGoogleIdOption
 import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
-import com.hamp.vid.BuildConfig
+import com.google.firebase.Firebase
+import com.google.firebase.FirebaseApp
+import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.auth.GoogleAuthProvider
+import com.google.firebase.auth.auth
+import com.hamp.vid.R
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.tasks.await
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -37,6 +48,7 @@ import kotlin.coroutines.resumeWithException
 
 data class GoogleAuthState(
     val isSignedIn: Boolean = false,
+    val firebaseUid: String? = null,
     val email: String? = null,
     val displayName: String? = null,
     val avatarUrl: String? = null,
@@ -46,14 +58,25 @@ data class GoogleAuthState(
     val lastSyncedAt: Long? = null,
     val statusMessage: String? = null,
     val errorMessage: String? = null
-)
+) {
+    val isCloudSynced: Boolean get() = !firebaseUid.isNullOrBlank()
+}
+
+private tailrec fun Context?.findActivity(): Activity? = when (this) {
+    is Activity -> this
+    is ContextWrapper -> baseContext.findActivity()
+    else -> null
+}
 
 class GoogleAuthManager(
     context: Context,
-    private val api: YouTubeAccountApi
+    private val api: YouTubeAccountApi,
+    private val firebaseAuthOverride: FirebaseAuth? = null
 ) {
     private val appContext = context.applicationContext
     private val prefs = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    private val firebaseAuth: FirebaseAuth?
+        get() = firebaseAuthOverride ?: if (FirebaseApp.getApps(appContext).isNotEmpty()) Firebase.auth else null
 
     @Volatile
     private var accessToken: String? = null
@@ -69,15 +92,22 @@ class GoogleAuthManager(
     private val _state = MutableStateFlow(loadPersistedState())
     val state: StateFlow<GoogleAuthState> = _state.asStateFlow()
 
+    private val _cloudSessionActive = MutableStateFlow(firebaseAuth?.currentUser != null)
+    val cloudSessionActive: StateFlow<Boolean> = _cloudSessionActive.asStateFlow()
+
     fun currentSessionGeneration(): Long = sessionGeneration.get()
 
+    fun currentFirebaseUid(): String? = firebaseAuth?.currentUser?.uid
+
     private fun loadPersistedState(): GoogleAuthState {
-        val signedIn = prefs.getBoolean(KEY_SIGNED_IN, false)
+        val fbUser = firebaseAuth?.currentUser
+        val signedIn = fbUser != null || prefs.getBoolean(KEY_SIGNED_IN, false)
         return GoogleAuthState(
             isSignedIn = signedIn,
-            email = prefs.getString(KEY_EMAIL, null),
-            displayName = prefs.getString(KEY_DISPLAY_NAME, null),
-            avatarUrl = prefs.getString(KEY_AVATAR_URL, null),
+            firebaseUid = fbUser?.uid,
+            email = fbUser?.email ?: prefs.getString(KEY_EMAIL, null),
+            displayName = fbUser?.displayName ?: prefs.getString(KEY_DISPLAY_NAME, null),
+            avatarUrl = fbUser?.photoUrl?.toString() ?: prefs.getString(KEY_AVATAR_URL, null),
             hasYouTubeScope = false,
             lastSyncedAt = prefs.getLong(KEY_LAST_SYNCED_AT, 0L).takeIf { it > 0L }
         )
@@ -180,13 +210,96 @@ class GoogleAuthManager(
         _state.update { it.copy(statusMessage = null, errorMessage = null) }
     }
 
+    suspend fun attemptAutoSignIn(context: Context): Boolean {
+        val existingUser = firebaseAuth?.currentUser
+        if (existingUser != null) {
+            _cloudSessionActive.value = true
+            _state.update {
+                it.copy(
+                    isSignedIn = true,
+                    firebaseUid = existingUser.uid,
+                    email = existingUser.email ?: it.email,
+                    displayName = existingUser.displayName ?: it.displayName,
+                    avatarUrl = existingUser.photoUrl?.toString() ?: it.avatarUrl
+                )
+            }
+            return true
+        }
+        val activity = context.findActivity() ?: return false
+        val clientId = runCatching { appContext.getString(R.string.default_web_client_id) }
+            .getOrNull()?.takeIf { it.isNotBlank() } ?: return false
+
+        val googleIdOption = GetGoogleIdOption.Builder()
+            .setFilterByAuthorizedAccounts(true)
+            .setServerClientId(clientId)
+            .setAutoSelectEnabled(true)
+            .build()
+        val request = GetCredentialRequest.Builder()
+            .addCredentialOption(googleIdOption)
+            .build()
+
+        return try {
+            val response = CredentialManager.create(activity).getCredential(activity, request)
+            val cred = response.credential
+            if (cred is CustomCredential && cred.type == GoogleIdTokenCredential.TYPE_GOOGLE_ID_TOKEN_CREDENTIAL) {
+                val googleCred = GoogleIdTokenCredential.createFrom(cred.data)
+                val fbUser = firebaseAuth?.signInWithCredential(
+                    GoogleAuthProvider.getCredential(googleCred.idToken, null)
+                )?.await()?.user
+                val email = fbUser?.email ?: googleCred.id
+                val name = fbUser?.displayName ?: googleCred.displayName ?: googleCred.givenName ?: email
+                val avatar = fbUser?.photoUrl?.toString() ?: googleCred.profilePictureUri?.toString()
+                persistProfile(signedIn = true, email = email, displayName = name, avatarUrl = avatar)
+                _cloudSessionActive.value = fbUser != null
+                _state.update {
+                    it.copy(
+                        isSignedIn = true,
+                        firebaseUid = fbUser?.uid,
+                        email = email,
+                        displayName = name,
+                        avatarUrl = avatar,
+                        errorMessage = null
+                    )
+                }
+                true
+            } else {
+                false
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            false
+        }
+    }
+
     suspend fun signInAndAuthorize(
         activity: Activity,
         onResolutionNeeded: (IntentSenderRequest) -> Unit
     ): Boolean {
         _state.update { it.copy(isAuthorizing = true, errorMessage = null, statusMessage = null) }
-        val credentialManager = CredentialManager.create(activity)
-        val signInOption = GetSignInWithGoogleOption.Builder(BuildConfig.GOOGLE_OAUTH_WEB_CLIENT_ID)
+        val hostActivity = activity.findActivity() ?: run {
+            _state.update {
+                it.copy(
+                    isAuthorizing = false,
+                    errorMessage = "Unable to launch Google Sign-In without an Activity context."
+                )
+            }
+            return false
+        }
+        val clientId = try {
+            appContext.getString(R.string.default_web_client_id)
+        } catch (_: Exception) {
+            _state.update {
+                it.copy(
+                    isAuthorizing = false,
+                    errorMessage = "Google Sign-In configuration missing: default_web_client_id not found."
+                )
+            }
+            return false
+        }
+
+        val credentialManager = CredentialManager.create(hostActivity)
+        val signInOption = GetSignInWithGoogleOption.Builder(serverClientId = clientId)
             .setNonce(generateNonce())
             .build()
         val request = GetCredentialRequest.Builder()
@@ -195,23 +308,28 @@ class GoogleAuthManager(
 
         try {
             val response = credentialManager.getCredential(
-                context = MutableContextWrapper(activity),
+                context = hostActivity,
                 request = request
             )
             val cred = response.credential
             if (cred is CustomCredential && cred.type == GoogleIdTokenCredential.TYPE_GOOGLE_ID_TOKEN_CREDENTIAL) {
                 val googleCred = GoogleIdTokenCredential.createFrom(cred.data)
-                val email = googleCred.id
-                val name = googleCred.displayName ?: googleCred.givenName ?: email
-                val avatar = googleCred.profilePictureUri?.toString()
+                val fbUser = firebaseAuth?.signInWithCredential(
+                    GoogleAuthProvider.getCredential(googleCred.idToken, null)
+                )?.await()?.user
+                val email = fbUser?.email ?: googleCred.id
+                val name = fbUser?.displayName ?: googleCred.displayName ?: googleCred.givenName ?: email
+                val avatar = fbUser?.photoUrl?.toString() ?: googleCred.profilePictureUri?.toString()
                 persistProfile(signedIn = true, email = email, displayName = name, avatarUrl = avatar)
+                _cloudSessionActive.value = fbUser != null
                 _state.update {
                     it.copy(
                         isSignedIn = true,
+                        firebaseUid = fbUser?.uid,
                         email = email,
                         displayName = name,
                         avatarUrl = avatar,
-                        statusMessage = "Signed in as $email. Checking YouTube sync permissions…"
+                        statusMessage = "Signed in as $email. Cloud sync active."
                     )
                 }
             } else {
@@ -223,7 +341,8 @@ class GoogleAuthManager(
                 }
                 return false
             }
-        } catch (_: GetCredentialCancellationException) {
+        } catch (err: GetCredentialCancellationException) {
+            Log.w("Auth", "Google Sign-In flow cancelled or dismissed: ${err.message}", err)
             _state.update {
                 it.copy(
                     isAuthorizing = false,
@@ -249,7 +368,10 @@ class GoogleAuthManager(
                 )
             }
             return false
+        } catch (err: CancellationException) {
+            throw err
         } catch (err: Exception) {
+            Log.e("Auth", "Google Sign-In failed", err)
             _state.update {
                 it.copy(
                     isAuthorizing = false,
@@ -259,7 +381,7 @@ class GoogleAuthManager(
             return false
         }
 
-        return authorizeYouTubeScopes(activity, onResolutionNeeded)
+        return authorizeYouTubeScopes(hostActivity, onResolutionNeeded)
     }
 
     suspend fun authorizeYouTubeScopes(
@@ -450,22 +572,30 @@ class GoogleAuthManager(
         }
     }
 
-    suspend fun signOut() {
-        synchronized(sessionLock) {
-            sessionGeneration.incrementAndGet()
-            accessToken = null
-            tokenAcquiredAtMs = 0L
-            isTestSession = false
-            persistProfile(signedIn = false, email = null, displayName = null, avatarUrl = null, lastSyncedAt = null)
-            _state.value = GoogleAuthState(
-                isSignedIn = false,
-                statusMessage = "Signed out. Anonymous local mode is active."
-            )
-        }
-        withTimeoutOrNull(1_500L) {
-            runCatching {
-                CredentialManager.create(appContext).clearCredentialState(ClearCredentialStateRequest())
+    suspend fun signOut(onBeforeSignOut: suspend () -> Unit = {}) {
+        withContext(NonCancellable) {
+            _cloudSessionActive.value = false
+            runCatching { onBeforeSignOut() }
+            synchronized(sessionLock) {
+                sessionGeneration.incrementAndGet()
+                accessToken = null
+                tokenAcquiredAtMs = 0L
+                isTestSession = false
+                persistProfile(signedIn = false, email = null, displayName = null, avatarUrl = null, lastSyncedAt = null)
+                _state.value = GoogleAuthState(
+                    isSignedIn = false,
+                    firebaseUid = null,
+                    statusMessage = "Signed out. Anonymous local mode is active."
+                )
             }
+            withTimeoutOrNull(1_500L) {
+                try {
+                    CredentialManager.create(appContext).clearCredentialState(ClearCredentialStateRequest())
+                } catch (e: Exception) {
+                    Log.w("Auth", "Failed to clear credential state: ${e.message}")
+                }
+            }
+            firebaseAuth?.signOut()
         }
     }
 

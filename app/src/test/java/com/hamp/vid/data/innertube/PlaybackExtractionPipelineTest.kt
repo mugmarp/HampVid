@@ -9,6 +9,7 @@ import okhttp3.Request
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -83,6 +84,10 @@ class PlaybackExtractionPipelineTest {
 
     @Test
     fun `live Rhino BotGuard, InnerTube bootstrap, and MWEB_ANDROID_VR stream byte range succeed`() = runBlocking {
+        assumeTrue(
+            "Live YouTube network test disabled by default; run with -Dhampvid.liveTests=true",
+            System.getProperty("hampvid.liveTests") == "true"
+        )
         val context = ApplicationProvider.getApplicationContext<Context>()
         val client = InnerTubeClient()
         val poProvider = AndroidBotGuardPoTokenProvider(context, client.httpClient)
@@ -152,6 +157,10 @@ class PlaybackExtractionPipelineTest {
 
     @Test
     fun `live MWEB client deciphers real base_js sig and n parameters to HTTP 206`() = runBlocking {
+        assumeTrue(
+            "Live YouTube network test disabled by default; run with -Dhampvid.liveTests=true",
+            System.getProperty("hampvid.liveTests") == "true"
+        )
         val context = ApplicationProvider.getApplicationContext<Context>()
         val client = InnerTubeClient()
         val poProvider = AndroidBotGuardPoTokenProvider(context, client.httpClient)

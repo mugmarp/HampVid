@@ -1,0 +1,220 @@
+package com.hamp.vid.data.cloud
+
+import android.content.Context
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.hasScrollAction
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performScrollToNode
+import androidx.room.Room
+import androidx.test.core.app.ApplicationProvider
+import com.hamp.vid.data.account.GoogleAuthManager
+import com.hamp.vid.data.account.YouTubeAccountApi
+import com.hamp.vid.data.account.YouTubeSyncRepository
+import com.hamp.vid.data.db.HampVidDatabase
+import com.hamp.vid.data.db.LibraryRepository
+import com.hamp.vid.data.download.DownloadRepository
+import com.hamp.vid.data.YouTubeRepository
+import com.hamp.vid.data.innertube.AndroidBotGuardPoTokenProvider
+import com.hamp.vid.data.innertube.InnerTubeClient
+import com.hamp.vid.ui.profile.ProfileScreen
+import com.hamp.vid.ui.profile.ProfileSettingsViewModel
+import com.hamp.vid.ui.settings.SettingsScreen
+import com.hamp.vid.ui.theme.HampVidTheme
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
+import okhttp3.OkHttpClient
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [35])
+class CloudSyncAndUiTest {
+
+    @get:Rule
+    val composeRule = createComposeRule()
+
+    @Test
+    fun `FirestoreDocIds safeDocId enforces rule regex and hashes handles deterministically`() {
+        val validRegex = Regex("^[a-zA-Z0-9_\\-]+$")
+        assertEquals("dQw4w9WgXcQ", FirestoreDocIds.safeDocId("dQw4w9WgXcQ"))
+        assertEquals("local-1700000000-abc123", FirestoreDocIds.safeDocId("local-1700000000-abc123"))
+
+        val hashedHandle = FirestoreDocIds.safeDocId("@creator_handle")
+        assertTrue(hashedHandle.startsWith("doc_"))
+        assertTrue(validRegex.matches(hashedHandle))
+        assertEquals(hashedHandle, FirestoreDocIds.safeDocId("@creator_handle"))
+
+        val hashedSlash = FirestoreDocIds.safeDocId("channel/with/slashes")
+        assertTrue(validRegex.matches(hashedSlash))
+
+        val tooLong = "a".repeat(200)
+        val hashedLong = FirestoreDocIds.safeDocId(tooLong)
+        assertTrue(hashedLong.length <= 128)
+        assertTrue(validRegex.matches(hashedLong))
+    }
+
+    @Test
+    fun `LibraryRepository merges cloud snapshots idempotently and respects history freshness`() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val db = Room.inMemoryDatabaseBuilder(context, HampVidDatabase::class.java)
+            .allowMainThreadQueries()
+            .build()
+        try {
+            val repo = LibraryRepository(db.hampVidDao())
+
+            // Existing newer watch progress locally should not be overwritten by older cloud progress
+            repo.recordHistory(
+                videoId = "vidNewLocal",
+                meta = com.hamp.vid.data.db.LocalVideoMetadata("Local Title", "Local Ch", "https://img/1.jpg"),
+                progress = 0.8f
+            )
+            val snapshotTime = repo.history.first().first { it.videoId == "vidNewLocal" }.lastWatchedAt
+
+            repo.mergeLibraryItemsFromCloud(
+                listOf(
+                    CloudLibraryItem(
+                        id = "vidNewLocal",
+                        videoId = "vidNewLocal",
+                        title = "Older Cloud Title",
+                        channel = "Cloud Ch",
+                        thumbnail = "https://img/1.jpg",
+                        liked = true,
+                        saved = false,
+                        watchProgress = 0.2,
+                        lastWatchedAtMs = (snapshotTime - 5_000L).coerceAtLeast(1L)
+                    ),
+                    CloudLibraryItem(
+                        id = "vidCloudOnly",
+                        videoId = "vidCloudOnly",
+                        title = "Cloud Only Video",
+                        channel = "Creator Cloud",
+                        thumbnail = "https://img/2.jpg",
+                        liked = false,
+                        saved = true,
+                        watchProgress = 0.45,
+                        lastWatchedAtMs = 9_999L
+                    )
+                )
+            )
+            repo.mergePlaylistsFromCloud(
+                listOf(
+                    CloudPlaylistRecord(
+                        id = "local-cloud-1",
+                        name = "Synced Watch Mix",
+                        privateOnly = true,
+                        source = "local",
+                        videoIds = listOf("vidCloudOnly", "vidNewLocal"),
+                        createdAtMs = 5_000L
+                    )
+                )
+            )
+            repo.mergeSubscriptionsFromCloud(
+                listOf(
+                    CloudSubscriptionRecord(
+                        id = "UCcloud123",
+                        channelId = "UCcloud123",
+                        name = "Cloud Sub Channel",
+                        thumbnail = "https://img/ch.jpg",
+                        source = "local",
+                        localFlag = true,
+                        remoteFlag = false,
+                        subscribedAtMs = 4_000L
+                    )
+                )
+            )
+
+            val historyById = repo.history.first().associateBy { it.videoId }
+            assertEquals(0.8f, historyById.getValue("vidNewLocal").progress, 0.001f)
+            assertEquals("Cloud Only Video", historyById.getValue("vidCloudOnly").title)
+
+            assertTrue("vidNewLocal" in repo.likedVideoIds.first())
+            assertTrue("vidCloudOnly" in repo.savedVideoIds.first())
+
+            val pls = repo.playlists.first()
+            assertEquals(1, pls.size)
+            assertEquals(listOf("vidCloudOnly", "vidNewLocal"), pls[0].videoIds)
+
+            val subs = repo.subscriptions.first()
+            assertEquals(1, subs.size)
+            assertEquals("UCcloud123", subs[0].channelId)
+        } finally {
+            db.close()
+        }
+    }
+
+    @Test
+    fun `ProfileScreen displays local anonymous and Google Sign-In controls`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val db = Room.inMemoryDatabaseBuilder(context, HampVidDatabase::class.java)
+            .allowMainThreadQueries()
+            .build()
+        try {
+            val libraryRepo = LibraryRepository(db.hampVidDao())
+            val innerTube = InnerTubeClient()
+            val ytRepo = YouTubeRepository(innerTube, AndroidBotGuardPoTokenProvider(context, innerTube.httpClient))
+            val downloadRepo = DownloadRepository(context, ytRepo)
+            val api = YouTubeAccountApi(OkHttpClient())
+            val authManager = GoogleAuthManager(context, api)
+            val syncRepo = YouTubeSyncRepository(authManager, api, libraryRepo)
+            val vm = ProfileSettingsViewModel(libraryRepo, downloadRepo, syncRepo)
+
+            composeRule.setContent {
+                HampVidTheme {
+                    ProfileScreen(
+                        viewModel = vm,
+                        onOpenSettings = {},
+                        onOpenLibraryTab = {},
+                        onOpenVideo = { _, _, _, _ -> }
+                    )
+                }
+            }
+            composeRule.onNodeWithTag("profile_google_signin_button").performScrollTo().assertIsDisplayed()
+            composeRule.onNodeWithText("Sign in with Google").assertIsDisplayed()
+            composeRule.onNodeWithText("Local Private Profile").assertIsDisplayed()
+        } finally {
+            db.close()
+        }
+    }
+
+    @Test
+    fun `SettingsScreen displays storage privacy and clear data controls`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val db = Room.inMemoryDatabaseBuilder(context, HampVidDatabase::class.java)
+            .allowMainThreadQueries()
+            .build()
+        try {
+            val libraryRepo = LibraryRepository(db.hampVidDao())
+            val innerTube = InnerTubeClient()
+            val ytRepo = YouTubeRepository(innerTube, AndroidBotGuardPoTokenProvider(context, innerTube.httpClient))
+            val downloadRepo = DownloadRepository(context, ytRepo)
+            val api = YouTubeAccountApi(OkHttpClient())
+            val authManager = GoogleAuthManager(context, api)
+            val syncRepo = YouTubeSyncRepository(authManager, api, libraryRepo)
+            val vm = ProfileSettingsViewModel(libraryRepo, downloadRepo, syncRepo)
+
+            composeRule.setContent {
+                HampVidTheme {
+                    SettingsScreen(
+                        viewModel = vm,
+                        onBack = {}
+                    )
+                }
+            }
+            composeRule.onNodeWithTag("settings_clear_all_row").performScrollTo().assertIsDisplayed()
+            composeRule.onNode(hasScrollAction()).performScrollToNode(hasText("Room SQLite (WAL)"))
+            composeRule.onNodeWithText("Room SQLite (WAL)").assertIsDisplayed()
+        } finally {
+            db.close()
+        }
+    }
+}

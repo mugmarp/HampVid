@@ -189,15 +189,24 @@ fun SettingsScreen(
                         SettingsRow(
                             icon = Icons.Outlined.Storage,
                             label = "Database engine",
-                            value = "Room SQLite (WAL)",
-                            detail = "Client-side persistent database with zero remote telemetry."
+                            value = if (authState.isCloudSynced) "Room + Cloud Firestore" else "Room SQLite (WAL)",
+                            detail = if (authState.isCloudSynced) {
+                                "Local SQLite cache synchronized with your private Cloud Firestore database."
+                            } else {
+                                "Client-side persistent database with zero remote telemetry."
+                            }
                         )
                         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant, thickness = 0.5.dp)
                         SettingsRow(
                             icon = Icons.Outlined.Security,
                             label = "Privacy model",
-                            value = if (authState.isSignedIn) "Optional YouTube OAuth" else "100% On-Device",
-                            detail = "Anonymous local use by default; OAuth access tokens remain in memory only."
+                            value = when {
+                                authState.hasYouTubeScope -> "Cloud + YouTube OAuth"
+                                authState.isCloudSynced -> "Private Cloud Sync"
+                                authState.isSignedIn -> "Optional YouTube OAuth"
+                                else -> "100% On-Device"
+                            },
+                            detail = "Anonymous local use by default; Cloud Firestore and YouTube sync run only when signed in with Google."
                         )
                     }
                 }

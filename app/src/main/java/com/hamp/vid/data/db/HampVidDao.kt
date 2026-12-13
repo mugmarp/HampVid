@@ -12,6 +12,9 @@ interface HampVidDao {
     @Query("SELECT * FROM history ORDER BY lastWatchedAt DESC LIMIT 100")
     fun observeHistory(): Flow<List<HistoryEntity>>
 
+    @Query("SELECT * FROM history ORDER BY lastWatchedAt DESC LIMIT 100")
+    suspend fun getHistoryOnce(): List<HistoryEntity>
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertHistory(item: HistoryEntity)
 
@@ -23,6 +26,9 @@ interface HampVidDao {
 
     @Query("SELECT * FROM likes ORDER BY likedAt DESC")
     fun observeLikes(): Flow<List<LikedVideoEntity>>
+
+    @Query("SELECT * FROM likes")
+    suspend fun getLikesOnce(): List<LikedVideoEntity>
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertLike(item: LikedVideoEntity)
@@ -36,6 +42,9 @@ interface HampVidDao {
     @Query("SELECT * FROM saves ORDER BY savedAt DESC")
     fun observeSaves(): Flow<List<SavedVideoEntity>>
 
+    @Query("SELECT * FROM saves")
+    suspend fun getSavesOnce(): List<SavedVideoEntity>
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertSave(item: SavedVideoEntity)
 
@@ -47,6 +56,9 @@ interface HampVidDao {
 
     @Query("SELECT * FROM playlists ORDER BY createdAt DESC")
     fun observePlaylists(): Flow<List<PlaylistEntity>>
+
+    @Query("SELECT * FROM playlists")
+    suspend fun getPlaylistsOnce(): List<PlaylistEntity>
 
     @Query("SELECT * FROM playlists WHERE id = :playlistId LIMIT 1")
     suspend fun getPlaylistById(playlistId: String): PlaylistEntity?

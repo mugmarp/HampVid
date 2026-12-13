@@ -12,3 +12,8 @@
 *.aab
 *.ap_
 *.dex
+*-debug.log
+/.aistudio/
+/.kotlin/
+/.build-outputs/
+

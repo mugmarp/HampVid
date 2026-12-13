@@ -1,7 +1,8 @@
 # Proguard / R8 rules for HampVid
--keepattributes *Annotation*,InnerClasses,Signature,Exceptions
+-keepattributes *Annotation*,InnerClasses,Signature,Exceptions,EnclosingMethod
 -keep class com.hamp.vid.ui.navigation.** { *; }
 -keepclassmembers class com.hamp.vid.ui.navigation.** { *; }
+-keep class com.hamp.vid.data.cloud.** { *; }
 
 # Keep Kotlin Serialization companions and generated serializers
 -keepattributes RuntimeVisibleAnnotations,AnnotationDefault

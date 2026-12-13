@@ -325,7 +325,6 @@ class AndroidBotGuardPoTokenProvider(
     companion object {
         private const val TAG = "HampBotGuard"
         private const val WAA_REQUEST_KEY = "O43z0dpjhgX20SCx4KAo"
-        private const val DEFAULT_WAA_API_KEY = "AIzaSyDyT5W0Jh49F30Pqqtyfdf7pDLFKLJoAnw"
         private const val FAILURE_COOLDOWN_MS = 15_000L
         private val PROTOBUF_JSON_MEDIA_TYPE = "application/json+protobuf; charset=utf-8".toMediaType()
         private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
@@ -408,7 +407,7 @@ class AndroidBotGuardPoTokenProvider(
 
         val runtime = createRhinoRuntime(interpreterJs, language, region)
         val (bgResponse, signalReady) = runSnapshotInRhino(runtime, challenge)
-        val waaKey = resolveWaaApiKey()
+        val waaKey = resolveWaaApiKey(apiKey)
         val integrity = requestIntegrityToken(bgResponse, waaKey)
 
         var streamingPoToken: String? = integrity.fallbackToken
@@ -998,7 +997,7 @@ class AndroidBotGuardPoTokenProvider(
         }.getOrNull()
         if (attChallenge != null) return@withContext attChallenge
 
-        val waaChallenge = runCatching { fetchChallengeViaWaaCreate() }.getOrNull()
+        val waaChallenge = runCatching { fetchChallengeViaWaaCreate(apiKey) }.getOrNull()
         if (waaChallenge != null) return@withContext waaChallenge
 
         throw IllegalStateException("Could not acquire BotGuard challenge from /att/get or Waa/Create.")
@@ -1051,12 +1050,12 @@ class AndroidBotGuardPoTokenProvider(
         }
     }
 
-    private suspend fun fetchChallengeViaWaaCreate(): BgChallenge? {
+    private suspend fun fetchChallengeViaWaaCreate(fallbackApiKey: String? = null): BgChallenge? {
         val endpoints = listOf(
             "https://jnn-pa.googleapis.com/\$rpc/google.internal.waa.v1.Waa/Create",
             "https://www.youtube.com/api/jnn/v1/Create"
         )
-        val waaKey = resolveWaaApiKey()
+        val waaKey = resolveWaaApiKey(fallbackApiKey)
         val payload = JSONArray().put(WAA_REQUEST_KEY).toString()
         return withContext(Dispatchers.IO) {
             for (url in endpoints) {
@@ -1067,7 +1066,11 @@ class AndroidBotGuardPoTokenProvider(
                         .header("Origin", "https://www.youtube.com")
                         .header("Referer", "https://www.youtube.com/")
                         .header("Content-Type", "application/json+protobuf")
-                        .header("X-Goog-Api-Key", waaKey)
+                        .apply {
+                            if (!waaKey.isNullOrBlank()) {
+                                header("X-Goog-Api-Key", waaKey)
+                            }
+                        }
                         .header("X-User-Agent", "grpc-web-javascript/0.1")
                         .post(payload.toRequestBody(PROTOBUF_JSON_MEDIA_TYPE))
                         .build()
@@ -1151,11 +1154,13 @@ class AndroidBotGuardPoTokenProvider(
         return null
     }
 
-    private suspend fun resolveWaaApiKey(): String {
+    private suspend fun resolveWaaApiKey(fallbackApiKey: String? = null): String? {
         cachedWaaApiKey?.let { return it }
         val discovered = CipherDecipherer.extractWaaApiKey(httpClient, playerIdHint)
-        val resolved = discovered ?: DEFAULT_WAA_API_KEY
-        cachedWaaApiKey = resolved
+        val resolved = discovered ?: fallbackApiKey?.takeIf { it.isNotBlank() }
+        if (!resolved.isNullOrBlank()) {
+            cachedWaaApiKey = resolved
+        }
         return resolved
     }
 
@@ -1182,7 +1187,7 @@ class AndroidBotGuardPoTokenProvider(
 
     private suspend fun requestIntegrityToken(
         botguardResponse: String,
-        waaApiKey: String
+        waaApiKey: String?
     ): IntegrityTokenResult = withContext(Dispatchers.IO) {
         val endpoints = listOf(
             "https://www.youtube.com/api/jnn/v1/GenerateIT",
@@ -1202,7 +1207,11 @@ class AndroidBotGuardPoTokenProvider(
                     .header("Origin", "https://www.youtube.com")
                     .header("Referer", "https://www.youtube.com/")
                     .header("Content-Type", "application/json+protobuf")
-                    .header("X-Goog-Api-Key", waaApiKey)
+                    .apply {
+                        if (!waaApiKey.isNullOrBlank()) {
+                            header("X-Goog-Api-Key", waaApiKey)
+                        }
+                    }
                     .header("X-User-Agent", "grpc-web-javascript/0.1")
                     .post(payload.toRequestBody(PROTOBUF_JSON_MEDIA_TYPE))
                     .build()
