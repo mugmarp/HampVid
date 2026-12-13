@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -49,13 +50,16 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.hamp.vid.BuildConfig
+import com.hamp.vid.R
 import com.hamp.vid.ui.profile.ProfileSettingsViewModel
 import com.hamp.vid.ui.theme.HampVidColors
 
@@ -92,12 +96,12 @@ fun SettingsScreen(
             ) {
                 Icon(
                     imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                    contentDescription = "Back",
+                    contentDescription = stringResource(R.string.cd_back),
                     tint = MaterialTheme.colorScheme.onBackground
                 )
             }
             Text(
-                text = "Settings",
+                text = stringResource(R.string.settings_title),
                 style = MaterialTheme.typography.titleLarge,
                 color = MaterialTheme.colorScheme.onBackground
             )
@@ -166,6 +170,7 @@ fun SettingsScreen(
                             value = history.size.toString(),
                             detail = "Saved videos, playlists, and subscriptions will remain.",
                             onClick = if (history.isNotEmpty()) ({ confirmClearHistory = true }) else null,
+                            dimmed = history.isEmpty(),
                             testTag = "settings_clear_history_row"
                         )
                         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant, thickness = 0.5.dp)
@@ -335,11 +340,14 @@ private fun SettingsRow(
     value: String? = null,
     detail: String? = null,
     onClick: (() -> Unit)? = null,
+    dimmed: Boolean = false,
     testTag: String? = null
 ) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .heightIn(min = 48.dp)
+            .then(if (dimmed) Modifier.alpha(0.55f) else Modifier)
             .then(
                 if (onClick != null) Modifier.clickable(role = Role.Button, onClick = onClick)
                 else Modifier

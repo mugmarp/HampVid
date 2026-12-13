@@ -9,8 +9,11 @@ object HampVidColors {
     val CardBackground = Color(0xFF101018)
 
     val Foreground = Color(0xFFFFFFFF)
-    val ForegroundSecondary = Color(0xFF9999A6)
-    val ForegroundMuted = Color(0xFF666675)
+    val ForegroundSecondary = Color(0xFFB2B2C2)
+    val ForegroundMuted = Color(0xFF8A8A9A)
+
+    val PlayerOverlayForeground = Color(0xFFFFFFFF)
+    val PlayerBadgeScrim = Color(0xD1000000)
 
     val Primary = Color(0xFFE84A27)
     val PrimaryHover = Color(0xFFFF5A36)

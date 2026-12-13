@@ -330,10 +330,10 @@ object PlayerExtractor {
                 }
             }
 
-            if (results == null) return@postWithCascade false
+            val nonNullResults = results ?: return@postWithCascade false
             val cards = JSONArray()
-            for (i in 0 until results!!.length()) {
-                val entry = results!!.optJSONObject(i) ?: continue
+            for (i in 0 until nonNullResults.length()) {
+                val entry = nonNullResults.optJSONObject(i) ?: continue
                 val elem = entry.optJSONObject("elementRenderer")
                 if (elem == null) {
                     cards.put(entry)

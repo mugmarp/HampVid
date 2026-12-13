@@ -24,11 +24,11 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
@@ -47,7 +47,8 @@ fun VideoCard(
     video: LiveVideo,
     progress: Float? = null,
     onClick: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    roundedThumbnail: Boolean = false
 ) {
     val channelInitials = video.channel.trim().take(2).uppercase().ifEmpty { "YT" }
     val statsText = listOfNotNull(
@@ -66,7 +67,8 @@ fun VideoCard(
             modifier = Modifier
                 .fillMaxWidth()
                 .aspectRatio(16f / 9f)
-                .background(HampVidColors.BackgroundElevated)
+                .then(if (roundedThumbnail) Modifier.clip(MaterialTheme.shapes.medium) else Modifier)
+                .background(MaterialTheme.colorScheme.surface)
         ) {
             if (video.thumbnail.isNotBlank()) {
                 AsyncImage(
@@ -86,7 +88,7 @@ fun VideoCard(
             }
 
             Surface(
-                color = Color.Black.copy(alpha = 0.82f),
+                color = HampVidColors.PlayerBadgeScrim,
                 shape = RoundedCornerShape(4.dp),
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
@@ -94,7 +96,7 @@ fun VideoCard(
             ) {
                 Text(
                     text = video.duration ?: "Video",
-                    color = Color.White,
+                    color = HampVidColors.PlayerOverlayForeground,
                     style = MaterialTheme.typography.labelMedium,
                     fontWeight = FontWeight.SemiBold,
                     modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
@@ -107,7 +109,7 @@ fun VideoCard(
                         .align(Alignment.BottomCenter)
                         .fillMaxWidth()
                         .height(3.dp)
-                        .background(Color.White.copy(alpha = 0.2f))
+                        .background(HampVidColors.PlayerOverlayForeground.copy(alpha = 0.2f))
                 ) {
                     Box(
                         modifier = Modifier
@@ -202,12 +204,12 @@ fun ContinueCard(
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .background(Color.Black.copy(alpha = 0.22f))
+                    .background(HampVidColors.Background.copy(alpha = 0.26f))
             )
             Icon(
                 imageVector = Icons.Filled.PlayCircle,
                 contentDescription = null,
-                tint = Color.White.copy(alpha = 0.92f),
+                tint = HampVidColors.PlayerOverlayForeground.copy(alpha = 0.92f),
                 modifier = Modifier
                     .size(34.dp)
                     .align(Alignment.Center)
@@ -218,7 +220,7 @@ fun ContinueCard(
                         .align(Alignment.BottomCenter)
                         .fillMaxWidth()
                         .height(3.dp)
-                        .background(Color.White.copy(alpha = 0.28f))
+                        .background(HampVidColors.PlayerOverlayForeground.copy(alpha = 0.28f))
                 ) {
                     Box(
                         modifier = Modifier
@@ -262,18 +264,25 @@ fun HampVidCategoryChip(
 
     Box(
         modifier = Modifier
+            .minimumInteractiveComponentSize()
             .clip(RoundedCornerShape(20.dp))
-            .background(bg)
-            .border(1.dp, borderColor, RoundedCornerShape(20.dp))
             .clickable(role = Role.Tab, onClick = onClick)
-            .padding(horizontal = 16.dp, vertical = 8.dp)
             .testTag(testTag),
         contentAlignment = Alignment.Center
     ) {
-        Text(
-            text = label,
-            color = textColor,
-            style = MaterialTheme.typography.labelLarge
-        )
+        Box(
+            modifier = Modifier
+                .clip(RoundedCornerShape(20.dp))
+                .background(bg)
+                .border(1.dp, borderColor, RoundedCornerShape(20.dp))
+                .padding(horizontal = 16.dp, vertical = 8.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            Text(
+                text = label,
+                color = textColor,
+                style = MaterialTheme.typography.labelLarge
+            )
+        }
     }
 }

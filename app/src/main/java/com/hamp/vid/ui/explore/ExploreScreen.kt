@@ -3,8 +3,10 @@ package com.hamp.vid.ui.explore
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -40,10 +42,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.hamp.vid.R
 import com.hamp.vid.domain.LiveVideo
 import com.hamp.vid.ui.components.HampVidCategoryChip
 import com.hamp.vid.ui.components.VideoCard
@@ -75,7 +79,7 @@ fun ExploreScreen(
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             Text(
-                text = "HampVid",
+                text = stringResource(R.string.app_name),
                 style = MaterialTheme.typography.displaySmall,
                 color = MaterialTheme.colorScheme.onBackground
             )
@@ -85,14 +89,14 @@ fun ExploreScreen(
                 onValueChange = { viewModel.updateQuery(it) },
                 placeholder = {
                     Text(
-                        text = "Search videos, channels…",
+                        text = stringResource(R.string.explore_search_placeholder),
                         color = HampVidColors.ForegroundMuted
                     )
                 },
                 leadingIcon = {
                     Icon(
                         imageVector = Icons.Outlined.Search,
-                        contentDescription = "Search",
+                        contentDescription = stringResource(R.string.cd_search_videos),
                         tint = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 },
@@ -104,7 +108,7 @@ fun ExploreScreen(
                         ) {
                             Icon(
                                 imageVector = Icons.Filled.Close,
-                                contentDescription = "Clear search",
+                                contentDescription = stringResource(R.string.cd_clear_search),
                                 tint = HampVidColors.ForegroundMuted
                             )
                         }
@@ -130,21 +134,31 @@ fun ExploreScreen(
                 ),
                 modifier = Modifier
                     .fillMaxWidth()
+                    .widthIn(max = 840.dp)
                     .testTag("explore_search_input")
             )
         }
         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant, thickness = 0.5.dp)
 
-        Box(
+        BoxWithConstraints(
             modifier = Modifier.fillMaxSize(),
             contentAlignment = Alignment.TopCenter
         ) {
+            val columnCount = when {
+                maxWidth >= 1200.dp -> 3
+                maxWidth >= 840.dp -> 2
+                else -> 1
+            }
+
             if (isSearching) {
                 val visibleResults = if (state.resultsQuery == normalizedQuery) state.results else emptyList()
+                val resultRows = remember(visibleResults, columnCount) {
+                    if (columnCount > 1) visibleResults.chunked(columnCount) else emptyList()
+                }
                 LazyColumn(
                     modifier = Modifier
                         .fillMaxSize()
-                        .widthIn(max = 720.dp),
+                        .widthIn(max = if (columnCount > 1) 1280.dp else 720.dp),
                     contentPadding = PaddingValues(top = 12.dp, bottom = 24.dp)
                 ) {
                     when {
@@ -159,7 +173,7 @@ fun ExploreScreen(
                                 ) {
                                     CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
                                     Text(
-                                        text = "Searching videos…",
+                                        text = stringResource(R.string.explore_searching),
                                         style = MaterialTheme.typography.bodyLarge,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
@@ -194,7 +208,7 @@ fun ExploreScreen(
                                         colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary),
                                         modifier = Modifier.testTag("explore_retry_search_button")
                                     ) {
-                                        Text("Try again", style = MaterialTheme.typography.labelLarge)
+                                        Text(stringResource(R.string.action_try_again), style = MaterialTheme.typography.labelLarge)
                                     }
                                 }
                             }
@@ -225,6 +239,30 @@ fun ExploreScreen(
                             }
                         }
 
+                        columnCount > 1 -> {
+                            items(resultRows, key = { row -> row.first().id }) { row ->
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 14.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(14.dp)
+                                ) {
+                                    row.forEach { video ->
+                                        VideoCard(
+                                            video = video,
+                                            progress = progressById[video.id],
+                                            onClick = { onOpenVideo(video) },
+                                            roundedThumbnail = true,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                    }
+                                    repeat(columnCount - row.size) {
+                                        Spacer(modifier = Modifier.weight(1f))
+                                    }
+                                }
+                            }
+                        }
+
                         else -> {
                             items(visibleResults, key = { it.id }) { video ->
                                 VideoCard(
@@ -237,24 +275,27 @@ fun ExploreScreen(
                     }
                 }
             } else {
+                val trendingRows = remember(state.trendingVideos, columnCount) {
+                    if (columnCount > 1) state.trendingVideos.chunked(columnCount) else emptyList()
+                }
                 LazyColumn(
                     modifier = Modifier
                         .fillMaxSize()
-                        .widthIn(max = 720.dp),
+                        .widthIn(max = if (columnCount > 1) 1280.dp else 720.dp),
                     contentPadding = PaddingValues(top = 20.dp, bottom = 24.dp)
                 ) {
                     item(key = "browse_categories") {
-                        Column(modifier = Modifier.padding(bottom = 18.dp)) {
+                        Column(modifier = Modifier.padding(bottom = 14.dp)) {
                             Text(
-                                text = "Browse categories",
+                                text = stringResource(R.string.explore_browse_categories),
                                 style = MaterialTheme.typography.titleMedium,
                                 color = MaterialTheme.colorScheme.onBackground,
                                 modifier = Modifier.padding(horizontal = 14.dp)
                             )
-                            Spacer(modifier = Modifier.height(12.dp))
+                            Spacer(modifier = Modifier.height(6.dp))
                             LazyRow(
-                                contentPadding = PaddingValues(horizontal = 14.dp),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 4.dp),
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
                             ) {
                                 items(viewModel.categories, key = { it }) { category ->
                                     HampVidCategoryChip(
@@ -270,7 +311,7 @@ fun ExploreScreen(
 
                     item(key = "discover_heading") {
                         Text(
-                            text = "Discover videos",
+                            text = stringResource(R.string.explore_discover_videos),
                             style = MaterialTheme.typography.titleMedium,
                             color = MaterialTheme.colorScheme.onBackground,
                             modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
@@ -289,7 +330,7 @@ fun ExploreScreen(
                                 ) {
                                     CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
                                     Text(
-                                        text = "Loading recommendations…",
+                                        text = stringResource(R.string.explore_loading_recommendations),
                                         style = MaterialTheme.typography.bodyLarge,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
@@ -324,7 +365,7 @@ fun ExploreScreen(
                                         colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary),
                                         modifier = Modifier.testTag("explore_retry_trending_button")
                                     ) {
-                                        Text("Try again", style = MaterialTheme.typography.labelLarge)
+                                        Text(stringResource(R.string.action_try_again), style = MaterialTheme.typography.labelLarge)
                                     }
                                 }
                             }
@@ -339,10 +380,34 @@ fun ExploreScreen(
                                     contentAlignment = Alignment.Center
                                 ) {
                                     Text(
-                                        text = "No recommendations were returned.",
+                                        text = stringResource(R.string.explore_no_recommendations),
                                         style = MaterialTheme.typography.bodyLarge,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
+                                }
+                            }
+                        }
+
+                        columnCount > 1 -> {
+                            items(trendingRows, key = { row -> row.first().id }) { row ->
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 14.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(14.dp)
+                                ) {
+                                    row.forEach { video ->
+                                        VideoCard(
+                                            video = video,
+                                            progress = progressById[video.id],
+                                            onClick = { onOpenVideo(video) },
+                                            roundedThumbnail = true,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                    }
+                                    repeat(columnCount - row.size) {
+                                        Spacer(modifier = Modifier.weight(1f))
+                                    }
                                 }
                             }
                         }

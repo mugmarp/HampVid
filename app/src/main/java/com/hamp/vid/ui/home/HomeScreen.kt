@@ -3,6 +3,7 @@ package com.hamp.vid.ui.home
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -37,9 +38,11 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.hamp.vid.R
 import com.hamp.vid.domain.LiveVideo
 import com.hamp.vid.ui.components.ContinueCard
 import com.hamp.vid.ui.components.HampVidCategoryChip
@@ -74,7 +77,7 @@ fun HomeScreen(
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
             Text(
-                text = "HampVid",
+                text = stringResource(R.string.app_name),
                 style = MaterialTheme.typography.displaySmall,
                 color = MaterialTheme.colorScheme.onBackground,
                 modifier = Modifier.testTag("home_logo")
@@ -86,7 +89,7 @@ fun HomeScreen(
                 ) {
                     Icon(
                         imageVector = Icons.Outlined.Search,
-                        contentDescription = "Search videos",
+                        contentDescription = stringResource(R.string.cd_search_videos),
                         tint = MaterialTheme.colorScheme.onBackground
                     )
                 }
@@ -96,7 +99,7 @@ fun HomeScreen(
                 ) {
                     Icon(
                         imageVector = Icons.Outlined.AccountCircle,
-                        contentDescription = "Open profile",
+                        contentDescription = stringResource(R.string.cd_open_profile),
                         tint = MaterialTheme.colorScheme.onBackground
                     )
                 }
@@ -104,21 +107,30 @@ fun HomeScreen(
         }
         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant, thickness = 0.5.dp)
 
-        Box(
+        BoxWithConstraints(
             modifier = Modifier.fillMaxSize(),
             contentAlignment = Alignment.TopCenter
         ) {
+            val columnCount = when {
+                maxWidth >= 1200.dp -> 3
+                maxWidth >= 840.dp -> 2
+                else -> 1
+            }
+            val videoRows = remember(state.videos, columnCount) {
+                if (columnCount > 1) state.videos.chunked(columnCount) else emptyList()
+            }
+
             LazyColumn(
                 modifier = Modifier
                     .fillMaxSize()
-                    .widthIn(max = 720.dp),
+                    .widthIn(max = if (columnCount > 1) 1280.dp else 720.dp),
                 contentPadding = PaddingValues(bottom = 24.dp)
             ) {
                 if (history.isNotEmpty()) {
                     item(key = "continue_watching") {
                         Column(modifier = Modifier.padding(top = 18.dp)) {
                             Text(
-                                text = "Recently watched on this device",
+                                text = stringResource(R.string.home_recent_heading),
                                 style = MaterialTheme.typography.titleSmall,
                                 color = MaterialTheme.colorScheme.onBackground,
                                 modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
@@ -143,8 +155,8 @@ fun HomeScreen(
 
                 item(key = "category_chips") {
                     LazyRow(
-                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
                         items(viewModel.categories, key = { it }) { category ->
                             HampVidCategoryChip(
@@ -160,7 +172,7 @@ fun HomeScreen(
                 if (state.selectedCategory == "All" && !state.isLoading && state.error == null && state.isDiscoveryMix) {
                     item(key = "discovery_mix_banner") {
                         Text(
-                            text = "Discover across music, gaming and science",
+                            text = stringResource(R.string.home_discovery_banner),
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier
@@ -182,7 +194,7 @@ fun HomeScreen(
                             ) {
                                 CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
                                 Text(
-                                    text = "Loading videos…",
+                                    text = stringResource(R.string.home_loading_videos),
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
@@ -206,7 +218,7 @@ fun HomeScreen(
                                     modifier = Modifier.size(36.dp)
                                 )
                                 Text(
-                                    text = "Videos couldn’t be loaded",
+                                    text = stringResource(R.string.home_error_title),
                                     style = MaterialTheme.typography.titleMedium,
                                     color = MaterialTheme.colorScheme.onBackground,
                                     textAlign = TextAlign.Center
@@ -223,7 +235,7 @@ fun HomeScreen(
                                     colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary),
                                     modifier = Modifier.testTag("home_retry_button")
                                 ) {
-                                    Text("Try again", style = MaterialTheme.typography.labelLarge)
+                                    Text(stringResource(R.string.action_try_again), style = MaterialTheme.typography.labelLarge)
                                 }
                             }
                         }
@@ -245,16 +257,40 @@ fun HomeScreen(
                                     modifier = Modifier.size(36.dp)
                                 )
                                 Text(
-                                    text = "No videos found",
+                                    text = stringResource(R.string.home_empty_title),
                                     style = MaterialTheme.typography.titleMedium,
                                     color = MaterialTheme.colorScheme.onBackground
                                 )
                                 Text(
-                                    text = "The provider returned no videos for this category.",
+                                    text = stringResource(R.string.home_empty_detail),
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     textAlign = TextAlign.Center
                                 )
+                            }
+                        }
+                    }
+
+                    columnCount > 1 -> {
+                        items(videoRows, key = { row -> row.first().id }) { row ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 14.dp),
+                                horizontalArrangement = Arrangement.spacedBy(14.dp)
+                            ) {
+                                row.forEach { video ->
+                                    VideoCard(
+                                        video = video,
+                                        progress = progressById[video.id],
+                                        onClick = { onOpenVideo(video) },
+                                        roundedThumbnail = true,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                }
+                                repeat(columnCount - row.size) {
+                                    Spacer(modifier = Modifier.weight(1f))
+                                }
                             }
                         }
                     }

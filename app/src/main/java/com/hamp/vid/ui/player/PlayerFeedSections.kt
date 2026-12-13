@@ -45,7 +45,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
@@ -84,7 +83,7 @@ internal fun VideoInfoBlock(
             ) {
                 Text(
                     text = initials,
-                    color = Color.White,
+                    color = MaterialTheme.colorScheme.onPrimary,
                     fontWeight = FontWeight.Bold,
                     fontSize = 13.sp
                 )
@@ -134,7 +133,7 @@ internal fun VideoInfoBlock(
                 ) {
                     Text(
                         text = if (isSubscribed) "Subscribed" else "Subscribe",
-                        color = if (isSubscribed) MaterialTheme.colorScheme.onSurfaceVariant else Color.White,
+                        color = if (isSubscribed) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onPrimary,
                         style = MaterialTheme.typography.labelLarge
                     )
                 }
@@ -272,7 +271,9 @@ internal fun LazyListScope.playerFeedDetailsItems(
                         TextButton(
                             onClick = onToggleDiagnostics,
                             contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp),
-                            modifier = Modifier.testTag("player_toggle_diagnostics_button")
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .testTag("player_toggle_diagnostics_button")
                         ) {
                             Text(
                                 text = if (showNativeDiagnostics) "Hide stream diagnostics" else "Show stream diagnostics",
@@ -338,8 +339,12 @@ internal fun LazyListScope.playerFeedDetailsItems(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clickable(onClick = onToggleDescription)
-                    .padding(horizontal = 14.dp, vertical = 12.dp)
+                    .clickable(
+                        role = Role.Button,
+                        onClickLabel = if (descriptionExpanded) "Collapse description" else "Expand description",
+                        onClick = onToggleDescription
+                    )
+                    .padding(horizontal = 14.dp, vertical = 14.dp)
             ) {
                 Text(
                     text = desc,
@@ -447,7 +452,7 @@ internal fun LazyListScope.playerFeedDetailsItems(
                         Text(
                             text = comment.author.trim().take(1).uppercase().ifEmpty { "?" },
                             style = MaterialTheme.typography.labelLarge,
-                            color = Color.White
+                            color = MaterialTheme.colorScheme.onBackground
                         )
                     }
                 }
@@ -514,7 +519,7 @@ internal fun LazyListScope.playerFeedDetailsItems(
                             CircularProgressIndicator(
                                 modifier = Modifier.size(16.dp),
                                 strokeWidth = 2.dp,
-                                color = Color.White
+                                color = MaterialTheme.colorScheme.onPrimary
                             )
                         } else {
                             Text(
@@ -591,12 +596,12 @@ internal fun LazyListScope.playerFeedDetailsItems(
                             .align(Alignment.BottomEnd)
                             .padding(4.dp)
                             .clip(RoundedCornerShape(3.dp))
-                            .background(Color.Black.copy(alpha = 0.8f))
+                            .background(HampVidColors.PlayerBadgeScrim)
                             .padding(horizontal = 4.dp, vertical = 1.dp)
                     ) {
                         Text(
                             text = rel.duration ?: "Video",
-                            color = Color.White,
+                            color = HampVidColors.PlayerOverlayForeground,
                             fontSize = 10.sp,
                             fontWeight = FontWeight.SemiBold
                         )

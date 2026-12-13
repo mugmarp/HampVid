@@ -35,11 +35,16 @@ import androidx.compose.material3.windowsizeclass.calculateWindowSizeClass
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavDestination.Companion.hasRoute
@@ -88,7 +93,7 @@ class MainActivity : ComponentActivity() {
 }
 
 private data class HampVidTabDestination(
-    val label: String,
+    val labelResId: Int,
     val selectedIcon: ImageVector,
     val unselectedIcon: ImageVector,
     val testTag: String,
@@ -100,12 +105,14 @@ private fun HampVidAppShell(widthSizeClass: WindowWidthSizeClass) {
     val navController = rememberNavController()
     val backStackEntry by navController.currentBackStackEntryAsState()
     val currentDest = backStackEntry?.destination
+    var pendingLibraryTabKey by rememberSaveable { mutableStateOf<String?>(null) }
+    var pendingLibraryTabRequestId by rememberSaveable { mutableLongStateOf(0L) }
 
     val topLevelTabs = listOf(
-        HampVidTabDestination("Home", Icons.Filled.Home, Icons.Outlined.Home, "nav_home", HomeRoute),
-        HampVidTabDestination("Explore", Icons.Filled.Explore, Icons.Outlined.Explore, "nav_explore", ExploreRoute),
-        HampVidTabDestination("Library", Icons.Filled.Bookmark, Icons.Outlined.BookmarkBorder, "nav_library", LibraryRoute()),
-        HampVidTabDestination("Profile", Icons.Filled.AccountCircle, Icons.Outlined.AccountCircle, "nav_profile", ProfileRoute)
+        HampVidTabDestination(R.string.tab_home, Icons.Filled.Home, Icons.Outlined.Home, "nav_home", HomeRoute),
+        HampVidTabDestination(R.string.tab_explore, Icons.Filled.Explore, Icons.Outlined.Explore, "nav_explore", ExploreRoute),
+        HampVidTabDestination(R.string.tab_library, Icons.Filled.Bookmark, Icons.Outlined.BookmarkBorder, "nav_library", LibraryRoute()),
+        HampVidTabDestination(R.string.tab_profile, Icons.Filled.AccountCircle, Icons.Outlined.AccountCircle, "nav_profile", ProfileRoute)
     )
 
     val isTopLevel = currentDest == null ||
@@ -122,8 +129,14 @@ private fun HampVidAppShell(widthSizeClass: WindowWidthSizeClass) {
                 saveState = true
             }
             launchSingleTop = true
-            restoreState = route !is LibraryRoute
+            restoreState = true
         }
+    }
+
+    fun openLibraryTab(tabKey: String) {
+        pendingLibraryTabKey = tabKey
+        pendingLibraryTabRequestId = System.nanoTime()
+        navigateTopLevel(LibraryRoute())
     }
 
     Scaffold(
@@ -143,16 +156,17 @@ private fun HampVidAppShell(widthSizeClass: WindowWidthSizeClass) {
                             is ProfileRoute -> currentDest?.hasRoute<ProfileRoute>() == true
                             else -> false
                         }
+                        val label = stringResource(tab.labelResId)
                         NavigationBarItem(
                             selected = selected,
                             onClick = { navigateTopLevel(tab.route) },
                             icon = {
                                 Icon(
                                     imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
-                                    contentDescription = tab.label
+                                    contentDescription = label
                                 )
                             },
-                            label = { Text(tab.label, style = MaterialTheme.typography.labelMedium) },
+                            label = { Text(label, style = MaterialTheme.typography.labelMedium) },
                             colors = NavigationBarItemDefaults.colors(
                                 selectedIconColor = MaterialTheme.colorScheme.primary,
                                 selectedTextColor = MaterialTheme.colorScheme.primary,
@@ -184,16 +198,17 @@ private fun HampVidAppShell(widthSizeClass: WindowWidthSizeClass) {
                             is ProfileRoute -> currentDest?.hasRoute<ProfileRoute>() == true
                             else -> false
                         }
+                        val label = stringResource(tab.labelResId)
                         NavigationRailItem(
                             selected = selected,
                             onClick = { navigateTopLevel(tab.route) },
                             icon = {
                                 Icon(
                                     imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
-                                    contentDescription = tab.label
+                                    contentDescription = label
                                 )
                             },
-                            label = { Text(tab.label, style = MaterialTheme.typography.labelMedium) },
+                            label = { Text(label, style = MaterialTheme.typography.labelMedium) },
                             colors = NavigationRailItemDefaults.colors(
                                 selectedIconColor = MaterialTheme.colorScheme.primary,
                                 selectedTextColor = MaterialTheme.colorScheme.primary,
@@ -269,12 +284,20 @@ private fun HampVidAppShell(widthSizeClass: WindowWidthSizeClass) {
                                     libraryRepository = app.libraryRepository,
                                     downloadRepository = app.downloadRepository,
                                     youTubeSyncRepository = app.youTubeSyncRepository,
-                                    initialTab = args.initialTab
+                                    initialTab = pendingLibraryTabKey ?: args.initialTab
                                 )
                             }
                         )
-                        LaunchedEffect(args.initialTab, args.tabRequestId) {
-                            vm.applyInitialTab(args.initialTab)
+                        LaunchedEffect(pendingLibraryTabRequestId, args.tabRequestId) {
+                            val reqId = pendingLibraryTabRequestId
+                            val tabKey = pendingLibraryTabKey
+                            if (reqId > 0L && tabKey != null) {
+                                vm.applyInitialTab(tabKey, reqId)
+                                pendingLibraryTabKey = null
+                                pendingLibraryTabRequestId = 0L
+                            } else if (args.tabRequestId > 0L && args.initialTab != null) {
+                                vm.applyInitialTab(args.initialTab, args.tabRequestId)
+                            }
                         }
                         LibraryScreen(
                             viewModel = vm,
@@ -305,9 +328,7 @@ private fun HampVidAppShell(widthSizeClass: WindowWidthSizeClass) {
                         ProfileScreen(
                             viewModel = vm,
                             onOpenSettings = { navController.navigate(SettingsRoute) },
-                            onOpenLibraryTab = { tabKey ->
-                                navigateTopLevel(LibraryRoute(initialTab = tabKey, tabRequestId = System.nanoTime()))
-                            },
+                            onOpenLibraryTab = { tabKey -> openLibraryTab(tabKey) },
                             onOpenVideo = { id, title, channel, thumb ->
                                 navController.navigate(
                                     PlayerRoute(videoId = id, title = title, channel = channel, thumbnail = thumb)
@@ -375,9 +396,7 @@ private fun HampVidAppShell(widthSizeClass: WindowWidthSizeClass) {
                                     popUpTo(args) { inclusive = true }
                                 }
                             },
-                            onOpenPlaylists = {
-                                navigateTopLevel(LibraryRoute(initialTab = "playlists", tabRequestId = System.nanoTime()))
-                            }
+                            onOpenPlaylists = { openLibraryTab("playlists") }
                         )
                     }
                 }

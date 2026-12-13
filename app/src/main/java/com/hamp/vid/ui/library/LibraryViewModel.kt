@@ -79,6 +79,8 @@ class LibraryViewModel(
         list.firstOrNull { it.id == state.selectedPlaylistId }
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
 
+    private var lastHandledTabRequestId: Long = 0L
+
     fun selectTab(tab: LibraryTab) {
         _uiState.update { it.copy(activeTab = tab, selectedPlaylistId = null) }
         if (tab == LibraryTab.OFFLINE) {
@@ -86,8 +88,9 @@ class LibraryViewModel(
         }
     }
 
-    fun applyInitialTab(tabKey: String?) {
-        if (tabKey != null) {
+    fun applyInitialTab(tabKey: String?, requestId: Long = 0L) {
+        if (tabKey != null && requestId > 0L && requestId != lastHandledTabRequestId) {
+            lastHandledTabRequestId = requestId
             selectTab(LibraryTab.fromKey(tabKey))
         }
     }

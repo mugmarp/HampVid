@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -53,6 +54,7 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -65,6 +67,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -73,6 +76,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
+import com.hamp.vid.R
 import com.hamp.vid.data.db.SubscriptionEntity
 import com.hamp.vid.ui.theme.HampVidColors
 import java.text.DateFormat
@@ -115,7 +119,7 @@ fun ProfileScreen(
         LazyColumn(
             modifier = Modifier
                 .fillMaxSize()
-                .widthIn(max = 720.dp),
+                .widthIn(max = 840.dp),
             contentPadding = PaddingValues(bottom = 28.dp)
         ) {
             item(key = "profile_header") {
@@ -166,7 +170,7 @@ fun ProfileScreen(
                         ) {
                             Text(
                                 text = authState.displayName?.takeIf { authState.isSignedIn && it.isNotBlank() }
-                                    ?: "Your HampVid",
+                                    ?: stringResource(R.string.profile_title_anonymous),
                                 style = MaterialTheme.typography.headlineSmall,
                                 color = MaterialTheme.colorScheme.onBackground,
                                 maxLines = 1,
@@ -202,7 +206,7 @@ fun ProfileScreen(
                         Spacer(modifier = Modifier.height(3.dp))
                         Text(
                             text = authState.email?.takeIf { authState.isSignedIn && it.isNotBlank() }
-                                ?: "Anonymous local mode · no sign-in required.",
+                                ?: stringResource(R.string.profile_subtitle_anonymous),
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1,
@@ -215,7 +219,7 @@ fun ProfileScreen(
                     ) {
                         Icon(
                             imageVector = Icons.Outlined.Settings,
-                            contentDescription = "Open settings",
+                            contentDescription = stringResource(R.string.cd_open_settings),
                             tint = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
@@ -472,15 +476,21 @@ fun ProfileScreen(
                             color = MaterialTheme.colorScheme.onBackground
                         )
                         if (subscriptions.isNotEmpty()) {
-                            Text(
-                                text = "Manage (${subscriptions.size})",
-                                style = MaterialTheme.typography.labelLarge,
-                                color = MaterialTheme.colorScheme.primary,
+                            Box(
                                 modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .clip(RoundedCornerShape(8.dp))
                                     .clickable(role = Role.Button) { showSubscriptionsSheet = true }
-                                    .padding(4.dp)
-                                    .testTag("profile_manage_subs_button")
-                            )
+                                    .padding(horizontal = 8.dp, vertical = 4.dp)
+                                    .testTag("profile_manage_subs_button"),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = "Manage (${subscriptions.size})",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                            }
                         }
                     }
                     Spacer(modifier = Modifier.height(10.dp))
@@ -607,15 +617,21 @@ fun ProfileScreen(
                         color = MaterialTheme.colorScheme.onBackground
                     )
                     if (history.size > 5) {
-                        Text(
-                            text = "See all",
-                            style = MaterialTheme.typography.labelLarge,
-                            color = MaterialTheme.colorScheme.primary,
+                        Box(
                             modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .clip(RoundedCornerShape(8.dp))
                                 .clickable(role = Role.Button) { onOpenLibraryTab("history") }
-                                .padding(4.dp)
-                                .testTag("profile_see_all_history")
-                        )
+                                .padding(horizontal = 8.dp, vertical = 4.dp)
+                                .testTag("profile_see_all_history"),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = "See all",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        }
                     }
                 }
                 Spacer(modifier = Modifier.height(10.dp))
@@ -855,6 +871,7 @@ private fun StatPill(
 ) {
     Column(
         modifier = modifier
+            .heightIn(min = 48.dp)
             .clip(RoundedCornerShape(12.dp))
             .background(MaterialTheme.colorScheme.surface)
             .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(12.dp))
@@ -933,28 +950,36 @@ private fun SubscriptionRow(
         }
         Box(
             modifier = Modifier
+                .minimumInteractiveComponentSize()
                 .clip(RoundedCornerShape(14.dp))
-                .background(
-                    if (isDestructiveStyle) MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)
-                    else MaterialTheme.colorScheme.surfaceVariant
-                )
-                .border(
-                    1.dp,
-                    if (isDestructiveStyle) MaterialTheme.colorScheme.primary.copy(alpha = 0.3f)
-                    else MaterialTheme.colorScheme.outline,
-                    RoundedCornerShape(14.dp)
-                )
                 .clickable(role = Role.Button, onClick = onAction)
-                .padding(horizontal = 12.dp, vertical = 6.dp)
-                .testTag("subscription_action_${sub.channelId}")
+                .testTag("subscription_action_${sub.channelId}"),
+            contentAlignment = Alignment.Center
         ) {
-            Text(
-                text = actionLabel,
-                style = MaterialTheme.typography.labelMedium,
-                fontWeight = FontWeight.SemiBold,
-                color = if (isDestructiveStyle) MaterialTheme.colorScheme.primary
-                else MaterialTheme.colorScheme.onSurfaceVariant
-            )
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(
+                        if (isDestructiveStyle) MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)
+                        else MaterialTheme.colorScheme.surfaceVariant
+                    )
+                    .border(
+                        1.dp,
+                        if (isDestructiveStyle) MaterialTheme.colorScheme.primary.copy(alpha = 0.3f)
+                        else MaterialTheme.colorScheme.outline,
+                        RoundedCornerShape(14.dp)
+                    )
+                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = actionLabel,
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = if (isDestructiveStyle) MaterialTheme.colorScheme.primary
+                    else MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
         }
     }
 }

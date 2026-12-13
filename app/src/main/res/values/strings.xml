@@ -4,4 +4,30 @@
     <string name="tab_explore">Explore</string>
     <string name="tab_library">Library</string>
     <string name="tab_profile">Profile</string>
+
+    <string name="cd_search_videos">Search videos</string>
+    <string name="cd_open_profile">Open profile</string>
+    <string name="cd_clear_search">Clear search</string>
+    <string name="cd_open_settings">Open settings</string>
+    <string name="cd_back">Back</string>
+    <string name="cd_close">Close</string>
+
+    <string name="home_recent_heading">Recently watched on this device</string>
+    <string name="home_discovery_banner">Discover across music, gaming and science</string>
+    <string name="home_loading_videos">Loading videos…</string>
+    <string name="home_error_title">Videos couldn’t be loaded</string>
+    <string name="home_empty_title">No videos found</string>
+    <string name="home_empty_detail">The provider returned no videos for this category.</string>
+    <string name="action_try_again">Try again</string>
+
+    <string name="explore_search_placeholder">Search videos, channels…</string>
+    <string name="explore_searching">Searching videos…</string>
+    <string name="explore_browse_categories">Browse categories</string>
+    <string name="explore_discover_videos">Discover videos</string>
+    <string name="explore_loading_recommendations">Loading recommendations…</string>
+    <string name="explore_no_recommendations">No recommendations were returned.</string>
+
+    <string name="profile_title_anonymous">Your HampVid</string>
+    <string name="profile_subtitle_anonymous">Anonymous local mode · no sign-in required.</string>
+    <string name="settings_title">Settings</string>
 </resources>

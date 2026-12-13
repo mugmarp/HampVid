@@ -11,6 +11,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -18,6 +19,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -65,6 +67,7 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -256,8 +259,8 @@ fun LibraryScreen(
 
             if (selectedPlaylist == null) {
                 LazyRow(
-                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                     items(LibraryTab.entries, key = { it.key }) { tab ->
                         HampVidCategoryChip(
@@ -270,14 +273,15 @@ fun LibraryScreen(
                 }
             }
 
-            Box(
+            BoxWithConstraints(
                 modifier = Modifier.fillMaxSize(),
                 contentAlignment = Alignment.TopCenter
             ) {
+                val isTwoColumn = maxWidth >= 840.dp
                 LazyColumn(
                     modifier = Modifier
                         .fillMaxSize()
-                        .widthIn(max = 720.dp),
+                        .widthIn(max = if (isTwoColumn) 1040.dp else 720.dp),
                     contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp)
                 ) {
                     val activePlaylist = selectedPlaylist
@@ -364,25 +368,59 @@ fun LibraryScreen(
                                             onClearAll = { confirmClearOffline = true }
                                         )
                                     }
-                                    items(downloads, key = { it.fileName }) { item ->
-                                        OfflineDownloadRow(
-                                            item = item,
-                                            onOpen = {
-                                                if (item.status == "completed" && item.uri != null) {
-                                                    onOpenVideo(
-                                                        item.videoId,
-                                                        item.title,
-                                                        item.channel,
-                                                        item.thumbnail,
-                                                        item.uri
-                                                    )
+                                    val downloadRows = if (isTwoColumn) downloads.chunked(2) else emptyList()
+                                    if (isTwoColumn) {
+                                        items(downloadRows, key = { it.first().fileName }) { pair ->
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.spacedBy(16.dp)
+                                            ) {
+                                                pair.forEach { item ->
+                                                    Box(modifier = Modifier.weight(1f)) {
+                                                        OfflineDownloadRow(
+                                                            item = item,
+                                                            onOpen = {
+                                                                if (item.status == "completed" && item.uri != null) {
+                                                                    onOpenVideo(
+                                                                        item.videoId,
+                                                                        item.title,
+                                                                        item.channel,
+                                                                        item.thumbnail,
+                                                                        item.uri
+                                                                    )
+                                                                }
+                                                            },
+                                                            onPause = { viewModel.pauseDownload(item) },
+                                                            onResumeOrRetry = { resumeDownloadWithNotificationCheck(item) },
+                                                            onExport = { viewModel.exportDownload(context, item) },
+                                                            onDelete = { downloadToDelete = item }
+                                                        )
+                                                    }
                                                 }
-                                            },
-                                            onPause = { viewModel.pauseDownload(item) },
-                                            onResumeOrRetry = { resumeDownloadWithNotificationCheck(item) },
-                                            onExport = { viewModel.exportDownload(context, item) },
-                                            onDelete = { downloadToDelete = item }
-                                        )
+                                                if (pair.size == 1) Spacer(modifier = Modifier.weight(1f))
+                                            }
+                                        }
+                                    } else {
+                                        items(downloads, key = { it.fileName }) { item ->
+                                            OfflineDownloadRow(
+                                                item = item,
+                                                onOpen = {
+                                                    if (item.status == "completed" && item.uri != null) {
+                                                        onOpenVideo(
+                                                            item.videoId,
+                                                            item.title,
+                                                            item.channel,
+                                                            item.thumbnail,
+                                                            item.uri
+                                                        )
+                                                    }
+                                                },
+                                                onPause = { viewModel.pauseDownload(item) },
+                                                onResumeOrRetry = { resumeDownloadWithNotificationCheck(item) },
+                                                onExport = { viewModel.exportDownload(context, item) },
+                                                onDelete = { downloadToDelete = item }
+                                            )
+                                        }
                                     }
                                 }
                             }
@@ -454,8 +492,9 @@ fun LibraryScreen(
                                     Row(
                                         modifier = Modifier
                                             .fillMaxWidth()
+                                            .heightIn(min = 48.dp)
                                             .clickable(role = Role.Button) { viewModel.openCreatePlaylist() }
-                                            .padding(vertical = 16.dp)
+                                            .padding(vertical = 12.dp)
                                             .testTag("library_new_playlist_row"),
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -499,6 +538,31 @@ fun LibraryScreen(
                                                 "Use the Like or Save action on a video to keep it in this library."
                                             }
                                         )
+                                    }
+                                } else if (isTwoColumn) {
+                                    val videoRows = ids.chunked(2)
+                                    items(videoRows, key = { it.first() }) { pair ->
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.spacedBy(16.dp)
+                                        ) {
+                                            pair.forEach { vid ->
+                                                val meta = catalog[vid] ?: historyById[vid]
+                                                Box(modifier = Modifier.weight(1f)) {
+                                                    LocalVideoRow(
+                                                        videoId = vid,
+                                                        metadata = meta,
+                                                        onOpen = { onOpenVideo(vid, meta?.title, meta?.channel, meta?.thumbnail, null) },
+                                                        onRemove = when (state.activeTab) {
+                                                            LibraryTab.HISTORY -> null
+                                                            LibraryTab.LIKED -> ({ viewModel.removeLike(vid) })
+                                                            else -> ({ viewModel.removeSave(vid) })
+                                                        }
+                                                    )
+                                                }
+                                            }
+                                            if (pair.size == 1) Spacer(modifier = Modifier.weight(1f))
+                                        }
                                     }
                                 } else {
                                     items(ids, key = { it }) { vid ->
@@ -704,8 +768,8 @@ private fun LocalVideoRow(
         ) {
             if (!metadata?.thumbnail.isNullOrBlank()) {
                 AsyncImage(
-                    model = metadata?.thumbnail,
-                    contentDescription = metadata?.title ?: "Video thumbnail",
+                    model = metadata.thumbnail,
+                    contentDescription = metadata.title.ifBlank { "Video thumbnail" },
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxSize()
                 )
@@ -729,7 +793,7 @@ private fun LocalVideoRow(
             if (!metadata?.channel.isNullOrBlank()) {
                 Spacer(modifier = Modifier.height(3.dp))
                 Text(
-                    text = metadata!!.channel,
+                    text = metadata.channel,
                     style = MaterialTheme.typography.labelMedium,
                     color = HampVidColors.ForegroundMuted,
                     maxLines = 1,
@@ -808,16 +872,22 @@ private fun OfflineStorageCard(
                 style = MaterialTheme.typography.labelMedium,
                 color = HampVidColors.ForegroundMuted
             )
-            Text(
-                text = "Clear all",
-                style = MaterialTheme.typography.labelMedium,
-                fontWeight = FontWeight.SemiBold,
-                color = MaterialTheme.colorScheme.primary,
+            Box(
                 modifier = Modifier
+                    .minimumInteractiveComponentSize()
+                    .clip(RoundedCornerShape(8.dp))
                     .clickable(role = Role.Button, onClick = onClearAll)
-                    .padding(4.dp)
-                    .testTag("offline_clear_all_button")
-            )
+                    .padding(horizontal = 8.dp, vertical = 4.dp)
+                    .testTag("offline_clear_all_button"),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = "Clear all",
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.primary
+                )
+            }
         }
     }
 }

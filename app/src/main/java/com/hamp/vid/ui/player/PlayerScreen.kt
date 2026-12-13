@@ -721,16 +721,24 @@ fun PlayerScreen(
                     Column(
                         modifier = Modifier
                             .fillMaxSize()
-                            .padding(bottom = innerPadding.calculateBottomPadding())
+                            .padding(bottom = innerPadding.calculateBottomPadding()),
+                        horizontalAlignment = Alignment.CenterHorizontally
                     ) {
-                        movableVideoSurface(
-                            Modifier
+                        Box(
+                            modifier = Modifier
                                 .fillMaxWidth()
                                 .background(Color.Black)
-                                .statusBarsPadding()
-                                .aspectRatio(16f / 9f),
-                            videoProps
-                        )
+                                .statusBarsPadding(),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            movableVideoSurface(
+                                Modifier
+                                    .widthIn(max = 920.dp)
+                                    .heightIn(max = (wideMaxHeight * 0.52f).coerceAtLeast(200.dp))
+                                    .aspectRatio(16f / 9f, matchHeightConstraintsFirst = false),
+                                videoProps
+                            )
+                        }
                         Box(
                             modifier = Modifier.fillMaxSize(),
                             contentAlignment = Alignment.TopCenter
