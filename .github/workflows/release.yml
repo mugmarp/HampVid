@@ -52,6 +52,29 @@ jobs:
       - name: Grant Gradle wrapper execute permission
         run: chmod +x gradlew
 
+      - name: Cache Robolectric Android framework artifacts
+        uses: actions/cache@v4
+        with:
+          path: ~/.m2/repository/org/robolectric
+          key: robolectric-android-all-15-12650502-i7
+
+      - name: Pre-fetch Robolectric Android SDK 35 artifact
+        run: |
+          DIR="$HOME/.m2/repository/org/robolectric/android-all-instrumented/15-robolectric-12650502-i7"
+          BASE="android-all-instrumented-15-robolectric-12650502-i7"
+          MIRROR="https://maven-central.storage-download.googleapis.com/maven2/org/robolectric/android-all-instrumented/15-robolectric-12650502-i7"
+          CENTRAL="https://repo1.maven.org/maven2/org/robolectric/android-all-instrumented/15-robolectric-12650502-i7"
+          mkdir -p "$DIR"
+          for art in pom jar; do
+            if [ ! -s "$DIR/$BASE.$art" ] || [ ! -s "$DIR/$BASE.$art.sha512" ] || ! echo "$(cat "$DIR/$BASE.$art.sha512")  $DIR/$BASE.$art" | sha512sum -c - >/dev/null 2>&1; then
+              curl -fSL --retry 5 --retry-delay 2 --retry-all-errors "$MIRROR/$BASE.$art.sha512" -o "$DIR/$BASE.$art.sha512" \
+                || curl -fSL --retry 5 --retry-delay 2 --retry-all-errors "$CENTRAL/$BASE.$art.sha512" -o "$DIR/$BASE.$art.sha512"
+              curl -fSL --retry 5 --retry-delay 2 --retry-all-errors "$MIRROR/$BASE.$art" -o "$DIR/$BASE.$art" \
+                || curl -fSL --retry 5 --retry-delay 2 --retry-all-errors "$CENTRAL/$BASE.$art" -o "$DIR/$BASE.$art"
+              echo "$(cat "$DIR/$BASE.$art.sha512")  $DIR/$BASE.$art" | sha512sum -c -
+            fi
+          done
+
       - name: Run deterministic JVM and Robolectric unit tests
         run: ./gradlew :app:testDebugUnitTest --no-daemon --stacktrace
 

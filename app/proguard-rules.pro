@@ -22,4 +22,5 @@
 -keep class * extends androidx.room.RoomDatabase
 -keep class com.hamp.vid.data.download.NativeDownloadService { *; }
 -keep class com.hamp.vid.data.download.DownloadControlReceiver { *; }
+-keep class androidx.credentials.playservices.** { *; }
 

@@ -217,4 +217,44 @@ class CloudSyncAndUiTest {
             db.close()
         }
     }
+
+    @Test
+    fun `LibraryRepository getSnapshotForCloudUpload includes metadata for liked-only and saved-only videos`() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val db = Room.inMemoryDatabaseBuilder(context, HampVidDatabase::class.java)
+            .allowMainThreadQueries()
+            .build()
+        try {
+            val repo = LibraryRepository(db.hampVidDao())
+
+            repo.toggleLike(
+                videoId = "likedOnlyVid",
+                meta = com.hamp.vid.data.db.LocalVideoMetadata(
+                    title = "Liked Only Title",
+                    channel = "Liked Channel",
+                    thumbnail = "https://img/liked.jpg"
+                ),
+                currentlyLiked = false
+            )
+            repo.toggleSave(
+                videoId = "savedOnlyVid",
+                meta = com.hamp.vid.data.db.LocalVideoMetadata(
+                    title = "Saved Only Title",
+                    channel = "Saved Channel",
+                    thumbnail = "https://img/saved.jpg"
+                ),
+                currentlySaved = false
+            )
+
+            val snapshot = repo.getSnapshotForCloudUpload()
+            assertTrue("likedOnlyVid" in snapshot.likedIds)
+            assertTrue("savedOnlyVid" in snapshot.savedIds)
+            assertEquals("Liked Only Title", snapshot.catalog["likedOnlyVid"]?.title)
+            assertEquals("Liked Channel", snapshot.catalog["likedOnlyVid"]?.channel)
+            assertEquals("Saved Only Title", snapshot.catalog["savedOnlyVid"]?.title)
+            assertEquals("Saved Channel", snapshot.catalog["savedOnlyVid"]?.channel)
+        } finally {
+            db.close()
+        }
+    }
 }

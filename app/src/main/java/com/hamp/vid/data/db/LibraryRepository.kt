@@ -72,12 +72,24 @@ class LibraryRepository(
 
     suspend fun getSnapshotForCloudUpload(): CloudUploadSnapshot {
         val hist = dao.getHistoryOnce()
-        val likes = dao.getLikesOnce().mapTo(HashSet()) { it.videoId }
-        val saves = dao.getSavesOnce().mapTo(HashSet()) { it.videoId }
+        val likeEntities = dao.getLikesOnce()
+        val saveEntities = dao.getSavesOnce()
+        val catalogEntities = dao.getVideoCatalogOnce()
+        val likes = likeEntities.mapTo(HashSet()) { it.videoId }
+        val saves = saveEntities.mapTo(HashSet()) { it.videoId }
         val pls = dao.getPlaylistsOnce()
         val subs = dao.getAllSubscriptionsOnce()
         val catalog = buildMap {
+            saveEntities.forEach {
+                if (it.title.isNotBlank()) put(it.videoId, LocalVideoMetadata(it.title, it.channel, it.thumbnail))
+            }
+            likeEntities.forEach {
+                if (it.title.isNotBlank()) put(it.videoId, LocalVideoMetadata(it.title, it.channel, it.thumbnail))
+            }
             hist.forEach {
+                if (it.title.isNotBlank()) put(it.videoId, LocalVideoMetadata(it.title, it.channel, it.thumbnail))
+            }
+            catalogEntities.forEach {
                 if (it.title.isNotBlank()) put(it.videoId, LocalVideoMetadata(it.title, it.channel, it.thumbnail))
             }
         }

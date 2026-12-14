@@ -106,6 +106,15 @@ fun ProfileScreen(
     ) { result ->
         viewModel.handleAuthorizationResult(result.data)
     }
+    val legacySignInLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        activity?.let { act ->
+            viewModel.handleLegacyGoogleSignInResult(act, result.data) { req ->
+                authLauncher.launch(req)
+            }
+        }
+    }
 
     var showSubscriptionsSheet by remember { mutableStateOf(false) }
     var unsubscribeTarget by remember { mutableStateOf<SubscriptionEntity?>(null) }
@@ -378,9 +387,11 @@ fun ProfileScreen(
                             Button(
                                 onClick = {
                                     activity?.let { act ->
-                                        viewModel.signInAndAuthorize(act) { req ->
-                                            authLauncher.launch(req)
-                                        }
+                                        viewModel.signInAndAuthorize(
+                                            activity = act,
+                                            onResolutionNeeded = { req -> authLauncher.launch(req) },
+                                            onLegacySignInNeeded = { intent -> legacySignInLauncher.launch(intent) }
+                                        )
                                     }
                                 },
                                 enabled = !authState.isAuthorizing && activity != null,

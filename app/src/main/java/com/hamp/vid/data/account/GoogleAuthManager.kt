@@ -14,9 +14,16 @@ import androidx.credentials.CustomCredential
 import androidx.credentials.GetCredentialRequest
 import androidx.credentials.exceptions.GetCredentialCancellationException
 import androidx.credentials.exceptions.GetCredentialException
+import androidx.credentials.exceptions.GetCredentialProviderConfigurationException
+import androidx.credentials.exceptions.GetCredentialUnsupportedException
 import androidx.credentials.exceptions.NoCredentialException
 import com.google.android.gms.auth.api.identity.AuthorizationRequest
 import com.google.android.gms.auth.api.identity.Identity
+import com.google.android.gms.auth.api.signin.GoogleSignIn
+import com.google.android.gms.auth.api.signin.GoogleSignInOptions
+import com.google.android.gms.auth.api.signin.GoogleSignInStatusCodes
+import com.google.android.gms.common.ConnectionResult
+import com.google.android.gms.common.GoogleApiAvailability
 import com.google.android.gms.common.api.ApiException
 import com.google.android.gms.common.api.Scope
 import com.google.android.gms.tasks.Task
@@ -274,7 +281,8 @@ class GoogleAuthManager(
 
     suspend fun signInAndAuthorize(
         activity: Activity,
-        onResolutionNeeded: (IntentSenderRequest) -> Unit
+        onResolutionNeeded: (IntentSenderRequest) -> Unit,
+        onLegacySignInNeeded: ((Intent) -> Unit)? = null
     ): Boolean {
         _state.update { it.copy(isAuthorizing = true, errorMessage = null, statusMessage = null) }
         val hostActivity = activity.findActivity() ?: run {
@@ -282,6 +290,24 @@ class GoogleAuthManager(
                 it.copy(
                     isAuthorizing = false,
                     errorMessage = "Unable to launch Google Sign-In without an Activity context."
+                )
+            }
+            return false
+        }
+        val gmsStatus = runCatching {
+            GoogleApiAvailability.getInstance().isGooglePlayServicesAvailable(hostActivity)
+        }.getOrDefault(ConnectionResult.SUCCESS)
+        if (gmsStatus in setOf(
+                ConnectionResult.SERVICE_MISSING,
+                ConnectionResult.SERVICE_DISABLED,
+                ConnectionResult.SERVICE_INVALID
+            )
+        ) {
+            val gmsLabel = GoogleApiAvailability.getInstance().getErrorString(gmsStatus)
+            _state.update {
+                it.copy(
+                    isAuthorizing = false,
+                    errorMessage = "Google Play Services is unavailable on this device ($gmsLabel). Anonymous local mode remains active."
                 )
             }
             return false
@@ -314,24 +340,12 @@ class GoogleAuthManager(
             val cred = response.credential
             if (cred is CustomCredential && cred.type == GoogleIdTokenCredential.TYPE_GOOGLE_ID_TOKEN_CREDENTIAL) {
                 val googleCred = GoogleIdTokenCredential.createFrom(cred.data)
-                val fbUser = firebaseAuth?.signInWithCredential(
-                    GoogleAuthProvider.getCredential(googleCred.idToken, null)
-                )?.await()?.user
-                val email = fbUser?.email ?: googleCred.id
-                val name = fbUser?.displayName ?: googleCred.displayName ?: googleCred.givenName ?: email
-                val avatar = fbUser?.photoUrl?.toString() ?: googleCred.profilePictureUri?.toString()
-                persistProfile(signedIn = true, email = email, displayName = name, avatarUrl = avatar)
-                _cloudSessionActive.value = fbUser != null
-                _state.update {
-                    it.copy(
-                        isSignedIn = true,
-                        firebaseUid = fbUser?.uid,
-                        email = email,
-                        displayName = name,
-                        avatarUrl = avatar,
-                        statusMessage = "Signed in as $email. Cloud sync active."
-                    )
-                }
+                completeFirebaseSignInWithIdToken(
+                    idToken = googleCred.idToken,
+                    fallbackEmail = googleCred.id,
+                    fallbackName = googleCred.displayName ?: googleCred.givenName,
+                    fallbackAvatar = googleCred.profilePictureUri?.toString()
+                )
             } else {
                 _state.update {
                     it.copy(
@@ -355,6 +369,30 @@ class GoogleAuthManager(
                 it.copy(
                     isAuthorizing = false,
                     errorMessage = "No Google account found on this device. Add one in Android Settings or keep using local mode."
+                )
+            }
+            return false
+        } catch (err: GetCredentialProviderConfigurationException) {
+            Log.w("Auth", "CredentialManager provider unavailable, attempting Play Services fallback", err)
+            if (launchLegacyGoogleSignIn(hostActivity, clientId, onLegacySignInNeeded)) {
+                return false
+            }
+            _state.update {
+                it.copy(
+                    isAuthorizing = false,
+                    errorMessage = formatProviderUnavailableMessage(gmsStatus, err)
+                )
+            }
+            return false
+        } catch (err: GetCredentialUnsupportedException) {
+            Log.w("Auth", "CredentialManager unsupported on device, attempting Play Services fallback", err)
+            if (launchLegacyGoogleSignIn(hostActivity, clientId, onLegacySignInNeeded)) {
+                return false
+            }
+            _state.update {
+                it.copy(
+                    isAuthorizing = false,
+                    errorMessage = formatProviderUnavailableMessage(gmsStatus, err)
                 )
             }
             return false
@@ -382,6 +420,114 @@ class GoogleAuthManager(
         }
 
         return authorizeYouTubeScopes(hostActivity, onResolutionNeeded)
+    }
+
+    suspend fun handleLegacyGoogleSignInResult(
+        activity: Activity,
+        data: Intent?,
+        onResolutionNeeded: (IntentSenderRequest) -> Unit
+    ): Boolean {
+        val hostActivity = activity.findActivity()
+        return try {
+            val task = GoogleSignIn.getSignedInAccountFromIntent(data)
+            val account = task.getResult(ApiException::class.java)
+            val idToken = account?.idToken?.takeIf { it.isNotBlank() }
+                ?: throw IllegalStateException("Google Sign-In did not return an ID token for Firebase.")
+            completeFirebaseSignInWithIdToken(
+                idToken = idToken,
+                fallbackEmail = account.email,
+                fallbackName = account.displayName ?: account.givenName,
+                fallbackAvatar = account.photoUrl?.toString()
+            )
+            if (hostActivity != null) {
+                authorizeYouTubeScopes(hostActivity, onResolutionNeeded)
+            } else {
+                _state.update { it.copy(isAuthorizing = false) }
+                false
+            }
+        } catch (err: ApiException) {
+            val message = when (err.statusCode) {
+                GoogleSignInStatusCodes.SIGN_IN_CANCELLED, 16 ->
+                    "Google Sign-In was cancelled. Anonymous local mode remains active."
+                GoogleSignInStatusCodes.DEVELOPER_ERROR ->
+                    "Google Sign-In configuration mismatch (code 10). Check app signing SHA-1 in Firebase Console."
+                GoogleSignInStatusCodes.SERVICE_VERSION_UPDATE_REQUIRED ->
+                    "Google Play Services requires an update on this device for Google Sign-In."
+                else ->
+                    "Google Sign-In failed on this device (code ${err.statusCode})."
+            }
+            _state.update { it.copy(isAuthorizing = false, errorMessage = message) }
+            false
+        } catch (err: CancellationException) {
+            throw err
+        } catch (err: Exception) {
+            _state.update {
+                it.copy(
+                    isAuthorizing = false,
+                    errorMessage = err.message ?: "Google Sign-In failed."
+                )
+            }
+            false
+        }
+    }
+
+    private suspend fun completeFirebaseSignInWithIdToken(
+        idToken: String,
+        fallbackEmail: String?,
+        fallbackName: String?,
+        fallbackAvatar: String?
+    ) {
+        val fbUser = firebaseAuth?.signInWithCredential(
+            GoogleAuthProvider.getCredential(idToken, null)
+        )?.await()?.user
+        val email = fbUser?.email ?: fallbackEmail
+        val name = fbUser?.displayName ?: fallbackName ?: email
+        val avatar = fbUser?.photoUrl?.toString() ?: fallbackAvatar
+        persistProfile(signedIn = true, email = email, displayName = name, avatarUrl = avatar)
+        _cloudSessionActive.value = fbUser != null
+        _state.update {
+            it.copy(
+                isSignedIn = true,
+                firebaseUid = fbUser?.uid,
+                email = email,
+                displayName = name,
+                avatarUrl = avatar,
+                statusMessage = if (email != null) "Signed in as $email. Cloud sync active." else "Signed in. Cloud sync active.",
+                errorMessage = null
+            )
+        }
+    }
+
+    private fun launchLegacyGoogleSignIn(
+        activity: Activity,
+        clientId: String,
+        onLegacySignInNeeded: ((Intent) -> Unit)?
+    ): Boolean {
+        if (onLegacySignInNeeded == null) return false
+        return runCatching {
+            val gso = GoogleSignInOptions.Builder(GoogleSignInOptions.DEFAULT_SIGN_IN)
+                .requestIdToken(clientId)
+                .requestEmail()
+                .requestProfile()
+                .build()
+            val signInIntent = GoogleSignIn.getClient(activity, gso).signInIntent
+            onLegacySignInNeeded(signInIntent)
+            true
+        }.getOrElse { err ->
+            Log.w("Auth", "Failed to build legacy GoogleSignIn intent", err)
+            false
+        }
+    }
+
+    private fun formatProviderUnavailableMessage(gmsStatus: Int, err: GetCredentialException): String {
+        return if (gmsStatus != ConnectionResult.SUCCESS) {
+            val gmsLabel = GoogleApiAvailability.getInstance().getErrorString(gmsStatus)
+            "Google Play Services on this device cannot handle Sign-In ($gmsLabel). Update Google Play Services or continue in local mode."
+        } else {
+            err.errorMessage?.toString()
+                ?: err.message
+                ?: "No Google credential provider is active on this device."
+        }
     }
 
     suspend fun authorizeYouTubeScopes(
@@ -593,6 +739,10 @@ class GoogleAuthManager(
                     CredentialManager.create(appContext).clearCredentialState(ClearCredentialStateRequest())
                 } catch (e: Exception) {
                     Log.w("Auth", "Failed to clear credential state: ${e.message}")
+                }
+                runCatching {
+                    val gso = GoogleSignInOptions.Builder(GoogleSignInOptions.DEFAULT_SIGN_IN).build()
+                    GoogleSignIn.getClient(appContext, gso).signOut().await()
                 }
             }
             firebaseAuth?.signOut()

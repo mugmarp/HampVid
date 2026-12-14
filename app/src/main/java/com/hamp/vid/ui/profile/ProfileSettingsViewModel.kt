@@ -42,10 +42,32 @@ class ProfileSettingsViewModel(
 
     fun signInAndAuthorize(
         activity: Activity,
+        onResolutionNeeded: (IntentSenderRequest) -> Unit,
+        onLegacySignInNeeded: ((Intent) -> Unit)? = null
+    ) {
+        viewModelScope.launch {
+            val authorized = youTubeSyncRepository.authManager.signInAndAuthorize(
+                activity = activity,
+                onResolutionNeeded = onResolutionNeeded,
+                onLegacySignInNeeded = onLegacySignInNeeded
+            )
+            if (authorized) {
+                youTubeSyncRepository.syncAll()
+            }
+        }
+    }
+
+    fun handleLegacyGoogleSignInResult(
+        activity: Activity,
+        data: Intent?,
         onResolutionNeeded: (IntentSenderRequest) -> Unit
     ) {
         viewModelScope.launch {
-            val authorized = youTubeSyncRepository.authManager.signInAndAuthorize(activity, onResolutionNeeded)
+            val authorized = youTubeSyncRepository.authManager.handleLegacyGoogleSignInResult(
+                activity = activity,
+                data = data,
+                onResolutionNeeded = onResolutionNeeded
+            )
             if (authorized) {
                 youTubeSyncRepository.syncAll()
             }

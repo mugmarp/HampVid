@@ -144,6 +144,9 @@ interface HampVidDao {
     @Query("SELECT * FROM video_catalog")
     fun observeVideoCatalog(): Flow<List<VideoCatalogEntity>>
 
+    @Query("SELECT * FROM video_catalog")
+    suspend fun getVideoCatalogOnce(): List<VideoCatalogEntity>
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertVideoCatalog(entry: VideoCatalogEntity)
 

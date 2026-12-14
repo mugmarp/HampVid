@@ -6,6 +6,7 @@ import android.content.ContextWrapper
 import android.content.pm.ActivityInfo
 import android.media.AudioManager
 import android.net.Uri
+import android.view.LayoutInflater
 import android.view.ViewGroup
 import android.view.WindowManager
 import androidx.activity.compose.BackHandler
@@ -120,13 +121,17 @@ import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.exoplayer.DefaultRenderersFactory
+import androidx.media3.exoplayer.ExoPlaybackException
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.source.MergingMediaSource
 import androidx.media3.session.MediaSession
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import coil.compose.AsyncImage
+import com.hamp.vid.R
 import com.hamp.vid.domain.LiveState
 import com.hamp.vid.domain.LiveVideo
 import com.hamp.vid.domain.MediaSelection
@@ -140,6 +145,7 @@ private data class VideoContainerProps(
     val state: PlayerUiState,
     val activeSource: PlaybackSource?,
     val exoPlayer: ExoPlayer,
+    val useCompatibilityRenderer: Boolean,
     val activity: Activity?,
     val audioManager: AudioManager?,
     val posterVisible: Boolean,
@@ -194,12 +200,36 @@ fun PlayerScreen(
     val snackbarHostState = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
 
-    val exoPlayer = remember(context) {
+    var useCompatibilityRenderer by remember(state.videoId) { mutableStateOf(false) }
+
+    val exoPlayer = remember(context, useCompatibilityRenderer) {
         val audioAttributes = AudioAttributes.Builder()
             .setUsage(C.USAGE_MEDIA)
             .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
             .build()
-        ExoPlayer.Builder(context)
+        val renderersFactory = DefaultRenderersFactory(context)
+            .setEnableDecoderFallback(true)
+            .apply {
+                if (useCompatibilityRenderer) {
+                    setMediaCodecSelector(
+                        MediaCodecSelector { mimeType, requiresSecureDecoder, requiresTunnelingDecoder ->
+                            val infos = MediaCodecSelector.DEFAULT.getDecoderInfos(
+                                mimeType,
+                                requiresSecureDecoder,
+                                requiresTunnelingDecoder
+                            )
+                            if (mimeType.startsWith("video/")) {
+                                val software = infos.filter { it.softwareOnly }
+                                val others = infos.filterNot { it.softwareOnly }
+                                software + others
+                            } else {
+                                infos
+                            }
+                        }
+                    )
+                }
+            }
+        ExoPlayer.Builder(context, renderersFactory)
             .setAudioAttributes(audioAttributes, true)
             .setHandleAudioBecomingNoisy(true)
             .build()
@@ -344,6 +374,10 @@ fun PlayerScreen(
                 }
                 isPlaying = false
                 isBuffering = false
+                if (!useCompatibilityRenderer && isVideoRendererOrCodecError(error)) {
+                    useCompatibilityRenderer = true
+                    return
+                }
                 viewModel.onPlaybackFailed(error.localizedMessage ?: error.errorCodeName)
             }
         }
@@ -410,9 +444,9 @@ fun PlayerScreen(
             .build()
     }
 
-    // Load media source whenever activeSource changes
+    // Load media source whenever activeSource or active exoPlayer instance changes
     val activeSource = state.activeSource
-    LaunchedEffect(activeSource?.uri, activeSource?.audioUri) {
+    LaunchedEffect(exoPlayer, activeSource?.uri, activeSource?.audioUri) {
         if (activeSource == null) return@LaunchedEffect
         isScrubbing = false
         posterVisible = true
@@ -525,6 +559,7 @@ fun PlayerScreen(
         state = state,
         activeSource = activeSource,
         exoPlayer = exoPlayer,
+        useCompatibilityRenderer = useCompatibilityRenderer,
         activity = activity,
         audioManager = audioManager,
         posterVisible = posterVisible,
@@ -854,26 +889,45 @@ private fun PlayerVideoContainer(
         val showNativeVideo = activeSource != null && state.playbackError == null
 
         if (showNativeVideo) {
-            AndroidView(
-                factory = { ctx ->
-                    PlayerView(ctx).apply {
-                        useController = false
-                        player = exoPlayer
-                        layoutParams = ViewGroup.LayoutParams(
-                            ViewGroup.LayoutParams.MATCH_PARENT,
-                            ViewGroup.LayoutParams.MATCH_PARENT
-                        )
-                    }
-                },
-                update = { view ->
-                    view.resizeMode = if (state.fillScreen) {
-                        AspectRatioFrameLayout.RESIZE_MODE_ZOOM
-                    } else {
-                        AspectRatioFrameLayout.RESIZE_MODE_FIT
-                    }
-                },
-                modifier = Modifier.fillMaxSize()
-            )
+            androidx.compose.runtime.key(props.useCompatibilityRenderer, exoPlayer) {
+                AndroidView(
+                    factory = { ctx ->
+                        val view = if (props.useCompatibilityRenderer) {
+                            LayoutInflater.from(ctx).inflate(
+                                R.layout.hampvid_texture_player_view,
+                                null,
+                                false
+                            ) as PlayerView
+                        } else {
+                            PlayerView(ctx).apply {
+                                useController = false
+                            }
+                        }
+                        view.apply {
+                            useController = false
+                            player = exoPlayer
+                            layoutParams = ViewGroup.LayoutParams(
+                                ViewGroup.LayoutParams.MATCH_PARENT,
+                                ViewGroup.LayoutParams.MATCH_PARENT
+                            )
+                        }
+                    },
+                    update = { view ->
+                        if (view.player !== exoPlayer) {
+                            view.player = exoPlayer
+                        }
+                        view.resizeMode = if (state.fillScreen) {
+                            AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+                        } else {
+                            AspectRatioFrameLayout.RESIZE_MODE_FIT
+                        }
+                    },
+                    onRelease = { view ->
+                        view.player = null
+                    },
+                    modifier = Modifier.fillMaxSize()
+                )
+            }
         }
 
         if ((!showNativeVideo || props.posterVisible) && state.thumbnail.isNotBlank()) {
@@ -1301,4 +1355,28 @@ private tailrec fun Context.findActivity(): Activity? = when (this) {
     is Activity -> this
     is ContextWrapper -> baseContext.findActivity()
     else -> null
+}
+
+@OptIn(UnstableApi::class)
+private fun isVideoRendererOrCodecError(error: PlaybackException): Boolean {
+    if ((error as? ExoPlaybackException)?.type == ExoPlaybackException.TYPE_RENDERER) {
+        return true
+    }
+    if (error.errorCode in setOf(
+            PlaybackException.ERROR_CODE_DECODER_INIT_FAILED,
+            PlaybackException.ERROR_CODE_DECODER_QUERY_FAILED,
+            PlaybackException.ERROR_CODE_DECODING_FAILED,
+            PlaybackException.ERROR_CODE_DECODING_FORMAT_EXCEEDS_CAPABILITIES,
+            PlaybackException.ERROR_CODE_DECODING_FORMAT_UNSUPPORTED,
+            PlaybackException.ERROR_CODE_VIDEO_FRAME_PROCESSOR_INIT_FAILED,
+            PlaybackException.ERROR_CODE_VIDEO_FRAME_PROCESSING_FAILED
+        )
+    ) {
+        return true
+    }
+    val msg = generateSequence<Throwable>(error) { it.cause }
+        .mapNotNull { it.message }
+        .joinToString(" ")
+    return msg.contains("MediaCodec", ignoreCase = true) ||
+        msg.contains("VideoRenderer", ignoreCase = true)
 }
