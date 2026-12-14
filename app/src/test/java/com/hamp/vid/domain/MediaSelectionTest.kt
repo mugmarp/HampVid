@@ -427,4 +427,59 @@ class MediaSelectionTest {
         assertFalse(selection!!.requiresMux)
         assertEquals("18", selection.source.formatId)
     }
+
+    @Test
+    fun `selectPlaybackCandidates with preferSafeAvc prioritizes 720p H264 over 1080p VP9 AV1 and HLS`() {
+        val hls = src(
+            uri = "https://cdn.example.com/master.m3u8",
+            type = ContentType.HLS,
+            mime = "application/x-mpegURL",
+            formatId = "hls"
+        )
+        val adaptive1080Vp9 = src(
+            uri = "https://cdn.example.com/v1080_vp9.webm",
+            type = ContentType.ADAPTIVE_VIDEO,
+            container = MediaContainer.WEBM,
+            mime = "video/webm",
+            codecs = listOf("vp9"),
+            height = 1080,
+            bitrate = 3_500_000L,
+            formatId = "248"
+        )
+        val adaptive720Avc = src(
+            uri = "https://cdn.example.com/v720_avc.mp4",
+            type = ContentType.ADAPTIVE_VIDEO,
+            codecs = listOf("avc1.4d401f"),
+            height = 720,
+            bitrate = 1_800_000L,
+            formatId = "136"
+        )
+        val progressive360 = src(
+            uri = "https://cdn.example.com/prog360.mp4",
+            type = ContentType.PROGRESSIVE,
+            codecs = listOf("avc1.42001e"),
+            height = 360,
+            bitrate = 500_000L,
+            formatId = "18"
+        )
+        val mp4Audio = src(
+            uri = "https://cdn.example.com/audio.m4a",
+            type = ContentType.AUDIO,
+            mime = "audio/mp4",
+            codecs = listOf("mp4a.40.2"),
+            bitrate = 128_000L,
+            formatId = "140"
+        )
+
+        val safeRanked = MediaSelection.selectPlaybackCandidates(
+            sources = listOf(hls, adaptive1080Vp9, progressive360, adaptive720Avc, mp4Audio),
+            now = now,
+            preferSafeAvc = true
+        )
+
+        assertEquals("136", safeRanked[0].formatId)
+        assertEquals("18", safeRanked[1].formatId)
+        assertEquals("248", safeRanked[2].formatId)
+        assertEquals("hls", safeRanked[3].formatId)
+    }
 }

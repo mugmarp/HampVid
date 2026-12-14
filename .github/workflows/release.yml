@@ -13,7 +13,7 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       - name: Set up JDK 17
         uses: actions/setup-java@v5
@@ -53,7 +53,7 @@ jobs:
         run: chmod +x gradlew
 
       - name: Cache Robolectric Android framework artifacts
-        uses: actions/cache@v4
+        uses: actions/cache@v5
         with:
           path: ~/.m2/repository/org/robolectric
           key: robolectric-android-all-15-12650502-i7
@@ -104,7 +104,7 @@ jobs:
           rm -f "$RUNNER_TEMP/hampvid-release.jks"
 
       - name: Upload signed Release APK artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: hampvid-release-signed-apk
           path: dist/hampvid-release-signed.apk

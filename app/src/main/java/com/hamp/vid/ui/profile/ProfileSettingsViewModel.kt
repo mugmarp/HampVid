@@ -12,10 +12,18 @@ import com.hamp.vid.data.db.LibraryRepository
 import com.hamp.vid.data.db.PlaylistModel
 import com.hamp.vid.data.db.SubscriptionEntity
 import com.hamp.vid.data.download.DownloadRepository
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+
+sealed class ClearAllDataState {
+    data object Idle : ClearAllDataState()
+    data object InProgress : ClearAllDataState()
+    data class CloudDeleteFailed(val message: String) : ClearAllDataState()
+}
 
 class ProfileSettingsViewModel(
     private val libraryRepository: LibraryRepository,
@@ -24,6 +32,9 @@ class ProfileSettingsViewModel(
 ) : ViewModel() {
 
     val authState: StateFlow<GoogleAuthState> = youTubeSyncRepository.authManager.state
+
+    private val _clearAllState = MutableStateFlow<ClearAllDataState>(ClearAllDataState.Idle)
+    val clearAllState: StateFlow<ClearAllDataState> = _clearAllState.asStateFlow()
 
     val history: StateFlow<List<HistoryEntity>> = libraryRepository.history
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
@@ -58,13 +69,15 @@ class ProfileSettingsViewModel(
     }
 
     fun handleLegacyGoogleSignInResult(
-        activity: Activity,
+        activity: Activity?,
+        resultCode: Int,
         data: Intent?,
         onResolutionNeeded: (IntentSenderRequest) -> Unit
     ) {
         viewModelScope.launch {
             val authorized = youTubeSyncRepository.authManager.handleLegacyGoogleSignInResult(
                 activity = activity,
+                resultCode = resultCode,
                 data = data,
                 onResolutionNeeded = onResolutionNeeded
             )
@@ -93,6 +106,10 @@ class ProfileSettingsViewModel(
                 youTubeSyncRepository.syncAll()
             }
         }
+    }
+
+    fun dismissAuthNotice() {
+        youTubeSyncRepository.authManager.dismissNotice()
     }
 
     fun syncNow() {
@@ -124,11 +141,31 @@ class ProfileSettingsViewModel(
         }
     }
 
-    fun clearAllLocalData() {
+    fun clearAllLocalData(localOnlyFallback: Boolean = false) {
+        if (_clearAllState.value is ClearAllDataState.InProgress) return
         viewModelScope.launch {
-            youTubeSyncRepository.clearAllCloudAndLocalData()
-            downloadRepository.clearAllDownloads()
-            libraryRepository.resetAllLocalData()
+            _clearAllState.value = ClearAllDataState.InProgress
+            if (localOnlyFallback) {
+                youTubeSyncRepository.signOutAndClearRemoteCache()
+                downloadRepository.clearAllDownloads()
+                libraryRepository.resetAllLocalData()
+                _clearAllState.value = ClearAllDataState.Idle
+                return@launch
+            }
+            val result = youTubeSyncRepository.clearAllCloudAndLocalData()
+            result.onSuccess {
+                downloadRepository.clearAllDownloads()
+                libraryRepository.resetAllLocalData()
+                _clearAllState.value = ClearAllDataState.Idle
+            }.onFailure { err ->
+                _clearAllState.value = ClearAllDataState.CloudDeleteFailed(
+                    err.message ?: "Could not reach Cloud Backup to remove remote data."
+                )
+            }
         }
+    }
+
+    fun dismissClearAllFailure() {
+        _clearAllState.value = ClearAllDataState.Idle
     }
 }

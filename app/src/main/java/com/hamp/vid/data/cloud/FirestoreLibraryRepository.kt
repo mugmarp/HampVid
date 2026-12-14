@@ -535,9 +535,12 @@ class FirestoreLibraryRepository(
             return Result.failure(e)
         }
         val historyById = history.associateBy { it.videoId }
-        val allVideoIds = (historyById.keys + likedIds + savedIds).take(50)
+        val orderedRecentHistoryIds = history.sortedByDescending { it.lastWatchedAt }.map { it.videoId }
+        val allVideoIds = (likedIds + savedIds + orderedRecentHistoryIds)
+            .filter { it.isNotBlank() }
+            .distinct()
+            .take(50)
         for (vid in allVideoIds) {
-            if (vid.isBlank()) continue
             val docId = FirestoreDocIds.safeDocId(vid)
             val hist = historyById[vid]
             val meta = catalog[vid]
@@ -550,7 +553,8 @@ class FirestoreLibraryRepository(
             val watchedMs = hist?.lastWatchedAt?.coerceAtLeast(0L) ?: 0L
             val docRef = db.collection("users").document(uid).collection("libraryItems").document(docId)
             try {
-                if (!docRef.get().await().exists()) {
+                val existing = docRef.get().await()
+                if (!existing.exists()) {
                     val nowMs = System.currentTimeMillis()
                     val createPayload = mutableMapOf<String, Any?>(
                         "userId" to uid,
@@ -568,11 +572,43 @@ class FirestoreLibraryRepository(
                         "updatedAt" to FieldValue.serverTimestamp()
                     ).filterValues { it != null }
                     docRef.set(createPayload).await()
+                } else {
+                    val existingLiked = existing.getBoolean("liked") ?: false
+                    val existingSaved = existing.getBoolean("saved") ?: false
+                    val existingWatchedMs = existing.getLong("lastWatchedAtMs") ?: 0L
+                    val mergedLiked = existingLiked || liked
+                    val mergedSaved = existingSaved || saved
+                    val useLocalProgress = watchedMs > existingWatchedMs
+                    if (mergedLiked != existingLiked || mergedSaved != existingSaved || useLocalProgress) {
+                        val nowMs = System.currentTimeMillis()
+                        val existingTitle = existing.getString("title").orEmpty()
+                        val existingChannel = existing.getString("channel").orEmpty()
+                        val existingThumb = existing.getString("thumbnail").orEmpty()
+                        val updatePayload = mutableMapOf<String, Any?>(
+                            "title" to title.ifBlank { existingTitle }.take(240),
+                            "channel" to channel.ifBlank { existingChannel }.take(160),
+                            "thumbnail" to thumbnail.ifBlank { existingThumb }.take(512),
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                        if (mergedLiked != existingLiked) {
+                            updatePayload["liked"] = true
+                            updatePayload["likedAtMs"] = nowMs
+                        }
+                        if (mergedSaved != existingSaved) {
+                            updatePayload["saved"] = true
+                            updatePayload["savedAtMs"] = nowMs
+                        }
+                        if (useLocalProgress) {
+                            updatePayload["watchProgress"] = progress
+                            updatePayload["lastWatchedAtMs"] = watchedMs
+                        }
+                        docRef.update(updatePayload.filterValues { it != null }).await()
+                    }
                 }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                handleFirestoreError(e, OperationType.CREATE, docRef.path, auth)
+                handleFirestoreError(e, OperationType.WRITE, docRef.path, auth)
                 return Result.failure(e)
             }
         }

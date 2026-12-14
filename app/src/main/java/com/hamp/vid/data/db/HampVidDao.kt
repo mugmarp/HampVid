@@ -15,6 +15,9 @@ interface HampVidDao {
     @Query("SELECT * FROM history ORDER BY lastWatchedAt DESC LIMIT 100")
     suspend fun getHistoryOnce(): List<HistoryEntity>
 
+    @Query("SELECT * FROM history WHERE videoId = :videoId LIMIT 1")
+    suspend fun getHistoryByVideoId(videoId: String): HistoryEntity?
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertHistory(item: HistoryEntity)
 
@@ -77,6 +80,16 @@ interface HampVidDao {
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertPlaylists(playlists: List<PlaylistEntity>)
+
+    @Query("UPDATE playlists SET name = :name, isPrivate = :isPrivate, source = :source, remoteId = :remoteId, syncedAt = :syncedAt WHERE id = :playlistId")
+    suspend fun updatePlaylistMetadata(
+        playlistId: String,
+        name: String,
+        isPrivate: Boolean,
+        source: String,
+        remoteId: String?,
+        syncedAt: Long?
+    )
 
     @Query("UPDATE playlists SET remoteId = :remoteId, syncedAt = :syncedAt WHERE id = :playlistId")
     suspend fun setPlaylistRemoteId(playlistId: String, remoteId: String, syncedAt: Long)

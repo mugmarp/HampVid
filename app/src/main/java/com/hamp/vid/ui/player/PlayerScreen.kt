@@ -201,6 +201,17 @@ fun PlayerScreen(
     val scope = rememberCoroutineScope()
 
     var useCompatibilityRenderer by remember(state.videoId) { mutableStateOf(false) }
+    var isPlaying by remember { mutableStateOf(false) }
+    var isBuffering by remember { mutableStateOf(false) }
+    var currentPositionMs by remember { mutableLongStateOf(viewModel.savedPositionMs) }
+    var durationMs by remember { mutableLongStateOf(0L) }
+    var isScrubbing by remember { mutableStateOf(false) }
+    var scrubPositionMs by remember { mutableLongStateOf(0L) }
+    var posterVisible by remember { mutableStateOf(true) }
+    var showControls by remember { mutableStateOf(true) }
+    var shouldAutoPlay by remember { mutableStateOf(viewModel.savedAutoPlay) }
+    var pendingRestorePositionMs by remember { mutableLongStateOf(viewModel.savedPositionMs) }
+    var restorePending by remember { mutableStateOf(viewModel.savedPositionMs > 0L) }
 
     val exoPlayer = remember(context, useCompatibilityRenderer) {
         val audioAttributes = AudioAttributes.Builder()
@@ -234,21 +245,9 @@ fun PlayerScreen(
             .setHandleAudioBecomingNoisy(true)
             .build()
             .apply {
-                playWhenReady = viewModel.savedAutoPlay
+                playWhenReady = shouldAutoPlay
             }
     }
-
-    var isPlaying by remember { mutableStateOf(false) }
-    var isBuffering by remember { mutableStateOf(false) }
-    var currentPositionMs by remember { mutableLongStateOf(viewModel.savedPositionMs) }
-    var durationMs by remember { mutableLongStateOf(0L) }
-    var isScrubbing by remember { mutableStateOf(false) }
-    var scrubPositionMs by remember { mutableLongStateOf(0L) }
-    var posterVisible by remember { mutableStateOf(true) }
-    var showControls by remember { mutableStateOf(true) }
-    var shouldAutoPlay by remember { mutableStateOf(viewModel.savedAutoPlay) }
-    var pendingRestorePositionMs by remember { mutableLongStateOf(viewModel.savedPositionMs) }
-    var restorePending by remember { mutableStateOf(viewModel.savedPositionMs > 0L) }
 
     val currentPlaybackSpeed by rememberUpdatedState(state.playbackSpeed)
     val currentIsScrubbing by rememberUpdatedState(isScrubbing)
@@ -374,7 +373,8 @@ fun PlayerScreen(
                 }
                 isPlaying = false
                 isBuffering = false
-                if (!useCompatibilityRenderer && isVideoRendererOrCodecError(error)) {
+                if (!useCompatibilityRenderer && isVideoRendererOrCodecError(error, posterVisible)) {
+                    viewModel.switchToSafeAvcFallback()
                     useCompatibilityRenderer = true
                     return
                 }
@@ -1358,9 +1358,15 @@ private tailrec fun Context.findActivity(): Activity? = when (this) {
 }
 
 @OptIn(UnstableApi::class)
-private fun isVideoRendererOrCodecError(error: PlaybackException): Boolean {
-    if ((error as? ExoPlaybackException)?.type == ExoPlaybackException.TYPE_RENDERER) {
-        return true
+private fun isVideoRendererOrCodecError(
+    error: PlaybackException,
+    beforeFirstFrame: Boolean
+): Boolean {
+    val exoErr = error as? ExoPlaybackException
+    if (exoErr?.type == ExoPlaybackException.TYPE_RENDERER) {
+        val isAudioRenderer = exoErr.rendererName?.contains("Audio", ignoreCase = true) == true ||
+            exoErr.rendererFormat?.sampleMimeType?.startsWith("audio/", ignoreCase = true) == true
+        if (!isAudioRenderer) return true
     }
     if (error.errorCode in setOf(
             PlaybackException.ERROR_CODE_DECODER_INIT_FAILED,
@@ -1377,6 +1383,18 @@ private fun isVideoRendererOrCodecError(error: PlaybackException): Boolean {
     val msg = generateSequence<Throwable>(error) { it.cause }
         .mapNotNull { it.message }
         .joinToString(" ")
-    return msg.contains("MediaCodec", ignoreCase = true) ||
-        msg.contains("VideoRenderer", ignoreCase = true)
+    val hasCodecHints = msg.contains("MediaCodec", ignoreCase = true) ||
+        msg.contains("VideoRenderer", ignoreCase = true) ||
+        msg.contains("OMX", ignoreCase = true) ||
+        msg.contains("decoder", ignoreCase = true) ||
+        msg.contains("codec", ignoreCase = true) ||
+        msg.contains("surface", ignoreCase = true) ||
+        msg.contains("egl", ignoreCase = true)
+    if (hasCodecHints) return true
+    if (beforeFirstFrame && (error.errorCode == PlaybackException.ERROR_CODE_TIMEOUT ||
+            error.errorCode == PlaybackException.ERROR_CODE_UNSPECIFIED)
+    ) {
+        return true
+    }
+    return false
 }

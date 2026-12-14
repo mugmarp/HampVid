@@ -603,8 +603,12 @@ class YouTubeSyncRepository(
         }
     }
 
-    suspend fun clearAllCloudAndLocalData() {
-        cloudSync?.clearAllCloudDataForUser()
+    suspend fun clearAllCloudAndLocalData(): Result<Unit> {
+        val cloudResult = cloudSync?.clearAllCloudDataForUser() ?: Result.success(Unit)
+        if (cloudResult.isFailure) {
+            return cloudResult
+        }
         signOutAndClearRemoteCache()
+        return Result.success(Unit)
     }
 }

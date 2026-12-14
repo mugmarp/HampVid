@@ -29,6 +29,7 @@ import kotlinx.coroutines.runBlocking
 import okhttp3.OkHttpClient
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -253,6 +254,105 @@ class CloudSyncAndUiTest {
             assertEquals("Liked Channel", snapshot.catalog["likedOnlyVid"]?.channel)
             assertEquals("Saved Only Title", snapshot.catalog["savedOnlyVid"]?.title)
             assertEquals("Saved Channel", snapshot.catalog["savedOnlyVid"]?.channel)
+        } finally {
+            db.close()
+        }
+    }
+
+    @Test
+    fun `LibraryRepository recordHistory preserves existing progress when progress is null`() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val db = Room.inMemoryDatabaseBuilder(context, HampVidDatabase::class.java)
+            .allowMainThreadQueries()
+            .build()
+        try {
+            val repo = LibraryRepository(db.hampVidDao())
+            repo.recordHistory(
+                videoId = "vidResume",
+                meta = com.hamp.vid.data.db.LocalVideoMetadata("Initial Title", "Ch", "https://img/1.jpg"),
+                progress = 0.65f
+            )
+
+            // Reopening the video passes progress = null
+            repo.recordHistory(
+                videoId = "vidResume",
+                meta = com.hamp.vid.data.db.LocalVideoMetadata("Updated Title", "Ch", "https://img/1.jpg"),
+                progress = null
+            )
+
+            val saved = repo.history.first().first { it.videoId == "vidResume" }
+            assertEquals(0.65f, saved.progress, 0.001f)
+            assertEquals("Updated Title", saved.title)
+        } finally {
+            db.close()
+        }
+    }
+
+    @Test
+    fun `LibraryRepository mergePlaylistsFromCloud updates metadata without wiping items and mergeSubscriptionsFromCloud updates provenance`() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val db = Room.inMemoryDatabaseBuilder(context, HampVidDatabase::class.java)
+            .allowMainThreadQueries()
+            .build()
+        try {
+            val repo = LibraryRepository(db.hampVidDao())
+            val plId = repo.createPlaylist("Old Name")!!
+            repo.addVideoToPlaylist(
+                playlistId = plId,
+                videoId = "vidLocalKeep",
+                meta = com.hamp.vid.data.db.LocalVideoMetadata("Kept Video", "Ch", "")
+            )
+
+            repo.mergePlaylistsFromCloud(
+                listOf(
+                    CloudPlaylistRecord(
+                        id = plId,
+                        name = "Renamed From Cloud",
+                        privateOnly = false,
+                        source = "youtube",
+                        remoteId = "PLremoteUpdated",
+                        videoIds = listOf("vidCloudAdded"),
+                        createdAtMs = 1_000L,
+                        syncedAtMs = 9_000L
+                    )
+                )
+            )
+
+            val pl = repo.playlists.first().first { it.id == plId }
+            assertEquals("Renamed From Cloud", pl.name)
+            assertFalse(pl.isPrivate)
+            assertEquals("PLremoteUpdated", pl.remoteId)
+            assertTrue("vidLocalKeep" in pl.videoIds)
+            assertTrue("vidCloudAdded" in pl.videoIds)
+
+            repo.toggleSubscription(
+                channelId = "UCmerge12345678",
+                name = "UCmerge12345678",
+                thumbnail = "",
+                currentlySubscribed = false
+            )
+            repo.mergeSubscriptionsFromCloud(
+                listOf(
+                    CloudSubscriptionRecord(
+                        id = "UCmerge12345678",
+                        channelId = "UCmerge12345678",
+                        name = "Rich Channel Name",
+                        thumbnail = "https://img/rich.jpg",
+                        source = "youtube",
+                        remoteSubscriptionId = "sub-rich-1",
+                        localFlag = false,
+                        remoteFlag = true,
+                        subscribedAtMs = 12_000L
+                    )
+                )
+            )
+
+            val sub = repo.subscriptions.first().first { it.channelId == "UCmerge12345678" }
+            assertEquals("Rich Channel Name", sub.name)
+            assertEquals("https://img/rich.jpg", sub.thumbnail)
+            assertTrue(sub.isLocal)
+            assertTrue(sub.isRemote)
+            assertEquals("sub-rich-1", sub.remoteSubscriptionId)
         } finally {
             db.close()
         }

@@ -143,6 +143,7 @@ class PlayerViewModel(
     private var captionJob: Job? = null
     private var lastExpiryRecoveryAt = 0L
     private var lastHistorySavedPositionMs = -1L
+    private var preferSafeAvc: Boolean = MediaSelection.isRiskyVideoDecoder()
 
     var savedPositionMs: Long = 0L
         private set
@@ -161,7 +162,7 @@ class PlayerViewModel(
                 libraryRepository.recordHistory(
                     videoId,
                     LocalVideoMetadata(initialTitle, initialChannel.orEmpty(), initialThumbnail.orEmpty()),
-                    progress = 0f
+                    progress = null
                 )
             }
         }
@@ -215,6 +216,34 @@ class PlayerViewModel(
             it.copy(fillScreen = next)
         }
         return next
+    }
+
+    fun switchToSafeAvcFallback(): Boolean {
+        val state = _uiState.value
+        val active = state.activeSource
+        val alreadySafeAvc = active != null &&
+            (active.height ?: 0) in 1..720 &&
+            (active.codecs.any { it.startsWith("avc1", ignoreCase = true) } ||
+                (active.contentType == ContentType.PROGRESSIVE && active.codecs.isEmpty()))
+        preferSafeAvc = true
+        if (alreadySafeAvc) return false
+        val details = state.details ?: return false
+        val reranked = MediaSelection.selectPlaybackCandidates(
+            sources = details.nativePlaybackCandidates,
+            preferSafeAvc = true
+        )
+        val firstReranked = reranked.firstOrNull() ?: return false
+        if (active != null && firstReranked.uri == active.uri && firstReranked.audioUri == active.audioUri) {
+            return false
+        }
+        _uiState.update {
+            it.copy(
+                allCandidates = offlineCandidate + reranked,
+                candidateIndex = 0,
+                playbackError = null
+            )
+        }
+        return true
     }
 
     fun onPlaybackFailed(errorMessage: String?): Boolean {
@@ -297,7 +326,10 @@ class PlayerViewModel(
             _uiState.update { it.copy(captionRefreshing = true, captionError = null) }
             runCatching { youTubeRepository.fetchYouTubeVideo(videoId, ResolutionPurpose.PLAYBACK) }
                 .onSuccess { details ->
-                    val refreshedCandidates = MediaSelection.selectPlaybackCandidates(details.nativePlaybackCandidates)
+                    val refreshedCandidates = MediaSelection.selectPlaybackCandidates(
+                        sources = details.nativePlaybackCandidates,
+                        preferSafeAvc = preferSafeAvc
+                    )
                     _uiState.update { cur ->
                         val updatedCandidates = if (refreshedCandidates.isNotEmpty()) {
                             offlineCandidate + refreshedCandidates
@@ -529,7 +561,10 @@ class PlayerViewModel(
         detailsJob = viewModelScope.launch {
             runCatching {
                 val details = youTubeRepository.fetchYouTubeVideo(videoId, ResolutionPurpose.PLAYBACK)
-                val candidates = MediaSelection.selectPlaybackCandidates(details.nativePlaybackCandidates)
+                val candidates = MediaSelection.selectPlaybackCandidates(
+                    sources = details.nativePlaybackCandidates,
+                    preferSafeAvc = preferSafeAvc
+                )
                 if (candidates.isEmpty()) {
                     val msg = if (details.liveState == LiveState.UPCOMING) {
                         "This livestream has not started yet (Upcoming)."
@@ -556,7 +591,7 @@ class PlayerViewModel(
                 libraryRepository.recordHistory(
                     videoId,
                     LocalVideoMetadata(details.title, details.channel, details.thumbnail),
-                    progress = 0f
+                    progress = null
                 )
             }.onFailure { err ->
                 val message = err.message ?: "Video details could not be loaded."

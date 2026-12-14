@@ -155,9 +155,48 @@ object MediaSelection {
             (source.container == null && (mime == "video/mp4" || mime == "audio/mp4"))
     }
 
+    fun isRiskyVideoDecoder(): Boolean {
+        val fingerprint = listOf(
+            android.os.Build.FINGERPRINT,
+            android.os.Build.MODEL,
+            android.os.Build.MANUFACTURER,
+            android.os.Build.BRAND,
+            android.os.Build.BOARD,
+            android.os.Build.HARDWARE,
+            android.os.Build.DEVICE
+        ).joinToString(" ").lowercase()
+        val virtualMarkers = listOf(
+            "fydeos", "vmware", "vbox", "virtualbox", "qemu", "ranchu", "goldfish",
+            "generic", "emulator", "chromium", "arc", "sdk_gphone"
+        )
+        if (virtualMarkers.any { it in fingerprint }) return true
+
+        val hasHardwareAvc = runCatching {
+            val list = android.media.MediaCodecList(android.media.MediaCodecList.REGULAR_CODECS)
+            list.codecInfos.any { info ->
+                val isSoftware = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
+                    info.isSoftwareOnly
+                } else {
+                    info.name.startsWith("OMX.google.", ignoreCase = true) ||
+                        info.name.startsWith("c2.android.", ignoreCase = true)
+                }
+                !info.isEncoder &&
+                    info.supportedTypes.any { it.equals("video/avc", ignoreCase = true) } &&
+                    !isSoftware
+            }
+        }.getOrNull()
+        return hasHardwareAvc == false
+    }
+
+    private fun isAvcOrSafeProgressive(source: PlaybackSource): Boolean {
+        return source.codecs.any { it.startsWith("avc1", ignoreCase = true) } ||
+            (source.contentType == ContentType.PROGRESSIVE && source.codecs.isEmpty())
+    }
+
     fun selectPlaybackCandidates(
         sources: List<PlaybackSource>,
-        now: Long = System.currentTimeMillis()
+        now: Long = System.currentTimeMillis(),
+        preferSafeAvc: Boolean = false
     ): List<PlaybackSource> {
         val fresh = sources.filter { isFreshRemoteSource(it, now) }
         val hlsStreams = fresh.filter { it.contentType == ContentType.HLS }
@@ -187,17 +226,37 @@ object MediaSelection {
             emptyList()
         }
 
-        val rankedPlayable = (pairedAdaptive + progressiveStreams).sortedWith(
-            compareByDescending<PlaybackSource> { (it.height ?: 0) in 1..1080 }
-                .thenByDescending { it.height ?: 0 }
-                .thenByDescending { src ->
-                    src.codecs.any { it.startsWith("avc1", ignoreCase = true) } || src.codecs.isEmpty()
+        val playable = pairedAdaptive + progressiveStreams
+        val rankedPlayable = if (preferSafeAvc) {
+            playable.sortedWith(
+                compareByDescending<PlaybackSource> {
+                    isAvcOrSafeProgressive(it) && (it.height ?: 0) in 1..720
                 }
-                .thenByDescending { it.contentType == ContentType.PROGRESSIVE }
-                .thenByDescending { it.bitrate ?: 0L }
-        )
+                    .thenByDescending { isAvcOrSafeProgressive(it) && (it.height ?: 0) in 721..1080 }
+                    .thenByDescending { (it.height ?: 0) in 1..720 }
+                    .thenByDescending { isAvcOrSafeProgressive(it) }
+                    .thenByDescending { it.height ?: 0 }
+                    .thenByDescending { it.contentType == ContentType.PROGRESSIVE }
+                    .thenByDescending { it.bitrate ?: 0L }
+            )
+        } else {
+            playable.sortedWith(
+                compareByDescending<PlaybackSource> { (it.height ?: 0) in 1..1080 }
+                    .thenByDescending { it.height ?: 0 }
+                    .thenByDescending { src ->
+                        src.codecs.any { it.startsWith("avc1", ignoreCase = true) } || src.codecs.isEmpty()
+                    }
+                    .thenByDescending { it.contentType == ContentType.PROGRESSIVE }
+                    .thenByDescending { it.bitrate ?: 0L }
+            )
+        }
 
-        val combined = (hlsStreams + rankedPlayable).distinctBy { "${it.uri}|${it.audioUri.orEmpty()}" }
+        val ordered = if (preferSafeAvc) {
+            rankedPlayable + hlsStreams
+        } else {
+            hlsStreams + rankedPlayable
+        }
+        val combined = ordered.distinctBy { "${it.uri}|${it.audioUri.orEmpty()}" }
         if (combined.isNotEmpty()) return combined
         if (audioTracks.isNotEmpty()) return audioTracks
         return adaptiveVideos.map { it.copy(qualityLabel = "${it.qualityLabel} (No Audio)") }

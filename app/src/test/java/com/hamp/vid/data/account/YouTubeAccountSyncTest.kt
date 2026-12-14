@@ -1240,6 +1240,88 @@ class YouTubeAccountSyncTest {
             }
         }
 
+    @Test
+    fun `YouTubeAccountApi fetchPlaylistsWithItems isolates single playlist 403 error without aborting sync`() =
+        runBlocking {
+            MockHttpServer { req ->
+                when {
+                    req.method == "GET" && req.path == "/youtube/v3/playlists" -> {
+                        200 to JSONObject().put(
+                            "items",
+                            JSONArray()
+                                .put(
+                                    JSONObject()
+                                        .put("id", "PLforbidden")
+                                        .put("snippet", JSONObject().put("title", "Restricted Mix"))
+                                        .put("status", JSONObject().put("privacyStatus", "private"))
+                                        .put("contentDetails", JSONObject().put("itemCount", 2))
+                                )
+                                .put(
+                                    JSONObject()
+                                        .put("id", "PLaccessible")
+                                        .put("snippet", JSONObject().put("title", "Accessible Mix"))
+                                        .put("status", JSONObject().put("privacyStatus", "private"))
+                                        .put("contentDetails", JSONObject().put("itemCount", 1))
+                                )
+                        ).toString()
+                    }
+                    req.method == "GET" && req.path == "/youtube/v3/playlistItems" && req.query.contains("playlistId=PLforbidden") -> {
+                        403 to JSONObject().put(
+                            "error",
+                            JSONObject()
+                                .put("code", 403)
+                                .put("message", "Playlist forbidden")
+                                .put("errors", JSONArray().put(JSONObject().put("reason", "channelClosed")))
+                        ).toString()
+                    }
+                    req.method == "GET" && req.path == "/youtube/v3/playlistItems" && req.query.contains("playlistId=PLaccessible") -> {
+                        200 to JSONObject().put(
+                            "items",
+                            JSONArray().put(
+                                JSONObject()
+                                    .put("id", "PLI-ok-1")
+                                    .put("snippet", JSONObject().put("title", "Working Video").put("position", 0))
+                                    .put("contentDetails", JSONObject().put("videoId", "dQw4w9WgXcQ"))
+                            )
+                        ).toString()
+                    }
+                    else -> 404 to "{}"
+                }
+            }.use { server ->
+                val api = YouTubeAccountApi(
+                    httpClient = OkHttpClient(),
+                    youtubeBaseUrl = "${server.baseUrl}/youtube/v3",
+                    userInfoUrl = "${server.baseUrl}/userinfo"
+                )
+                val playlists = api.fetchPlaylistsWithItems("tok-partial")
+                assertEquals(2, playlists.size)
+                val forbidden = playlists.first { it.playlistId == "PLforbidden" }
+                val accessible = playlists.first { it.playlistId == "PLaccessible" }
+                assertTrue(forbidden.items.isEmpty())
+                assertEquals(listOf("dQw4w9WgXcQ"), accessible.items.map { it.videoId })
+            }
+        }
+
+    @Test
+    fun `GoogleAuthManager handles legacy null-intent cancellation cleanly without error`() =
+        runBlocking {
+            val context = ApplicationProvider.getApplicationContext<Context>()
+            val api = YouTubeAccountApi(OkHttpClient())
+            val authManager = GoogleAuthManager(context, api)
+            authManager.signOut()
+
+            val result = authManager.handleLegacyGoogleSignInResult(
+                activity = null,
+                resultCode = android.app.Activity.RESULT_CANCELED,
+                data = null,
+                onResolutionNeeded = {}
+            )
+            assertFalse(result)
+            assertFalse(authManager.state.value.isAuthorizing)
+            assertNull(authManager.state.value.errorMessage)
+            assertTrue(authManager.state.value.statusMessage?.contains("cancelled", ignoreCase = true) == true)
+        }
+
     private fun JSONArray.clearCompat() {
         while (length() > 0) remove(length() - 1)
     }

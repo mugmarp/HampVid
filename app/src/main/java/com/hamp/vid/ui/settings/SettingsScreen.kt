@@ -60,6 +60,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.hamp.vid.BuildConfig
 import com.hamp.vid.R
+import com.hamp.vid.ui.profile.ClearAllDataState
 import com.hamp.vid.ui.profile.ProfileSettingsViewModel
 import com.hamp.vid.ui.theme.HampVidColors
 
@@ -70,6 +71,7 @@ fun SettingsScreen(
     modifier: Modifier = Modifier
 ) {
     val authState by viewModel.authState.collectAsStateWithLifecycle()
+    val clearAllState by viewModel.clearAllState.collectAsStateWithLifecycle()
     val history by viewModel.history.collectAsStateWithLifecycle()
     val subscriptions by viewModel.subscriptions.collectAsStateWithLifecycle()
 
@@ -128,6 +130,7 @@ fun SettingsScreen(
                             value = authState.email?.takeIf { authState.isSignedIn } ?: "Not signed in",
                             detail = when {
                                 authState.hasYouTubeScope -> "YouTube subscriptions and playlists sync in two-way mode."
+                                authState.isCloudSynced -> "Cloud Firestore backup is active. YouTube sync is optional on Profile."
                                 authState.isSignedIn -> "Open Profile tab and tap Authorize YouTube to grant read/write sync."
                                 else -> "Sign in optionally on the Profile tab to sync your YouTube subscriptions and playlists."
                             }
@@ -272,12 +275,12 @@ fun SettingsScreen(
             containerColor = MaterialTheme.colorScheme.surface,
             title = { Text("Clear all HampVid data?") },
             text = {
-                Text("This permanently removes local likes, saves, playlists, watch history, subscribed channels, downloaded files, and cached data from this device.")
+                Text("This permanently removes local likes, saves, playlists, watch history, subscribed channels, downloaded files, and cached data from this device (and Cloud Backup when signed in).")
             },
             confirmButton = {
                 TextButton(
                     onClick = {
-                        viewModel.clearAllLocalData()
+                        viewModel.clearAllLocalData(localOnlyFallback = false)
                         confirmClearAll = false
                     }
                 ) {
@@ -286,6 +289,48 @@ fun SettingsScreen(
             },
             dismissButton = {
                 TextButton(onClick = { confirmClearAll = false }) {
+                    Text("Cancel")
+                }
+            }
+        )
+    }
+
+    val cloudDeleteFailure = clearAllState as? ClearAllDataState.CloudDeleteFailed
+    if (cloudDeleteFailure != null) {
+        AlertDialog(
+            onDismissRequest = { viewModel.dismissClearAllFailure() },
+            containerColor = MaterialTheme.colorScheme.surface,
+            title = { Text("Could not delete Cloud Backup") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        "Cloud Backup could not be reached (${cloudDeleteFailure.message}). Sign-out was paused so your remote backup is not orphaned."
+                    )
+                    Text(
+                        "You can retry once back online, or clear this device and sign out locally only.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            },
+            confirmButton = {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    TextButton(
+                        onClick = { viewModel.clearAllLocalData(localOnlyFallback = true) },
+                        modifier = Modifier.testTag("settings_clear_local_only_button")
+                    ) {
+                        Text("Sign out locally", color = HampVidColors.Destructive)
+                    }
+                    TextButton(
+                        onClick = { viewModel.clearAllLocalData(localOnlyFallback = false) },
+                        modifier = Modifier.testTag("settings_retry_cloud_clear_button")
+                    ) {
+                        Text("Retry", color = MaterialTheme.colorScheme.primary)
+                    }
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { viewModel.dismissClearAllFailure() }) {
                     Text("Cancel")
                 }
             }

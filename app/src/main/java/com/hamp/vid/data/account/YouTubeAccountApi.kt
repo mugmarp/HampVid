@@ -309,8 +309,16 @@ class YouTubeAccountApi(
         coroutineScope {
             uniqueHeaders.map { header ->
                 async {
-                    val playlistItems = semaphore.withPermit {
-                        fetchPlaylistItems(accessToken, header.playlistId)
+                    val playlistItems = try {
+                        semaphore.withPermit {
+                            fetchPlaylistItems(accessToken, header.playlistId)
+                        }
+                    } catch (ce: kotlinx.coroutines.CancellationException) {
+                        throw ce
+                    } catch (expired: YouTubeAuthExpiredException) {
+                        throw expired
+                    } catch (apiErr: YouTubeApiException) {
+                        if (apiErr.code == 403 || apiErr.code == 404) emptyList() else throw apiErr
                     }
                     RemotePlaylist(
                         playlistId = header.playlistId,

@@ -194,6 +194,29 @@ class LibraryRepository(
                         syncedAt = cloudPl.syncedAtMs
                     )
                 )
+            } else {
+                val mergedSource = if (existing.source == PlaylistEntity.SOURCE_YOUTUBE || cloudPl.source == PlaylistEntity.SOURCE_YOUTUBE) {
+                    PlaylistEntity.SOURCE_YOUTUBE
+                } else {
+                    existing.source
+                }
+                val mergedRemoteId = cloudPl.remoteId?.takeIf { it.isNotBlank() } ?: existing.remoteId
+                val mergedSyncedAt = maxOf(cloudPl.syncedAtMs ?: 0L, existing.syncedAt ?: 0L).takeIf { it > 0L }
+                if (existing.name != cloudPl.name ||
+                    existing.isPrivate != cloudPl.privateOnly ||
+                    existing.source != mergedSource ||
+                    existing.remoteId != mergedRemoteId ||
+                    existing.syncedAt != mergedSyncedAt
+                ) {
+                    dao.updatePlaylistMetadata(
+                        playlistId = plId,
+                        name = cloudPl.name,
+                        isPrivate = cloudPl.privateOnly,
+                        source = mergedSource,
+                        remoteId = mergedRemoteId,
+                        syncedAt = mergedSyncedAt
+                    )
+                }
             }
             val existingItemIds = dao.getPlaylistItemsForPlaylist(plId).mapTo(HashSet()) { it.videoId }
             val newItems = cloudPl.videoIds
@@ -217,28 +240,57 @@ class LibraryRepository(
         val existingById = dao.getAllSubscriptionsOnce().associateBy { it.channelId }
         val toUpsert = mutableListOf<SubscriptionEntity>()
         for (cloudSub in cloudSubs) {
-            if (cloudSub.channelId.isBlank() || cloudSub.channelId in existingById) continue
-            toUpsert.add(
-                SubscriptionEntity(
-                    channelId = cloudSub.channelId,
-                    name = cloudSub.name.ifBlank { cloudSub.channelId },
-                    thumbnail = cloudSub.thumbnail,
-                    subscribedAt = cloudSub.subscribedAtMs.coerceAtLeast(1L),
-                    source = cloudSub.source,
-                    remoteSubscriptionId = cloudSub.remoteSubscriptionId,
-                    isLocal = cloudSub.localFlag,
-                    isRemote = cloudSub.remoteFlag
+            if (cloudSub.channelId.isBlank()) continue
+            val existing = existingById[cloudSub.channelId]
+            if (existing == null) {
+                toUpsert.add(
+                    SubscriptionEntity(
+                        channelId = cloudSub.channelId,
+                        name = cloudSub.name.ifBlank { cloudSub.channelId },
+                        thumbnail = cloudSub.thumbnail,
+                        subscribedAt = cloudSub.subscribedAtMs.coerceAtLeast(1L),
+                        source = cloudSub.source,
+                        remoteSubscriptionId = cloudSub.remoteSubscriptionId,
+                        isLocal = cloudSub.localFlag,
+                        isRemote = cloudSub.remoteFlag
+                    )
                 )
-            )
+            } else {
+                val mergedLocal = existing.isLocal || cloudSub.localFlag
+                val mergedRemote = existing.isRemote || cloudSub.remoteFlag
+                val mergedSource = if (mergedRemote) PlaylistEntity.SOURCE_YOUTUBE else existing.source
+                val mergedRemoteSubId = cloudSub.remoteSubscriptionId?.takeIf { it.isNotBlank() }
+                    ?: existing.remoteSubscriptionId
+                val mergedName = cloudSub.name.takeIf { it.isNotBlank() && it != cloudSub.channelId }
+                    ?: existing.name.ifBlank { cloudSub.channelId }
+                val mergedThumb = cloudSub.thumbnail.takeIf { it.isNotBlank() } ?: existing.thumbnail
+                val mergedSubscribedAt = maxOf(existing.subscribedAt, cloudSub.subscribedAtMs.coerceAtLeast(1L))
+                val updated = existing.copy(
+                    name = mergedName,
+                    thumbnail = mergedThumb,
+                    subscribedAt = mergedSubscribedAt,
+                    source = mergedSource,
+                    remoteSubscriptionId = mergedRemoteSubId,
+                    isLocal = mergedLocal,
+                    isRemote = mergedRemote
+                )
+                if (updated != existing) {
+                    toUpsert.add(updated)
+                }
+            }
         }
         if (toUpsert.isNotEmpty()) {
             dao.upsertSubscriptions(toUpsert)
         }
     }
 
-    suspend fun recordHistory(videoId: String, meta: LocalVideoMetadata, progress: Float = 0f) {
+    suspend fun recordHistory(videoId: String, meta: LocalVideoMetadata, progress: Float? = null) {
         val now = System.currentTimeMillis()
-        val safeProgress = if (progress.isFinite()) progress.coerceIn(0f, 1f) else 0f
+        val existing = dao.getHistoryByVideoId(videoId)
+        val safeProgress = when {
+            progress != null -> if (progress.isFinite()) progress.coerceIn(0f, 1f) else (existing?.progress ?: 0f)
+            else -> existing?.progress ?: 0f
+        }
         dao.upsertVideoCatalog(VideoCatalogEntity(videoId, meta.title, meta.channel, meta.thumbnail, now))
         dao.upsertHistory(HistoryEntity(videoId, meta.title, meta.channel, meta.thumbnail, safeProgress, now))
         dao.pruneHistory()
