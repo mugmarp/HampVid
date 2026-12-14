@@ -16,4 +16,6 @@
 /.aistudio/
 /.kotlin/
 /.build-outputs/
+/app/google-services.json
+/firebase-applet-config.json
 

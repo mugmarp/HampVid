@@ -510,6 +510,8 @@ class FirestoreLibraryRepository(
                     doc.reference.delete().await()
                 }
             }
+            currentPath = userDoc.path
+            userDoc.delete().await()
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e

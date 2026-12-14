@@ -96,8 +96,9 @@ test("UserProfile supports owner CRUD, rejects cross-user access, list scraping,
     })
   );
 
-  // Reject cross-user PII read or write
+  // Reject cross-user PII read, write, or delete
   await assertFails(bobDb.collection("users").doc(ALICE_UID).get());
+  await assertFails(bobDb.collection("users").doc(ALICE_UID).delete());
   await assertFails(
     bobDb.collection("users").doc(ALICE_UID).update({
       displayName: "Hijacked",
@@ -137,6 +138,9 @@ test("UserProfile supports owner CRUD, rejects cross-user access, list scraping,
       updatedAt: created,
     })
   );
+
+  // Owner can delete their own profile document
+  await assertSucceeds(aliceDb.collection("users").doc(ALICE_UID).delete());
 });
 
 test("LibraryItem mirrors Kotlin creates, partial updates (history/like/save), empty/populated list, and guards", async () => {

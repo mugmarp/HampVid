@@ -72,8 +72,8 @@ app/src/main/java/com/hamp/vid/
 
 ## Build & Signing
 
-- **Firebase Configuration**: Configure `app/google-services.json` and `app/src/main/res/values/firebase_applet_config.xml` (`firestore_database_id`). Security rules are defined in `firestore.rules` with schema documentation in `firebase-blueprint.json`.
-- **Reproducible Debug & Release CI**: Continuous integration (`.github/workflows/android.yml`) restores `debug.keystore` from `debug.keystore.base64`, runs unit tests + Lint, and builds APKs. Production release builds (`.github/workflows/release.yml`, triggered on `v*` tags or manual dispatch) re-sign the R8-minified APK using `apksigner` and the `RELEASE_KEYSTORE_BASE64`, `RELEASE_KEYSTORE_PASSWORD`, `RELEASE_KEY_ALIAS`, and `RELEASE_KEY_PASSWORD` repository secrets.
+- **Firebase Configuration**: Local builds use `app/google-services.json` and `app/src/main/res/values/firebase_applet_config.xml` (`firestore_database_id`). In CI/release workflows, if `app/google-services.json` is omitted from Git, it is decoded from the `GOOGLE_SERVICES_JSON_BASE64` repository secret. Security rules are defined in `firestore.rules` with schema documentation in `firebase-blueprint.json`.
+- **Reproducible Debug & Release CI**: Continuous integration (`.github/workflows/android.yml`) restores `debug.keystore` from `debug.keystore.base64` (or generates an ephemeral CI debug keystore via `keytool` when absent), runs deterministic unit tests + Lint, and builds APKs. Production release builds (`.github/workflows/release.yml`, triggered on `v*` tags or manual dispatch) re-sign the R8-minified APK using `apksigner` and the `RELEASE_KEYSTORE_BASE64`, `RELEASE_KEYSTORE_PASSWORD`, `RELEASE_KEY_ALIAS`, and `RELEASE_KEY_PASSWORD` repository secrets.
 
 ```bash
 ./gradlew :app:assembleDebug

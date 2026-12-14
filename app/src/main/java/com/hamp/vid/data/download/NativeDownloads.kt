@@ -1,5 +1,6 @@
 package com.hamp.vid.data.download
 
+import android.annotation.SuppressLint
 import android.app.NotificationManager
 import android.app.job.JobInfo
 import android.app.job.JobScheduler
@@ -485,6 +486,7 @@ class NativeDownloads private constructor(private val context: Context) {
             "queued", "downloading", "retrying", "processing", "waiting-network", "publishing"
         )
 
+        @SuppressLint("StaticFieldLeak")
         @Volatile
         private var instance: NativeDownloads? = null
 
