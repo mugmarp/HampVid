@@ -349,6 +349,7 @@ class GoogleAuthManager(
             .addCredentialOption(signInOption)
             .build()
 
+        val credStartMs = android.os.SystemClock.elapsedRealtime()
         try {
             val response = credentialManager.getCredential(
                 context = hostActivity,
@@ -373,7 +374,11 @@ class GoogleAuthManager(
                 return false
             }
         } catch (err: GetCredentialCancellationException) {
-            Log.w("Auth", "Google Sign-In flow cancelled or dismissed: ${err.message}", err)
+            val elapsedMs = android.os.SystemClock.elapsedRealtime() - credStartMs
+            Log.w("Auth", "Google Sign-In flow cancelled/dismissed in ${elapsedMs}ms: ${err.message}", err)
+            if (elapsedMs < 350L && launchLegacyGoogleSignIn(hostActivity, clientId, onLegacySignInNeeded)) {
+                return false
+            }
             _state.update {
                 it.copy(
                     isAuthorizing = false,
@@ -608,8 +613,9 @@ class GoogleAuthManager(
         } catch (err: ApiException) {
             val cloudActive = _state.value.isCloudSynced || _cloudSessionActive.value
             if (cloudActive) {
+                val accountHint = _state.value.email ?: "your Google account"
                 val notice = if (err.statusCode == 16) {
-                    "YouTube permission was cancelled. Cloud Backup remains active."
+                    "Cloud Backup is active. YouTube Sync was cancelled or blocked (add $accountHint to OAuth Test Users if in Testing mode)."
                 } else {
                     "Cloud Backup is active, but YouTube Sync is unavailable on this device."
                 }
@@ -661,8 +667,9 @@ class GoogleAuthManager(
         } catch (err: ApiException) {
             val cloudActive = _state.value.isCloudSynced || _cloudSessionActive.value
             if (cloudActive) {
+                val accountHint = _state.value.email ?: "your Google account"
                 val notice = if (err.statusCode == 16) {
-                    "YouTube permission prompt was cancelled. Cloud Backup remains active."
+                    "Cloud Backup is active. YouTube Sync was cancelled or blocked (add $accountHint to OAuth Test Users if in Testing mode)."
                 } else {
                     "Cloud Backup is active, but YouTube Sync could not connect (code ${err.statusCode})."
                 }

@@ -118,33 +118,47 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
+import androidx.media3.common.TrackSelectionOverride
+import androidx.media3.common.Tracks
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultDataSource
-import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.datasource.okhttp.OkHttpDataSource
+import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlaybackException
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.dash.DashMediaSource
+import androidx.media3.exoplayer.dash.manifest.DashManifestParser
 import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.source.MergingMediaSource
+import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
+import androidx.media3.exoplayer.upstream.DefaultBandwidthMeter
 import androidx.media3.session.MediaSession
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import coil.compose.AsyncImage
 import com.hamp.vid.R
+import com.hamp.vid.domain.ContentType
 import com.hamp.vid.domain.LiveState
 import com.hamp.vid.domain.LiveVideo
 import com.hamp.vid.domain.MediaSelection
+import com.hamp.vid.domain.NetworkPolicy
 import com.hamp.vid.domain.PlaybackSource
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
+private class PlayerBundle(
+    val player: ExoPlayer,
+    val trackSelector: DefaultTrackSelector
+)
+
 @Immutable
 private data class VideoContainerProps(
     val state: PlayerUiState,
     val activeSource: PlaybackSource?,
-    val exoPlayer: ExoPlayer,
+    val exoPlayer: ExoPlayer?,
     val useCompatibilityRenderer: Boolean,
     val activity: Activity?,
     val audioManager: AudioManager?,
@@ -213,7 +227,13 @@ fun PlayerScreen(
     var pendingRestorePositionMs by remember { mutableLongStateOf(viewModel.savedPositionMs) }
     var restorePending by remember { mutableStateOf(viewModel.savedPositionMs > 0L) }
 
-    val exoPlayer = remember(context, useCompatibilityRenderer) {
+    val lifecycleOwner = LocalLifecycleOwner.current
+    var isStarted by remember(lifecycleOwner) {
+        mutableStateOf(lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED))
+    }
+
+    val playerBundle = remember(context, useCompatibilityRenderer, isStarted) {
+        if (!isStarted) return@remember null
         val audioAttributes = AudioAttributes.Builder()
             .setUsage(C.USAGE_MEDIA)
             .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
@@ -240,17 +260,34 @@ fun PlayerScreen(
                     )
                 }
             }
-        ExoPlayer.Builder(context, renderersFactory)
+        val trackSelector = DefaultTrackSelector(context)
+        val bandwidthMeter = DefaultBandwidthMeter.Builder(context)
+            .setInitialBitrateEstimate(viewModel.uiState.value.initialBitrateEstimateBps)
+            .build()
+        val loadControl = DefaultLoadControl.Builder()
+            .setBufferDurationsMs(15_000, 50_000, 1_500, 3_000)
+            .setPrioritizeTimeOverSizeThresholds(true)
+            .build()
+        val player = ExoPlayer.Builder(context, renderersFactory)
+            .setTrackSelector(trackSelector)
+            .setBandwidthMeter(bandwidthMeter)
+            .setLoadControl(loadControl)
             .setAudioAttributes(audioAttributes, true)
             .setHandleAudioBecomingNoisy(true)
             .build()
             .apply {
                 playWhenReady = shouldAutoPlay
             }
+        PlayerBundle(player = player, trackSelector = trackSelector)
     }
+    val exoPlayer = playerBundle?.player
+    val trackSelector = playerBundle?.trackSelector
 
     val currentPlaybackSpeed by rememberUpdatedState(state.playbackSpeed)
     val currentIsScrubbing by rememberUpdatedState(isScrubbing)
+    val currentActiveSource by rememberUpdatedState(state.activeSource)
+    val currentOfflineOnly by rememberUpdatedState(state.offlineOnly)
+    val currentShouldAutoPlay by rememberUpdatedState(shouldAutoPlay)
 
     var brightness by remember(activity) {
         val current = activity?.window?.attributes?.screenBrightness
@@ -317,7 +354,13 @@ fun PlayerScreen(
         onDispose {}
     }
 
+    // Manage MediaSession + Player.Listener synchronously with exoPlayer lifecycle so
+    // stopping/navigating away releases MediaCodec hardware decoders immediately.
     DisposableEffect(exoPlayer) {
+        val player = exoPlayer ?: return@DisposableEffect onDispose {}
+        val mediaSession = MediaSession.Builder(context, player)
+            .setId("hampvid_${System.identityHashCode(player)}_${System.nanoTime()}")
+            .build()
         val listener = object : Player.Listener {
             override fun onIsPlayingChanged(playing: Boolean) {
                 isPlaying = playing
@@ -329,6 +372,18 @@ fun PlayerScreen(
 
             override fun onRenderedFirstFrame() {
                 posterVisible = false
+            }
+
+            override fun onTracksChanged(tracks: Tracks) {
+                val activeHeight = tracks.groups
+                    .firstOrNull { it.type == C.TRACK_TYPE_VIDEO && it.isSelected }
+                    ?.let { grp ->
+                        (0 until grp.length)
+                            .firstOrNull { grp.isTrackSelected(it) }
+                            ?.let { idx -> grp.getTrackFormat(idx).height }
+                    }
+                    ?.takeIf { it > 0 }
+                viewModel.onActiveVideoTrackChanged(activeHeight)
             }
 
             override fun onPositionDiscontinuity(
@@ -344,30 +399,30 @@ fun PlayerScreen(
             override fun onPlaybackStateChanged(playbackState: Int) {
                 isBuffering = playbackState == Player.STATE_BUFFERING
                 if (playbackState == Player.STATE_READY) {
-                    val rawDuration = exoPlayer.duration
+                    val rawDuration = player.duration
                     durationMs = if (rawDuration != C.TIME_UNSET && rawDuration > 0L) rawDuration else 0L
-                    if (restorePending && !exoPlayer.isCurrentMediaItemLive) {
+                    if (restorePending && !player.isCurrentMediaItemLive) {
                         val target = if (durationMs > 0) {
                             pendingRestorePositionMs.coerceIn(0L, (durationMs - 100L).coerceAtLeast(0L))
                         } else {
                             pendingRestorePositionMs
                         }
-                        exoPlayer.seekTo(target)
+                        player.seekTo(target)
                         currentPositionMs = target
                         restorePending = false
                     } else {
                         if (restorePending) restorePending = false
                         if (!currentIsScrubbing) {
-                            currentPositionMs = exoPlayer.currentPosition.coerceAtLeast(0L)
+                            currentPositionMs = player.currentPosition.coerceAtLeast(0L)
                         }
                     }
-                    exoPlayer.setPlaybackSpeed(currentPlaybackSpeed)
+                    player.setPlaybackSpeed(currentPlaybackSpeed)
                 }
             }
 
             override fun onPlayerError(error: PlaybackException) {
-                val pos = exoPlayer.currentPosition
-                if (pos > 0L && !exoPlayer.isCurrentMediaItemLive) {
+                val pos = player.currentPosition
+                if (pos > 0L && !player.isCurrentMediaItemLive) {
                     pendingRestorePositionMs = pos
                     restorePending = true
                 }
@@ -381,47 +436,58 @@ fun PlayerScreen(
                 viewModel.onPlaybackFailed(error.localizedMessage ?: error.errorCodeName)
             }
         }
-        exoPlayer.addListener(listener)
+        player.addListener(listener)
         onDispose {
             viewModel.savePlaybackSnapshot(
-                positionMs = exoPlayer.currentPosition.coerceAtLeast(0L),
-                autoPlay = shouldAutoPlay
+                positionMs = player.currentPosition.coerceAtLeast(0L),
+                autoPlay = currentShouldAutoPlay
             )
-            exoPlayer.removeListener(listener)
-            exoPlayer.release()
+            mediaSession.release()
+            player.removeListener(listener)
+            player.release()
         }
     }
 
-    // Foreground MediaSession (tied to STARTED lifecycle for lockscreen/Bluetooth transport controls)
-    // and foreground-only playback pause on ON_PAUSE.
-    val lifecycleOwner = LocalLifecycleOwner.current
-    DisposableEffect(lifecycleOwner, exoPlayer, context) {
-        var mediaSession: MediaSession? = null
-        fun ensureSession() {
-            if (mediaSession == null) {
-                mediaSession = MediaSession.Builder(context, exoPlayer)
-                    .setId("hampvid_${System.identityHashCode(exoPlayer)}_${System.nanoTime()}")
-                    .build()
-            }
-        }
-        if (lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) {
-            ensureSession()
-        }
+    // Lifecycle observer: release ExoPlayer & MediaCodec decoders on ON_STOP (e.g. when pushing
+    // another PlayerRoute on the backstack) and cleanly restore/refresh when returning on ON_START.
+    DisposableEffect(lifecycleOwner, exoPlayer) {
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
-                Lifecycle.Event.ON_START -> ensureSession()
+                Lifecycle.Event.ON_START -> {
+                    viewModel.updateNetworkProfile(NetworkPolicy.currentProfile(context))
+                    if (!isStarted) {
+                        val restorePos = viewModel.savedPositionMs
+                        pendingRestorePositionMs = restorePos
+                        restorePending = restorePos > 0L
+                        shouldAutoPlay = viewModel.savedAutoPlay
+                        val src = currentActiveSource
+                        if (!currentOfflineOnly && src != null && !MediaSelection.isFreshRemoteSource(src)) {
+                            viewModel.retryDetails()
+                        }
+                        isStarted = true
+                    }
+                }
                 Lifecycle.Event.ON_PAUSE -> {
-                    viewModel.savePlaybackSnapshot(
-                        positionMs = exoPlayer.currentPosition.coerceAtLeast(0L),
-                        autoPlay = shouldAutoPlay
-                    )
-                    if (exoPlayer.isPlaying) {
-                        exoPlayer.pause()
+                    exoPlayer?.let { player ->
+                        viewModel.savePlaybackSnapshot(
+                            positionMs = player.currentPosition.coerceAtLeast(0L),
+                            autoPlay = currentShouldAutoPlay
+                        )
+                        if (player.isPlaying) {
+                            player.pause()
+                        }
                     }
                 }
                 Lifecycle.Event.ON_STOP -> {
-                    mediaSession?.release()
-                    mediaSession = null
+                    exoPlayer?.let { player ->
+                        viewModel.savePlaybackSnapshot(
+                            positionMs = player.currentPosition.coerceAtLeast(0L),
+                            autoPlay = currentShouldAutoPlay
+                        )
+                    }
+                    isPlaying = false
+                    isBuffering = false
+                    isStarted = false
                 }
                 else -> Unit
             }
@@ -429,15 +495,14 @@ fun PlayerScreen(
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose {
             lifecycleOwner.lifecycle.removeObserver(observer)
-            mediaSession?.release()
-            mediaSession = null
         }
     }
 
     // Keep MediaSession metadata updated without interrupting playback
     LaunchedEffect(exoPlayer, state.title, state.channel, state.thumbnail) {
+        val player = exoPlayer ?: return@LaunchedEffect
         val artwork = state.thumbnail.takeIf { it.isNotBlank() }?.let { runCatching { Uri.parse(it) }.getOrNull() }
-        exoPlayer.playlistMetadata = MediaMetadata.Builder()
+        player.playlistMetadata = MediaMetadata.Builder()
             .setTitle(state.title)
             .setArtist(state.channel.ifBlank { "YouTube" })
             .apply { artwork?.let(::setArtworkUri) }
@@ -446,19 +511,47 @@ fun PlayerScreen(
 
     // Load media source whenever activeSource or active exoPlayer instance changes
     val activeSource = state.activeSource
-    LaunchedEffect(exoPlayer, activeSource?.uri, activeSource?.audioUri) {
+    LaunchedEffect(exoPlayer, activeSource?.uri, activeSource?.audioUri, activeSource?.contentType) {
+        val player = exoPlayer ?: return@LaunchedEffect
         if (activeSource == null) return@LaunchedEffect
+        if (!state.offlineOnly && !MediaSelection.isFreshRemoteSource(activeSource)) {
+            viewModel.retryDetails()
+            return@LaunchedEffect
+        }
         isScrubbing = false
         posterVisible = true
         isBuffering = true
-        val httpFactory = DefaultHttpDataSource.Factory()
-            .setAllowCrossProtocolRedirects(true)
-            .setConnectTimeoutMs(15_000)
-            .setReadTimeoutMs(20_000)
+
+        val okHttpFactory = OkHttpDataSource.Factory(viewModel.httpClient as okhttp3.Call.Factory)
         if (activeSource.headers.isNotEmpty()) {
-            httpFactory.setDefaultRequestProperties(activeSource.headers)
-            activeSource.headers["User-Agent"]?.let { httpFactory.setUserAgent(it) }
+            okHttpFactory.setDefaultRequestProperties(activeSource.headers)
+            activeSource.headers["User-Agent"]?.let { okHttpFactory.setUserAgent(it) }
         }
+        val dataSourceFactory = DefaultDataSource.Factory(context, okHttpFactory)
+
+        if (activeSource.contentType == ContentType.DASH) {
+            val xml = activeSource.dashManifestXml
+            val dashSource = if (!xml.isNullOrBlank()) {
+                runCatching {
+                    val manifest = DashManifestParser().parse(
+                        Uri.parse("https://www.youtube.com/manifest.mpd"),
+                        xml.byteInputStream()
+                    )
+                    DashMediaSource.Factory(dataSourceFactory).createMediaSource(manifest)
+                }.getOrNull()
+            } else {
+                null
+            }
+            if (dashSource != null) {
+                player.setMediaSource(dashSource)
+                player.playWhenReady = shouldAutoPlay
+                player.prepare()
+            } else {
+                viewModel.onPlaybackFailed("Adaptive DASH manifest could not be parsed.")
+            }
+            return@LaunchedEffect
+        }
+
         val artwork = state.thumbnail.takeIf { it.isNotBlank() }?.let { runCatching { Uri.parse(it) }.getOrNull() }
         val metadata = MediaMetadata.Builder()
             .setTitle(state.title)
@@ -469,16 +562,12 @@ fun PlayerScreen(
             .setUri(activeSource.uri)
             .setMediaMetadata(metadata)
             .build()
-        val dataSourceFactory = DefaultDataSource.Factory(context, httpFactory)
         val videoSource = DefaultMediaSourceFactory(dataSourceFactory)
             .createMediaSource(videoItem)
         val pairedAudioUri = activeSource.audioUri
         val finalSource = if (!pairedAudioUri.isNullOrBlank()) {
             val audioFactory = if (activeSource.audioHeaders.isNotEmpty() && activeSource.audioHeaders != activeSource.headers) {
-                val audioHttp = DefaultHttpDataSource.Factory()
-                    .setAllowCrossProtocolRedirects(true)
-                    .setConnectTimeoutMs(15_000)
-                    .setReadTimeoutMs(20_000)
+                val audioHttp = OkHttpDataSource.Factory(viewModel.httpClient as okhttp3.Call.Factory)
                     .setDefaultRequestProperties(activeSource.audioHeaders)
                 activeSource.audioHeaders["User-Agent"]?.let { audioHttp.setUserAgent(it) }
                 DefaultDataSource.Factory(context, audioHttp)
@@ -491,23 +580,93 @@ fun PlayerScreen(
         } else {
             videoSource
         }
-        exoPlayer.setMediaSource(finalSource)
-        exoPlayer.playWhenReady = shouldAutoPlay
-        exoPlayer.prepare()
+        player.setMediaSource(finalSource)
+        player.playWhenReady = shouldAutoPlay
+        player.prepare()
+    }
+
+    // Apply seamless DASH/HLS resolution overrides or auto ABR ceiling without resetting ExoPlayer
+    LaunchedEffect(
+        exoPlayer,
+        trackSelector,
+        state.selectedQualityHeight,
+        state.autoMaxHeightCeiling,
+        state.maxAudioBitrateBps,
+        activeSource?.contentType
+    ) {
+        val player = exoPlayer ?: return@LaunchedEffect
+        val selector = trackSelector ?: return@LaunchedEffect
+        val isAdaptive = activeSource?.contentType == ContentType.DASH || activeSource?.contentType == ContentType.HLS
+        if (!isAdaptive) return@LaunchedEffect
+
+        val targetHeight = state.selectedQualityHeight
+        val ceiling = state.autoMaxHeightCeiling
+        val builder = selector.buildUponParameters()
+            .clearOverridesOfType(C.TRACK_TYPE_VIDEO)
+            .clearVideoSizeConstraints()
+            .setMaxAudioBitrate(state.maxAudioBitrateBps.toInt())
+
+        if (targetHeight != null) {
+            val videoGroup = player.currentTracks.groups
+                .firstOrNull { it.type == C.TRACK_TYPE_VIDEO }
+            val matchedIndex = videoGroup?.let { grp ->
+                (0 until grp.length).firstOrNull { idx ->
+                    grp.isTrackSupported(idx) && grp.getTrackFormat(idx).height == targetHeight
+                }
+            }
+            if (videoGroup != null && matchedIndex != null) {
+                builder.addOverride(TrackSelectionOverride(videoGroup.mediaTrackGroup, matchedIndex))
+            } else {
+                builder
+                    .setMaxVideoSize(Int.MAX_VALUE, targetHeight)
+                    .setMinVideoSize(0, targetHeight)
+            }
+        } else if (ceiling != null) {
+            builder.setMaxVideoSize(Int.MAX_VALUE, ceiling)
+        }
+        selector.setParameters(builder.build())
+    }
+
+    // Buffering stall watchdog: detect slow-trickle sockets where ExoPlayer never fires onPlayerError
+    // and step down adaptive quality ceiling or fall back to progressive 360p/240p.
+    LaunchedEffect(
+        exoPlayer,
+        activeSource?.uri,
+        activeSource?.contentType,
+        state.autoMaxHeightCeiling,
+        state.selectedQualityHeight,
+        isBuffering,
+        shouldAutoPlay,
+        posterVisible
+    ) {
+        val player = exoPlayer ?: return@LaunchedEffect
+        if (activeSource == null || !isBuffering || !shouldAutoPlay || state.offlineOnly) return@LaunchedEffect
+        val startPos = player.currentPosition.coerceAtLeast(0L)
+        val stallTimeoutMs = if (posterVisible) 8_500L else 14_000L
+        delay(stallTimeoutMs)
+        val nowPos = player.currentPosition.coerceAtLeast(0L)
+        if (isBuffering && shouldAutoPlay && !player.isPlaying && kotlin.math.abs(nowPos - startPos) < 500L) {
+            if (nowPos > 0L && !player.isCurrentMediaItemLive) {
+                pendingRestorePositionMs = nowPos
+                restorePending = true
+            }
+            viewModel.onPlaybackStalled()
+        }
     }
 
     // Periodic time & caption sync ONLY while actively playing
     LaunchedEffect(exoPlayer, activeSource?.uri, isPlaying) {
+        val player = exoPlayer ?: return@LaunchedEffect
         while (isActive && isPlaying) {
-            val pos = exoPlayer.currentPosition.coerceAtLeast(0L)
-            val rawDur = exoPlayer.duration
+            val pos = player.currentPosition.coerceAtLeast(0L)
+            val rawDur = player.duration
             val dur = if (rawDur != C.TIME_UNSET && rawDur > 0L) rawDur else 0L
             if (!isScrubbing) {
                 currentPositionMs = pos
             }
             if (dur > 0L) {
                 durationMs = dur
-                if (!exoPlayer.isCurrentMediaItemLive) {
+                if (!player.isCurrentMediaItemLive) {
                     viewModel.recordProgress(pos, dur)
                 }
             }
@@ -589,23 +748,25 @@ fun PlayerScreen(
         onPlayOnline = onPlayOnline,
         onRetryDetails = {
             shouldAutoPlay = true
-            exoPlayer.playWhenReady = true
+            exoPlayer?.playWhenReady = true
             viewModel.retryDetails()
         },
         onPlayPause = {
-            if (exoPlayer.isPlaying) {
+            val player = exoPlayer ?: return@VideoContainerProps
+            if (player.isPlaying) {
                 shouldAutoPlay = false
-                exoPlayer.pause()
+                player.pause()
             } else {
                 shouldAutoPlay = true
-                exoPlayer.play()
+                player.play()
             }
         },
         onSeekBy = { deltaMs ->
-            val cur = exoPlayer.currentPosition.coerceAtLeast(0L)
-            val maxDur = exoPlayer.duration.takeIf { it > 0L } ?: Long.MAX_VALUE
+            val player = exoPlayer ?: return@VideoContainerProps
+            val cur = player.currentPosition.coerceAtLeast(0L)
+            val maxDur = player.duration.takeIf { it > 0L } ?: Long.MAX_VALUE
             val nextPos = (cur + deltaMs).coerceIn(0L, maxDur)
-            exoPlayer.seekTo(nextPos)
+            player.seekTo(nextPos)
             currentPositionMs = nextPos
             if (deltaMs < 0) {
                 triggerHud(Icons.Filled.FastRewind, "-10s")
@@ -618,7 +779,7 @@ fun PlayerScreen(
             scrubPositionMs = target
         },
         onScrubFinish = {
-            exoPlayer.seekTo(scrubPositionMs)
+            exoPlayer?.seekTo(scrubPositionMs)
             currentPositionMs = scrubPositionMs
             isScrubbing = false
         },
@@ -740,7 +901,7 @@ fun PlayerScreen(
                                 onRetryDetails = { viewModel.retryDetails() },
                                 onRetryStreamError = {
                                     shouldAutoPlay = true
-                                    exoPlayer.playWhenReady = true
+                                    exoPlayer?.playWhenReady = true
                                     viewModel.retryDetails()
                                 },
                                 onPlayOnline = onPlayOnline,
@@ -813,7 +974,7 @@ fun PlayerScreen(
                                     onRetryDetails = { viewModel.retryDetails() },
                                     onRetryStreamError = {
                                         shouldAutoPlay = true
-                                        exoPlayer.playWhenReady = true
+                                        exoPlayer?.playWhenReady = true
                                         viewModel.retryDetails()
                                     },
                                     onPlayOnline = onPlayOnline,
@@ -842,26 +1003,29 @@ fun PlayerScreen(
         onDismissSpeedSheet = { showSpeedSheet = false },
         onSelectSpeed = { selectedSpeed ->
             viewModel.setPlaybackSpeed(selectedSpeed)
-            exoPlayer.setPlaybackSpeed(selectedSpeed)
+            exoPlayer?.setPlaybackSpeed(selectedSpeed)
             triggerHud(Icons.Filled.FastForward, "${selectedSpeed}× Speed")
         },
         showCaptionsSheet = showCaptionsSheet,
         onDismissCaptionsSheet = { showCaptionsSheet = false },
         showQualitySheet = showQualitySheet,
         onDismissQualitySheet = { showQualitySheet = false },
-        onSelectQuality = { idx, label ->
-            val chosen = state.allCandidates.getOrNull(idx)
-            val needsReload = idx != state.candidateIndex ||
+        onSelectQualityOption = { option ->
+            val chosen = state.allCandidates.getOrNull(option.candidateIndex)
+            val isAdaptiveStay = (activeSource?.contentType == ContentType.DASH ||
+                activeSource?.contentType == ContentType.HLS) &&
+                option.candidateIndex == state.candidateIndex
+            val needsReload = !isAdaptiveStay ||
                 (!state.offlineOnly && chosen != null && !MediaSelection.isFreshRemoteSource(chosen))
             if (needsReload) {
-                val pos = exoPlayer.currentPosition
+                val pos = exoPlayer?.currentPosition ?: -1L
                 if (pos >= 0L) {
                     pendingRestorePositionMs = pos
                     restorePending = true
                 }
             }
-            viewModel.selectCandidate(idx)
-            triggerHud(Icons.Filled.Videocam, label)
+            viewModel.selectQualityOption(option)
+            triggerHud(Icons.Filled.Videocam, option.label)
         },
         showPlaylistSheet = showPlaylistSheet,
         onDismissPlaylistSheet = { showPlaylistSheet = false },
@@ -886,9 +1050,9 @@ private fun PlayerVideoContainer(
     BoxWithConstraints(modifier = modifier) {
         val playerWidthPx = constraints.maxWidth.toFloat().coerceAtLeast(1f)
         val playerHeightPx = constraints.maxHeight.toFloat().coerceAtLeast(1f)
-        val showNativeVideo = activeSource != null && state.playbackError == null
+        val showNativeVideo = activeSource != null && state.playbackError == null && exoPlayer != null
 
-        if (showNativeVideo) {
+        if (showNativeVideo && exoPlayer != null) {
             androidx.compose.runtime.key(props.useCompatibilityRenderer, exoPlayer) {
                 AndroidView(
                     factory = { ctx ->
@@ -1154,7 +1318,7 @@ private fun PlayerVideoContainer(
                             contentAlignment = Alignment.Center
                         ) {
                             Text(
-                                text = activeSource.qualityLabel,
+                                text = state.qualityBadgeLabel.ifBlank { activeSource.qualityLabel },
                                 color = Color.White,
                                 style = MaterialTheme.typography.labelMedium,
                                 fontWeight = FontWeight.SemiBold

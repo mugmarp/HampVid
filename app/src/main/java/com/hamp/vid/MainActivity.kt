@@ -66,6 +66,7 @@ import com.google.firebase.FirebaseApp
 import com.google.firebase.auth.auth
 import com.hamp.vid.data.cloud.CloudSyncViewModel
 import com.hamp.vid.data.cloud.authStateFlow
+import com.hamp.vid.domain.NetworkPolicy
 import com.hamp.vid.ui.explore.ExploreScreen
 import com.hamp.vid.ui.explore.ExploreViewModel
 import com.hamp.vid.ui.hampVidViewModelFactory
@@ -415,7 +416,8 @@ private fun HampVidAppShell(widthSizeClass: WindowWidthSizeClass) {
                                     youTubeRepository = app.youTubeRepository,
                                     libraryRepository = app.libraryRepository,
                                     downloadRepository = app.downloadRepository,
-                                    youTubeSyncRepository = app.youTubeSyncRepository
+                                    youTubeSyncRepository = app.youTubeSyncRepository,
+                                    initialNetworkProfile = NetworkPolicy.currentProfile(app)
                                 )
                             }
                         )

@@ -120,6 +120,9 @@ class YouTubeRepository(
         purpose: ResolutionPurpose = ResolutionPurpose.PLAYBACK
     ): LiveVideoDetails = PlayerExtractor.extractPlayer(innerTube, id, purpose, poTokenProvider)
 
+    suspend fun fetchYouTubeWatchNext(id: String): PlayerExtractor.WatchNextResult =
+        PlayerExtractor.extractWatchNext(innerTube, id)
+
     suspend fun fetchYouTubeRelated(id: String): List<LiveVideo> =
         PlayerExtractor.extractRelatedVideos(innerTube, id)
 

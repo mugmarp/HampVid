@@ -5,6 +5,7 @@ import java.net.URL
 enum class ContentType {
     PROGRESSIVE,
     HLS,
+    DASH,
     AUDIO,
     ADAPTIVE_VIDEO
 }
@@ -57,7 +58,22 @@ data class PlaybackSource(
     val contentLength: String? = null,
     val isAdaptive: Boolean = false,
     val audioUri: String? = null,
-    val audioHeaders: Map<String, String> = emptyMap()
+    val audioHeaders: Map<String, String> = emptyMap(),
+    val fps: Int? = null,
+    val initRange: String? = null,
+    val indexRange: String? = null,
+    val approxDurationMs: Long? = null,
+    val isOriginalAudio: Boolean = true,
+    val dashManifestXml: String? = null
+)
+
+data class QualityOption(
+    val id: String,
+    val label: String,
+    val subtitle: String,
+    val candidateIndex: Int,
+    val targetHeight: Int? = null,
+    val isAuto: Boolean = false
 )
 
 data class CaptionTrack(
@@ -140,6 +156,8 @@ data class DownloadSourceSelection(
 )
 
 object MediaSelection {
+    private val BYTE_RANGE_REGEX = Regex("""^\d+-\d+$""")
+
     fun isFreshRemoteSource(source: PlaybackSource, now: Long = System.currentTimeMillis()): Boolean {
         return try {
             val url = URL(source.uri)
@@ -193,12 +211,267 @@ object MediaSelection {
             (source.contentType == ContentType.PROGRESSIVE && source.codecs.isEmpty())
     }
 
+    private fun codecFamily(source: PlaybackSource): String {
+        val c = source.codecs.firstOrNull()?.lowercase().orEmpty()
+        return when {
+            c.startsWith("avc1") || c.startsWith("avc3") -> "avc1"
+            c.startsWith("vp9") || c.startsWith("vp09") -> "vp9"
+            c.startsWith("av01") -> "av01"
+            c.startsWith("hev1") || c.startsWith("hvc1") -> "hevc"
+            c.startsWith("mp4a") -> "mp4a"
+            c.startsWith("opus") -> "opus"
+            else -> c.ifBlank { "other" }
+        }
+    }
+
+    fun formatCodecBadge(source: PlaybackSource): String {
+        return when (codecFamily(source)) {
+            "avc1" -> "H.264"
+            "vp9" -> "VP9"
+            "av01" -> "AV1"
+            "hevc" -> "HEVC"
+            "mp4a" -> "AAC"
+            "opus" -> "Opus"
+            else -> if (source.contentType == ContentType.PROGRESSIVE) "MP4" else source.container?.extension?.uppercase() ?: "Stream"
+        }
+    }
+
+    fun formatBitrateLabel(bitrateBps: Long?): String? {
+        val bps = bitrateBps?.takeIf { it > 0L } ?: return null
+        return if (bps >= 1_000_000L) {
+            String.format(java.util.Locale.US, "%.1f Mbps", bps / 1_000_000.0)
+        } else {
+            "${(bps / 1_000L).coerceAtLeast(1L)} kbps"
+        }
+    }
+
+    private fun escapeXml(raw: String): String {
+        return raw
+            .replace("&", "&amp;")
+            .replace("<", "&lt;")
+            .replace(">", "&gt;")
+            .replace("\"", "&quot;")
+            .replace("'", "&apos;")
+    }
+
+    private fun hasValidDashRanges(source: PlaybackSource): Boolean {
+        val init = source.initRange?.trim() ?: return false
+        val index = source.indexRange?.trim() ?: return false
+        return BYTE_RANGE_REGEX.matches(init) && BYTE_RANGE_REGEX.matches(index)
+    }
+
+    fun buildDashAdaptiveSource(
+        sources: List<PlaybackSource>,
+        durationSeconds: Int = 0,
+        now: Long = System.currentTimeMillis(),
+        preferSafeAvc: Boolean = false
+    ): PlaybackSource? {
+        val fresh = sources.filter { isFreshRemoteSource(it, now) }
+        val adaptiveVideos = fresh.filter {
+            it.contentType == ContentType.ADAPTIVE_VIDEO &&
+                hasValidDashRanges(it) &&
+                (it.height ?: 0) > 0 &&
+                (it.bitrate ?: 0L) > 0L
+        }
+        val adaptiveAudios = fresh.filter {
+            it.contentType == ContentType.AUDIO &&
+                hasValidDashRanges(it) &&
+                (it.bitrate ?: 0L) > 0L
+        }
+        if (adaptiveVideos.isEmpty() || adaptiveAudios.isEmpty()) return null
+
+        val durationMs = maxOf(
+            durationSeconds.toLong().coerceAtLeast(0L) * 1000L,
+            adaptiveVideos.maxOfOrNull { it.approxDurationMs ?: 0L } ?: 0L,
+            adaptiveAudios.maxOfOrNull { it.approxDurationMs ?: 0L } ?: 0L
+        )
+        if (durationMs <= 0L) return null
+
+        val originalAudios = adaptiveAudios.filter { it.isOriginalAudio }.ifEmpty { adaptiveAudios }
+
+        // Select consistent container + single codec family so ExoPlayer AdaptiveTrackSelection can switch seamlessly
+        val mp4AvcVideos = adaptiveVideos.filter {
+            isMp4Container(it) && codecFamily(it) == "avc1"
+        }
+        val mp4AacAudios = originalAudios.filter {
+            isMp4Container(it) && (codecFamily(it) == "mp4a" || it.codecs.isEmpty())
+        }
+        val webmVp9Videos = adaptiveVideos.filter {
+            it.container == MediaContainer.WEBM && codecFamily(it) == "vp9"
+        }
+        val webmOpusAudios = originalAudios.filter {
+            it.container == MediaContainer.WEBM && (codecFamily(it) == "opus" || it.codecs.isEmpty())
+        }
+
+        val (selectedVideosRaw, selectedAudiosRaw, videoMime, audioMime) = when {
+            mp4AvcVideos.distinctBy { it.height }.size >= 2 && mp4AacAudios.isNotEmpty() ->
+                listOf(mp4AvcVideos, mp4AacAudios, "video/mp4", "audio/mp4")
+            webmVp9Videos.distinctBy { it.height }.size >= 2 && webmOpusAudios.isNotEmpty() ->
+                listOf(webmVp9Videos, webmOpusAudios, "video/webm", "audio/webm")
+            mp4AvcVideos.isNotEmpty() && mp4AacAudios.isNotEmpty() ->
+                listOf(mp4AvcVideos, mp4AacAudios, "video/mp4", "audio/mp4")
+            webmVp9Videos.isNotEmpty() && webmOpusAudios.isNotEmpty() ->
+                listOf(webmVp9Videos, webmOpusAudios, "video/webm", "audio/webm")
+            else -> return null
+        }
+
+        @Suppress("UNCHECKED_CAST")
+        val rawVideoList = selectedVideosRaw as List<PlaybackSource>
+        @Suppress("UNCHECKED_CAST")
+        val rawAudioList = selectedAudiosRaw as List<PlaybackSource>
+        val videoMimeType = videoMime as String
+        val audioMimeType = audioMime as String
+
+        val boundedVideos = if (preferSafeAvc) {
+            rawVideoList.filter { (it.height ?: 0) <= 1080 }.ifEmpty { rawVideoList }
+        } else {
+            rawVideoList
+        }
+
+        // Keep 1 clean representation per resolution height
+        val videoReps = boundedVideos
+            .groupBy { it.height ?: 0 }
+            .values
+            .map { group ->
+                group.sortedWith(
+                    compareBy<PlaybackSource> {
+                        if (preferSafeAvc) (it.fps ?: 30) > 30 else false
+                    }.thenByDescending { it.bitrate ?: 0L }
+                ).first()
+            }
+            .sortedByDescending { it.height ?: 0 }
+
+        if (videoReps.size < 2) return null
+
+        // Keep up to 2 audio bitrates (low + standard) for smooth ABR fallback on slow links
+        val sortedAudios = rawAudioList.sortedBy { it.bitrate ?: 0L }
+        val audioReps = buildList {
+            sortedAudios.firstOrNull()?.let(::add)
+            sortedAudios.lastOrNull { it.bitrate != firstOrNull()?.bitrate && (it.bitrate ?: 0L) <= 192_000L }
+                ?.let(::add)
+            if (isEmpty() || (size == 1 && sortedAudios.size > 1 && sortedAudios.last() !== first())) {
+                sortedAudios.lastOrNull()?.takeIf { it !== firstOrNull() }?.let(::add)
+            }
+        }.distinctBy { it.formatId ?: it.uri }
+
+        if (audioReps.isEmpty()) return null
+
+        val durationIso = String.format(java.util.Locale.US, "PT%.3fS", durationMs / 1000.0)
+        val xml = buildString {
+            append("""<?xml version="1.0" encoding="UTF-8"?>""")
+            append('\n')
+            append("""<MPD xmlns="urn:mpeg:dash:schema:mpd:2011" profiles="urn:mpeg:dash:profile:isoff-on-demand:2011" type="static" mediaPresentationDuration="$durationIso" minBufferTime="PT1.5S">""")
+            append('\n')
+            append("  <Period>\n")
+            append("""    <AdaptationSet id="0" contentType="video" mimeType="$videoMimeType" subsegmentAlignment="true">""")
+            append('\n')
+            videoReps.forEachIndexed { idx, v ->
+                val repId = escapeXml(v.formatId ?: "v$idx")
+                val codecAttr = v.codecs.joinToString(",").ifBlank { if (videoMimeType == "video/mp4") "avc1.4d401f" else "vp9" }
+                val wAttr = v.width?.let { """ width="$it"""" }.orEmpty()
+                val hAttr = v.height?.let { """ height="$it"""" }.orEmpty()
+                val fpsAttr = v.fps?.let { """ frameRate="$it"""" }.orEmpty()
+                val bw = (v.bitrate ?: 500_000L).coerceAtLeast(10_000L)
+                append("""      <Representation id="$repId" codecs="${escapeXml(codecAttr)}"$wAttr$hAttr$fpsAttr bandwidth="$bw">""")
+                append('\n')
+                append("        <BaseURL>${escapeXml(v.uri)}</BaseURL>\n")
+                append("""        <SegmentBase indexRange="${v.indexRange}">""")
+                append('\n')
+                append("""          <Initialization range="${v.initRange}"/>""")
+                append('\n')
+                append("        </SegmentBase>\n")
+                append("      </Representation>\n")
+            }
+            append("    </AdaptationSet>\n")
+            append("""    <AdaptationSet id="1" contentType="audio" mimeType="$audioMimeType">""")
+            append('\n')
+            audioReps.forEachIndexed { idx, a ->
+                val repId = escapeXml(a.formatId ?: "a$idx")
+                val codecAttr = a.codecs.joinToString(",").ifBlank { if (audioMimeType == "audio/mp4") "mp4a.40.2" else "opus" }
+                val rateAttr = a.audioSampleRate?.let { """ audioSamplingRate="$it"""" }.orEmpty()
+                val bw = (a.bitrate ?: 128_000L).coerceAtLeast(16_000L)
+                append("""      <Representation id="$repId" codecs="${escapeXml(codecAttr)}"$rateAttr bandwidth="$bw">""")
+                append('\n')
+                append("        <BaseURL>${escapeXml(a.uri)}</BaseURL>\n")
+                append("""        <SegmentBase indexRange="${a.indexRange}">""")
+                append('\n')
+                append("""          <Initialization range="${a.initRange}"/>""")
+                append('\n')
+                append("        </SegmentBase>\n")
+                append("      </Representation>\n")
+            }
+            append("    </AdaptationSet>\n")
+            append("  </Period>\n")
+            append("</MPD>")
+        }
+
+        val minExpiry = (videoReps + audioReps).mapNotNull { it.expiresAt }.minOrNull()
+        val representative = videoReps.first()
+        return PlaybackSource(
+            uri = representative.uri,
+            contentType = ContentType.DASH,
+            qualityLabel = "Auto",
+            formatId = "dash_abr",
+            mimeType = "application/dash+xml",
+            codecs = representative.codecs,
+            container = representative.container,
+            expiresAt = minExpiry,
+            headers = representative.headers,
+            bitrate = representative.bitrate,
+            width = null,
+            height = null,
+            isAdaptive = true,
+            approxDurationMs = durationMs,
+            dashManifestXml = xml
+        )
+    }
+
+    private fun pickAudioForVideo(
+        video: PlaybackSource,
+        audioTracks: List<PlaybackSource>,
+        maxAudioBitrateBps: Long?
+    ): PlaybackSource? {
+        if (audioTracks.isEmpty()) return null
+        val originalPool = audioTracks.filter { it.isOriginalAudio }.ifEmpty { audioTracks }
+        val containerMatching = originalPool.filter { audio ->
+            when (video.container) {
+                MediaContainer.MP4 -> audio.container == MediaContainer.MP4
+                MediaContainer.WEBM -> audio.container == MediaContainer.WEBM
+                else -> true
+            }
+        }.ifEmpty { originalPool }
+
+        // On low-res (<= 360p) or bitrate-capped links, avoid pairing oversized audio streams
+        val effectiveCap = when {
+            maxAudioBitrateBps != null -> maxAudioBitrateBps
+            (video.height ?: 0) in 1..360 -> 135_000L
+            else -> null
+        }
+        return if (effectiveCap != null) {
+            containerMatching
+                .filter { (it.bitrate ?: 0L) <= effectiveCap }
+                .maxByOrNull { it.bitrate ?: 0L }
+                ?: containerMatching.minByOrNull { it.bitrate ?: Long.MAX_VALUE }
+        } else {
+            containerMatching.maxByOrNull { it.bitrate ?: 0L }
+        }
+    }
+
     fun selectPlaybackCandidates(
         sources: List<PlaybackSource>,
         now: Long = System.currentTimeMillis(),
-        preferSafeAvc: Boolean = false
+        preferSafeAvc: Boolean = false,
+        durationSeconds: Int = 0,
+        networkMaxVideoHeight: Int? = null,
+        maxAudioBitrateBps: Long? = null
     ): List<PlaybackSource> {
         val fresh = sources.filter { isFreshRemoteSource(it, now) }
+        val dashSource = buildDashAdaptiveSource(
+            sources = fresh,
+            durationSeconds = durationSeconds,
+            now = now,
+            preferSafeAvc = preferSafeAvc
+        )
         val hlsStreams = fresh.filter { it.contentType == ContentType.HLS }
         val progressiveStreams = fresh.filter { it.contentType == ContentType.PROGRESSIVE }
         val audioTracks = fresh.filter { it.contentType == ContentType.AUDIO }
@@ -208,13 +481,7 @@ object MediaSelection {
 
         val pairedAdaptive = if (audioTracks.isNotEmpty()) {
             adaptiveVideos.mapNotNull { video ->
-                val matchingAudio = audioTracks.firstOrNull { audio ->
-                    when (video.container) {
-                        MediaContainer.MP4 -> audio.container == MediaContainer.MP4
-                        MediaContainer.WEBM -> audio.container == MediaContainer.WEBM
-                        else -> true
-                    }
-                } ?: audioTracks.firstOrNull()
+                val matchingAudio = pickAudioForVideo(video, audioTracks, maxAudioBitrateBps)
                 matchingAudio?.let { audio ->
                     video.copy(
                         audioUri = audio.uri,
@@ -226,13 +493,21 @@ object MediaSelection {
             emptyList()
         }
 
+        val maxStartHeight = networkMaxVideoHeight ?: Int.MAX_VALUE
         val playable = pairedAdaptive + progressiveStreams
         val rankedPlayable = if (preferSafeAvc) {
             playable.sortedWith(
                 compareByDescending<PlaybackSource> {
-                    isAvcOrSafeProgressive(it) && (it.height ?: 0) in 1..720
+                    val h = it.height ?: 0
+                    h in 1..minOf(720, maxStartHeight) && isAvcOrSafeProgressive(it)
                 }
-                    .thenByDescending { isAvcOrSafeProgressive(it) && (it.height ?: 0) in 721..1080 }
+                    .thenByDescending {
+                        isAvcOrSafeProgressive(it) && (it.height ?: 0) in 1..720
+                    }
+                    .thenByDescending {
+                        isAvcOrSafeProgressive(it) && (it.height ?: 0) in 721..1080
+                    }
+                    .thenByDescending { (it.height ?: 0) in 1..minOf(720, maxStartHeight) }
                     .thenByDescending { (it.height ?: 0) in 1..720 }
                     .thenByDescending { isAvcOrSafeProgressive(it) }
                     .thenByDescending { it.height ?: 0 }
@@ -241,7 +516,11 @@ object MediaSelection {
             )
         } else {
             playable.sortedWith(
-                compareByDescending<PlaybackSource> { (it.height ?: 0) in 1..1080 }
+                compareByDescending<PlaybackSource> {
+                    val h = it.height ?: 0
+                    h in 1..minOf(1080, maxStartHeight)
+                }
+                    .thenByDescending { (it.height ?: 0) in 1..1080 }
                     .thenByDescending { it.height ?: 0 }
                     .thenByDescending { src ->
                         src.codecs.any { it.startsWith("avc1", ignoreCase = true) } || src.codecs.isEmpty()
@@ -251,15 +530,133 @@ object MediaSelection {
             )
         }
 
-        val ordered = if (preferSafeAvc) {
-            rankedPlayable + hlsStreams
-        } else {
-            hlsStreams + rankedPlayable
+        val ordered = buildList {
+            if (dashSource != null) {
+                add(dashSource)
+            }
+            if (preferSafeAvc) {
+                addAll(rankedPlayable)
+                addAll(hlsStreams)
+            } else {
+                addAll(hlsStreams)
+                addAll(rankedPlayable)
+            }
         }
-        val combined = ordered.distinctBy { "${it.uri}|${it.audioUri.orEmpty()}" }
+        val combined = ordered.distinctBy { "${it.contentType}:${it.uri}|${it.audioUri.orEmpty()}" }
         if (combined.isNotEmpty()) return combined
         if (audioTracks.isNotEmpty()) return audioTracks
         return adaptiveVideos.map { it.copy(qualityLabel = "${it.qualityLabel} (No Audio)") }
+    }
+
+    fun buildQualityOptions(
+        candidates: List<PlaybackSource>,
+        rawSources: List<PlaybackSource>,
+        activeSource: PlaybackSource?,
+        activeTrackHeight: Int? = null
+    ): List<QualityOption> {
+        if (candidates.isEmpty()) return emptyList()
+
+        // If DASH adaptive manifest is active, surface Auto + deduplicated resolution steps that switch seamlessly
+        if (activeSource?.contentType == ContentType.DASH) {
+            val dashIdx = candidates.indexOfFirst { it.contentType == ContentType.DASH }.coerceAtLeast(0)
+            val autoSubtitle = if (activeTrackHeight != null && activeTrackHeight > 0) {
+                "Adapts to network speed · Current: ${activeTrackHeight}p"
+            } else {
+                "Adapts automatically to your network"
+            }
+            val options = mutableListOf(
+                QualityOption(
+                    id = "auto_dash",
+                    label = "Auto (Recommended)",
+                    subtitle = autoSubtitle,
+                    candidateIndex = dashIdx,
+                    targetHeight = null,
+                    isAuto = true
+                )
+            )
+            // Find the video sources belonging to the same codec/container family or fallback to all fresh adaptive heights
+            val useWebm = activeSource.container == MediaContainer.WEBM ||
+                activeSource.codecs.any { it.startsWith("vp9", ignoreCase = true) }
+            val expectedCodec = if (useWebm) "vp9" else "avc1"
+            val matchingResolutions = rawSources
+                .filter {
+                    it.contentType == ContentType.ADAPTIVE_VIDEO &&
+                        hasValidDashRanges(it) &&
+                        (it.height ?: 0) > 0 &&
+                        codecFamily(it) == expectedCodec
+                }
+                .groupBy { it.height ?: 0 }
+                .values
+                .mapNotNull { grp -> grp.maxByOrNull { it.bitrate ?: 0L } }
+                .sortedByDescending { it.height ?: 0 }
+
+            matchingResolutions.forEach { src ->
+                val h = src.height ?: return@forEach
+                val fpsPart = src.fps?.takeIf { it > 30 }?.let { " · ${it}fps" }.orEmpty()
+                val brPart = formatBitrateLabel(src.bitrate)?.let { " · $it" }.orEmpty()
+                val label = src.qualityLabel.ifBlank { "${h}p" }
+                options.add(
+                    QualityOption(
+                        id = "dash_${h}_${src.formatId ?: label}",
+                        label = label,
+                        subtitle = "${formatCodecBadge(src)}$fpsPart$brPart",
+                        candidateIndex = dashIdx,
+                        targetHeight = h,
+                        isAuto = false
+                    )
+                )
+            }
+            return options
+        }
+
+        // Non-DASH fallback (HLS, live, progressive-only, or offline): deduplicate by resolution so 1080p/720p/480p don't repeat 3x!
+        val options = mutableListOf<QualityOption>()
+        val hlsIdx = candidates.indexOfFirst { it.contentType == ContentType.HLS }
+        if (hlsIdx >= 0) {
+            val hls = candidates[hlsIdx]
+            val sub = if (activeTrackHeight != null && activeTrackHeight > 0 && activeSource?.contentType == ContentType.HLS) {
+                "HLS Adaptive · Current: ${activeTrackHeight}p"
+            } else {
+                "HLS Adaptive · Automatic bitrate"
+            }
+            options.add(
+                QualityOption(
+                    id = "auto_hls",
+                    label = "Auto",
+                    subtitle = sub,
+                    candidateIndex = hlsIdx,
+                    targetHeight = null,
+                    isAuto = true
+                )
+            )
+        }
+
+        val seenKeys = HashSet<String>()
+        candidates.forEachIndexed { idx, candidate ->
+            if (candidate.contentType == ContentType.HLS || candidate.contentType == ContentType.DASH) {
+                return@forEachIndexed
+            }
+            val heightKey = candidate.height?.let { "h_$it" } ?: "lbl_${candidate.qualityLabel}"
+            if (!seenKeys.add(heightKey)) return@forEachIndexed
+
+            val codec = formatCodecBadge(candidate)
+            val fpsPart = candidate.fps?.takeIf { it > 30 }?.let { " · ${it}fps" }.orEmpty()
+            val brPart = formatBitrateLabel(candidate.bitrate)?.let { " · $it" }.orEmpty()
+            val modeTag = if (candidate.contentType == ContentType.PROGRESSIVE && candidate.uri.startsWith("https://")) {
+                " · Compatible"
+            } else ""
+            options.add(
+                QualityOption(
+                    id = "cand_${idx}_${candidate.formatId ?: heightKey}",
+                    label = candidate.qualityLabel.ifBlank { candidate.height?.let { "${it}p" } ?: candidate.contentType.name },
+                    subtitle = "$codec$fpsPart$brPart$modeTag",
+                    candidateIndex = idx,
+                    targetHeight = candidate.height,
+                    isAuto = false
+                )
+            )
+        }
+        return options
     }
 
     fun selectDownloadSource(

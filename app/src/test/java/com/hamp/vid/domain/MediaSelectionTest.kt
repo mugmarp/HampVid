@@ -482,4 +482,149 @@ class MediaSelectionTest {
         assertEquals("248", safeRanked[2].formatId)
         assertEquals("hls", safeRanked[3].formatId)
     }
+
+    @Test
+    fun `buildDashAdaptiveSource produces valid Media3-parseable MPD and deduplicated quality options`() {
+        val v1080Avc = src(
+            uri = "https://cdn.example.com/v1080.mp4?a=1&b=2",
+            type = ContentType.ADAPTIVE_VIDEO,
+            codecs = listOf("avc1.640028"),
+            height = 1080,
+            bitrate = 2_800_000L,
+            formatId = "137"
+        ).copy(width = 1920, fps = 30, initRange = "0-740", indexRange = "741-1200", approxDurationMs = 199_000L)
+
+        val v1080Vp9 = src(
+            uri = "https://cdn.example.com/v1080.webm",
+            type = ContentType.ADAPTIVE_VIDEO,
+            container = MediaContainer.WEBM,
+            mime = "video/webm",
+            codecs = listOf("vp9"),
+            height = 1080,
+            bitrate = 2_400_000L,
+            formatId = "248"
+        ).copy(width = 1920, fps = 30, initRange = "0-220", indexRange = "221-600", approxDurationMs = 199_000L)
+
+        val v720Avc = src(
+            uri = "https://cdn.example.com/v720.mp4",
+            type = ContentType.ADAPTIVE_VIDEO,
+            codecs = listOf("avc1.4d401f"),
+            height = 720,
+            bitrate = 1_400_000L,
+            formatId = "136"
+        ).copy(width = 1280, fps = 30, initRange = "0-740", indexRange = "741-1200", approxDurationMs = 199_000L)
+
+        val v360Avc = src(
+            uri = "https://cdn.example.com/v360.mp4",
+            type = ContentType.ADAPTIVE_VIDEO,
+            codecs = listOf("avc1.4d401e"),
+            height = 360,
+            bitrate = 450_000L,
+            formatId = "134"
+        ).copy(width = 640, fps = 30, initRange = "0-740", indexRange = "741-1200", approxDurationMs = 199_000L)
+
+        val aLow = src(
+            uri = "https://cdn.example.com/a48.m4a",
+            type = ContentType.AUDIO,
+            mime = "audio/mp4",
+            codecs = listOf("mp4a.40.5"),
+            bitrate = 48_000L,
+            formatId = "139"
+        ).copy(initRange = "0-630", indexRange = "631-900", approxDurationMs = 199_000L, audioSampleRate = 22050)
+
+        val aStd = src(
+            uri = "https://cdn.example.com/a128.m4a",
+            type = ContentType.AUDIO,
+            mime = "audio/mp4",
+            codecs = listOf("mp4a.40.2"),
+            bitrate = 128_000L,
+            formatId = "140"
+        ).copy(initRange = "0-630", indexRange = "631-900", approxDurationMs = 199_000L, audioSampleRate = 44100)
+
+        val rawSources = listOf(v1080Avc, v1080Vp9, v720Avc, v360Avc, aLow, aStd)
+        val candidates = MediaSelection.selectPlaybackCandidates(
+            sources = rawSources,
+            now = now,
+            durationSeconds = 199
+        )
+
+        val dash = candidates.firstOrNull()
+        assertNotNull(dash)
+        assertEquals(ContentType.DASH, dash!!.contentType)
+        val xml = dash.dashManifestXml
+        assertNotNull(xml)
+        assertTrue(xml!!.contains("""contentType="video""""))
+        assertTrue(xml.contains("""contentType="audio""""))
+        assertTrue(xml.contains("""indexRange="741-1200""""))
+        assertTrue(xml.contains("""<Initialization range="0-740"/>"""))
+        assertTrue(xml.contains("https://cdn.example.com/v1080.mp4?a=1&amp;b=2"))
+        assertFalse(xml.contains("vp9"))
+
+        val options = MediaSelection.buildQualityOptions(
+            candidates = candidates,
+            rawSources = rawSources,
+            activeSource = dash,
+            activeTrackHeight = 360
+        )
+        assertTrue(options.first().isAuto)
+        assertEquals("Auto (Recommended)", options.first().label)
+        assertEquals(listOf("1080p", "720p", "360p"), options.drop(1).map { it.label })
+    }
+
+    @Test
+    fun `buildQualityOptions deduplicates repeated resolutions for non-DASH candidates`() {
+        val v1080a = src(
+            uri = "https://cdn.example.com/v1080a.mp4",
+            type = ContentType.ADAPTIVE_VIDEO,
+            codecs = listOf("avc1.640028"),
+            height = 1080,
+            bitrate = 2_800_000L,
+            formatId = "137"
+        )
+        val v1080b = src(
+            uri = "https://cdn.example.com/v1080b.webm",
+            type = ContentType.ADAPTIVE_VIDEO,
+            container = MediaContainer.WEBM,
+            mime = "video/webm",
+            codecs = listOf("vp9"),
+            height = 1080,
+            bitrate = 2_400_000L,
+            formatId = "248"
+        )
+        val v1080c = src(
+            uri = "https://cdn.example.com/v1080c.mp4",
+            type = ContentType.ADAPTIVE_VIDEO,
+            codecs = listOf("av01.0.08M.08"),
+            height = 1080,
+            bitrate = 2_000_000L,
+            formatId = "399"
+        )
+        val v720 = src(
+            uri = "https://cdn.example.com/v720.mp4",
+            type = ContentType.ADAPTIVE_VIDEO,
+            codecs = listOf("avc1.4d401f"),
+            height = 720,
+            bitrate = 1_400_000L,
+            formatId = "136"
+        )
+        val a128 = src(
+            uri = "https://cdn.example.com/a128.m4a",
+            type = ContentType.AUDIO,
+            mime = "audio/mp4",
+            codecs = listOf("mp4a.40.2"),
+            bitrate = 128_000L,
+            formatId = "140"
+        )
+
+        val candidates = MediaSelection.selectPlaybackCandidates(
+            sources = listOf(v1080a, v1080b, v1080c, v720, a128),
+            now = now
+        )
+        val options = MediaSelection.buildQualityOptions(
+            candidates = candidates,
+            rawSources = candidates,
+            activeSource = candidates.first()
+        )
+        assertEquals(listOf("1080p", "720p"), options.map { it.label })
+    }
 }

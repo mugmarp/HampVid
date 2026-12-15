@@ -188,33 +188,39 @@ class InnerTubeClient(
 
     suspend fun ensureBootstrap(
         region: String = InnerTubeConstants.defaultRegion(),
-        language: String = InnerTubeConstants.defaultLanguage()
+        language: String = InnerTubeConstants.defaultLanguage(),
+        includePlayerId: Boolean = true
     ): InnerTubeBootstrap {
         val now = System.currentTimeMillis()
         val current = cachedBootstrap
-        if (now - current.fetchedAt < VISITOR_DATA_TTL_MS &&
+        val hasBase = now - current.fetchedAt < VISITOR_DATA_TTL_MS &&
             !current.apiKey.isNullOrBlank() &&
             !current.visitorData.isNullOrBlank()
-        ) {
+        if (hasBase && (!includePlayerId || !current.playerId.isNullOrBlank())) {
             return current
         }
         return bootstrapMutex.withLock {
             val recheckNow = System.currentTimeMillis()
             val latest = cachedBootstrap
-            if (recheckNow - latest.fetchedAt < VISITOR_DATA_TTL_MS &&
+            val latestHasBase = recheckNow - latest.fetchedAt < VISITOR_DATA_TTL_MS &&
                 !latest.apiKey.isNullOrBlank() &&
                 !latest.visitorData.isNullOrBlank()
-            ) {
+            if (latestHasBase && (!includePlayerId || !latest.playerId.isNullOrBlank())) {
                 return@withLock latest
             }
-            if (bootstrapAttemptedAt > 0L && recheckNow - bootstrapAttemptedAt < VISITOR_RETRY_MS) {
+            val needsOnlyPlayerId = latestHasBase && includePlayerId && latest.playerId.isNullOrBlank()
+            if (!needsOnlyPlayerId && bootstrapAttemptedAt > 0L && recheckNow - bootstrapAttemptedAt < VISITOR_RETRY_MS) {
                 return@withLock latest
             }
-            bootstrapAttemptedAt = recheckNow
+            if (!needsOnlyPlayerId) {
+                bootstrapAttemptedAt = recheckNow
+            }
             withContext(Dispatchers.IO) {
                 var updated = latest
-                fetchWebText("https://www.youtube.com/sw.js_data", language = language, region = region)?.let { sw ->
-                    updated = parseBootstrapFromText(sw, updated)
+                if (updated.apiKey.isNullOrBlank() || updated.visitorData.isNullOrBlank()) {
+                    fetchWebText("https://www.youtube.com/sw.js_data", language = language, region = region)?.let { sw ->
+                        updated = parseBootstrapFromText(sw, updated)
+                    }
                 }
                 if (updated.apiKey.isNullOrBlank() || updated.visitorData.isNullOrBlank()) {
                     fetchWebText(
@@ -225,7 +231,7 @@ class InnerTubeClient(
                         updated = parseBootstrapFromText(html, updated)
                     }
                 }
-                if (updated.playerId.isNullOrBlank()) {
+                if (includePlayerId && updated.playerId.isNullOrBlank()) {
                     fetchWebText("https://www.youtube.com/iframe_api", language = language, region = region)?.let { iframeJs ->
                         updated = parseBootstrapFromText(iframeJs, updated)
                     }
@@ -257,7 +263,7 @@ class InnerTubeClient(
             }
         }
 
-        val bootstrap = ensureBootstrap(region, language)
+        val bootstrap = ensureBootstrap(region, language, includePlayerId = false)
         if (config.isWebLike) {
             val webSeed = latestWebVisitorData ?: bootstrap.visitorData
             if (!webSeed.isNullOrBlank()) {
@@ -267,6 +273,11 @@ class InnerTubeClient(
                     latestWebVisitorData = webSeed
                 }
                 return webSeed
+            }
+        } else {
+            val fastSeed = latestVisitorData ?: bootstrap.visitorData
+            if (!fastSeed.isNullOrBlank()) {
+                return fastSeed
             }
         }
 
@@ -323,7 +334,7 @@ class InnerTubeClient(
         awaitVisitorBootstrap: Boolean = true
     ): String? {
         val bootstrap = if (awaitVisitorBootstrap || cachedBootstrap.apiKey == null) {
-            ensureBootstrap(region, language)
+            ensureBootstrap(region, language, includePlayerId = false)
         } else {
             cachedBootstrap
         }
@@ -350,7 +361,7 @@ class InnerTubeClient(
         visitorDataOverride: String? = null
     ): JSONObject = withContext(Dispatchers.IO) {
         val bootstrap = if (awaitVisitorBootstrap || cachedBootstrap.apiKey == null) {
-            ensureBootstrap(region, language)
+            ensureBootstrap(region, language, includePlayerId = false)
         } else {
             cachedBootstrap
         }

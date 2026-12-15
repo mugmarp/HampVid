@@ -153,4 +153,200 @@ class CaptionsAndPlaybackLogicTest {
         val unknown = JSONObject().put("videoDetails", JSONObject().put("isLiveContent", true))
         assertEquals(LiveState.UNKNOWN, PlayerExtractor.classifyLiveState(unknown))
     }
+
+    @Test
+    fun `DashManifestParser parses synthesized YouTube DASH MPD with video and audio representations`() {
+        val now = 1_700_000_000_000L
+        val v720 = com.hamp.vid.domain.PlaybackSource(
+            uri = "https://cdn.example.com/v720.mp4?a=1&b=2",
+            contentType = com.hamp.vid.domain.ContentType.ADAPTIVE_VIDEO,
+            qualityLabel = "720p",
+            formatId = "136",
+            mimeType = "video/mp4",
+            codecs = listOf("avc1.4d401f"),
+            container = com.hamp.vid.domain.MediaContainer.MP4,
+            expiresAt = now + 600_000L,
+            bitrate = 1_400_000L,
+            width = 1280,
+            height = 720,
+            fps = 30,
+            initRange = "0-740",
+            indexRange = "741-1200",
+            approxDurationMs = 199_000L
+        )
+        val v360 = v720.copy(
+            uri = "https://cdn.example.com/v360.mp4",
+            qualityLabel = "360p",
+            formatId = "134",
+            codecs = listOf("avc1.4d401e"),
+            bitrate = 450_000L,
+            width = 640,
+            height = 360
+        )
+        val a128 = com.hamp.vid.domain.PlaybackSource(
+            uri = "https://cdn.example.com/a128.m4a",
+            contentType = com.hamp.vid.domain.ContentType.AUDIO,
+            qualityLabel = "AUDIO",
+            formatId = "140",
+            mimeType = "audio/mp4",
+            codecs = listOf("mp4a.40.2"),
+            container = com.hamp.vid.domain.MediaContainer.MP4,
+            expiresAt = now + 600_000L,
+            bitrate = 128_000L,
+            audioSampleRate = 44100,
+            initRange = "0-630",
+            indexRange = "631-900",
+            approxDurationMs = 199_000L
+        )
+
+        val dash = com.hamp.vid.domain.MediaSelection.buildDashAdaptiveSource(
+            sources = listOf(v720, v360, a128),
+            durationSeconds = 199,
+            now = now
+        )!!
+        val manifest = androidx.media3.exoplayer.dash.manifest.DashManifestParser().parse(
+            android.net.Uri.parse("https://www.youtube.com/manifest.mpd"),
+            dash.dashManifestXml!!.byteInputStream()
+        )
+        assertEquals(1, manifest.periodCount)
+        val period = manifest.getPeriod(0)
+        assertEquals(2, period.adaptationSets.size)
+        assertEquals(2, period.adaptationSets[0].representations.size)
+        assertEquals(1, period.adaptationSets[1].representations.size)
+    }
+
+    @Test
+    fun `PlayerViewModel onPlaybackStalled steps down autoMaxHeightCeiling then falls back to progressive while keeping savedPositionMs`() {
+        val context = androidx.test.core.app.ApplicationProvider.getApplicationContext<android.content.Context>()
+        val db = androidx.room.Room.inMemoryDatabaseBuilder(context, com.hamp.vid.data.db.HampVidDatabase::class.java)
+            .allowMainThreadQueries()
+            .build()
+        try {
+            val innerTube = InnerTubeClient()
+            val ytRepo = com.hamp.vid.data.YouTubeRepository(innerTube)
+            val libRepo = com.hamp.vid.data.db.LibraryRepository(db.hampVidDao())
+            val dlRepo = com.hamp.vid.data.download.DownloadRepository(context, ytRepo)
+            val authMgr = com.hamp.vid.data.account.GoogleAuthManager(
+                context,
+                com.hamp.vid.data.account.YouTubeAccountApi(innerTube.httpClient)
+            )
+            val syncRepo = com.hamp.vid.data.account.YouTubeSyncRepository(
+                authMgr,
+                com.hamp.vid.data.account.YouTubeAccountApi(innerTube.httpClient),
+                libRepo
+            )
+            val vm = com.hamp.vid.ui.player.PlayerViewModel(
+                videoId = "bad_id",
+                initialTitle = "Test Video",
+                initialChannel = "Test Channel",
+                initialThumbnail = "",
+                localUri = null,
+                youTubeRepository = ytRepo,
+                libraryRepository = libRepo,
+                downloadRepository = dlRepo,
+                youTubeSyncRepository = syncRepo,
+                initialNetworkProfile = com.hamp.vid.domain.NetworkPlaybackProfile(
+                    initialMaxVideoHeight = 720,
+                    maxAudioBitrateBps = 192_000L,
+                    estimatedBitrateBps = 1_500_000L,
+                    isMetered = false,
+                    isConstrained = false,
+                    transportLabel = "wifi"
+                )
+            )
+            val future = System.currentTimeMillis() + 600_000L
+            val v720 = com.hamp.vid.domain.PlaybackSource(
+                uri = "https://cdn.example.com/v720.mp4",
+                contentType = com.hamp.vid.domain.ContentType.ADAPTIVE_VIDEO,
+                qualityLabel = "720p",
+                formatId = "136",
+                mimeType = "video/mp4",
+                codecs = listOf("avc1.4d401f"),
+                container = com.hamp.vid.domain.MediaContainer.MP4,
+                expiresAt = future,
+                bitrate = 1_400_000L,
+                width = 1280,
+                height = 720,
+                initRange = "0-740",
+                indexRange = "741-1200",
+                approxDurationMs = 199_000L
+            )
+            val v360 = v720.copy(
+                uri = "https://cdn.example.com/v360.mp4",
+                qualityLabel = "360p",
+                formatId = "134",
+                codecs = listOf("avc1.4d401e"),
+                bitrate = 450_000L,
+                width = 640,
+                height = 360
+            )
+            val a128 = com.hamp.vid.domain.PlaybackSource(
+                uri = "https://cdn.example.com/a128.m4a",
+                contentType = com.hamp.vid.domain.ContentType.AUDIO,
+                qualityLabel = "AUDIO",
+                formatId = "140",
+                mimeType = "audio/mp4",
+                codecs = listOf("mp4a.40.2"),
+                container = com.hamp.vid.domain.MediaContainer.MP4,
+                expiresAt = future,
+                bitrate = 128_000L,
+                initRange = "0-630",
+                indexRange = "631-900",
+                approxDurationMs = 199_000L
+            )
+            val prog360 = com.hamp.vid.domain.PlaybackSource(
+                uri = "https://cdn.example.com/prog360.mp4",
+                contentType = com.hamp.vid.domain.ContentType.PROGRESSIVE,
+                qualityLabel = "360p",
+                formatId = "18",
+                mimeType = "video/mp4",
+                codecs = listOf("avc1.42001e"),
+                container = com.hamp.vid.domain.MediaContainer.MP4,
+                expiresAt = future,
+                bitrate = 500_000L,
+                width = 640,
+                height = 360
+            )
+            vm.seedDetailsForTest(
+                com.hamp.vid.domain.LiveVideoDetails(
+                    id = "dQw4w9WgXcQ",
+                    title = "Test Video",
+                    description = "",
+                    channel = "Test Channel",
+                    channelId = "UC123",
+                    publishedAt = "",
+                    thumbnail = "",
+                    watchUrl = "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+                    views = "100",
+                    likes = "10",
+                    duration = "3:19",
+                    durationSeconds = 199,
+                    nativePlaybackCandidates = listOf(v720, v360, a128, prog360),
+                    captionTracks = emptyList(),
+                    livestream = false,
+                    liveState = LiveState.VOD
+                )
+            )
+            vm.savePlaybackSnapshot(positionMs = 42_500L, autoPlay = true)
+            assertEquals(com.hamp.vid.domain.ContentType.DASH, vm.uiState.value.activeSource?.contentType)
+            assertEquals(720, vm.uiState.value.autoMaxHeightCeiling)
+
+            assertTrue(vm.onPlaybackStalled())
+            assertEquals(480, vm.uiState.value.autoMaxHeightCeiling)
+            assertEquals(42_500L, vm.savedPositionMs)
+
+            assertTrue(vm.onPlaybackStalled())
+            assertEquals(360, vm.uiState.value.autoMaxHeightCeiling)
+
+            assertTrue(vm.onPlaybackStalled())
+            assertEquals(240, vm.uiState.value.autoMaxHeightCeiling)
+
+            assertTrue(vm.onPlaybackStalled())
+            assertEquals(com.hamp.vid.domain.ContentType.PROGRESSIVE, vm.uiState.value.activeSource?.contentType)
+            assertEquals("18", vm.uiState.value.activeSource?.formatId)
+            assertEquals(42_500L, vm.savedPositionMs)
+        } finally {
+            db.close()
+        }
+    }
 }

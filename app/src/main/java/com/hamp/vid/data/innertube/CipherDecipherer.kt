@@ -1289,6 +1289,14 @@ object CipherDecipherer {
             return builder.build().toString()
         }
 
+        fun parseRange(obj: JSONObject?): String? {
+            if (obj == null) return null
+            val start = obj.optString("start").takeIf { it.isNotBlank() }?.toLongOrNull() ?: return null
+            val end = obj.optString("end").takeIf { it.isNotBlank() }?.toLongOrNull() ?: return null
+            if (start < 0L || end < start) return null
+            return "$start-$end"
+        }
+
         fun buildMetadata(uri: String, fmt: JSONObject?): PlaybackSource {
             val rawMime = fmt?.optString("mimeType")?.takeIf { it.isNotBlank() }
             val mimeType = rawMime?.substringBefore(';')?.trim()?.lowercase()
@@ -1309,6 +1317,14 @@ object CipherDecipherer {
                 responseExpiry != null && urlExpiry != null -> minOf(responseExpiry, urlExpiry)
                 else -> responseExpiry ?: urlExpiry
             }
+            val audioTrackObj = fmt?.optJSONObject("audioTrack")
+            val isOriginalAudio = if (audioTrackObj == null) {
+                true
+            } else {
+                audioTrackObj.optBoolean("audioIsDefault", false) ||
+                    audioTrackObj.optString("id").contains("original", ignoreCase = true) ||
+                    audioTrackObj.optString("displayName").contains("original", ignoreCase = true)
+            }
             return PlaybackSource(
                 uri = uri,
                 contentType = ContentType.PROGRESSIVE,
@@ -1323,7 +1339,12 @@ object CipherDecipherer {
                 height = fmt?.optInt("height")?.takeIf { it > 0 },
                 audioChannels = fmt?.optInt("audioChannels")?.takeIf { it > 0 },
                 audioSampleRate = fmt?.optString("audioSampleRate")?.toIntOrNull(),
-                contentLength = fmt?.optString("contentLength")?.takeIf { it.isNotBlank() }
+                contentLength = fmt?.optString("contentLength")?.takeIf { it.isNotBlank() },
+                fps = fmt?.optInt("fps")?.takeIf { it > 0 },
+                initRange = parseRange(fmt?.optJSONObject("initRange")),
+                indexRange = parseRange(fmt?.optJSONObject("indexRange")),
+                approxDurationMs = fmt?.optString("approxDurationMs")?.toLongOrNull()?.takeIf { it > 0L },
+                isOriginalAudio = isOriginalAudio
             )
         }
 

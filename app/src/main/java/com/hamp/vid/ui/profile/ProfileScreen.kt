@@ -363,10 +363,16 @@ fun ProfileScreen(
                         }
 
                         authState.statusMessage?.let { msg ->
+                            val isNeutralStatus = msg.contains("cancelled", ignoreCase = true) ||
+                                msg.contains("signed out", ignoreCase = true)
                             Text(
                                 text = msg,
                                 style = MaterialTheme.typography.bodySmall,
-                                color = HampVidColors.Success
+                                color = if (isNeutralStatus) {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                } else {
+                                    HampVidColors.Success
+                                }
                             )
                         }
                         authState.nonBlockingNotice?.let { notice ->

@@ -57,16 +57,27 @@ object PlayerExtractor {
         var partialHeaders: Map<String, String> = emptyMap()
         var captionHeaders: Map<String, String> = emptyMap()
 
-        val bootstrap = client.ensureBootstrap(region = region, language = language)
-        (poTokenProvider as? AndroidBotGuardPoTokenProvider)?.updatePlayerIdHint(bootstrap.playerId)
+        var bootstrap = client.ensureBootstrap(region = region, language = language, includePlayerId = false)
+        if (!bootstrap.playerId.isNullOrBlank()) {
+            (poTokenProvider as? AndroidBotGuardPoTokenProvider)?.updatePlayerIdHint(bootstrap.playerId)
+        }
         val cpn = InnerTubeConstants.generateCpn()
         val poTokensByVisitor = mutableMapOf<String, PoTokenBundle?>()
 
+        suspend fun ensureWebBootstrap(): InnerTubeBootstrap {
+            if (bootstrap.playerId.isNullOrBlank()) {
+                bootstrap = client.ensureBootstrap(region = region, language = language, includePlayerId = true)
+                (poTokenProvider as? AndroidBotGuardPoTokenProvider)?.updatePlayerIdHint(bootstrap.playerId)
+            }
+            return bootstrap
+        }
+
         suspend fun resolvePoTokensForVisitor(attemptVisitor: String?): PoTokenBundle? {
             if (poTokenProvider == null) return null
+            val webBoot = ensureWebBootstrap()
             val resolvedVisitor = attemptVisitor?.takeIf { it.isNotBlank() }
                 ?: client.currentWebVisitorData()
-                ?: bootstrap.visitorData
+                ?: webBoot.visitorData
             val key = resolvedVisitor.orEmpty()
             if (poTokensByVisitor.containsKey(key)) {
                 return poTokensByVisitor[key]
@@ -74,7 +85,7 @@ object PlayerExtractor {
             val bundle = poTokenProvider.getTokens(
                 visitorData = resolvedVisitor,
                 videoId = videoId,
-                apiKey = bootstrap.apiKey,
+                apiKey = webBoot.apiKey,
                 region = region
             )
             poTokensByVisitor[key] = bundle
@@ -86,7 +97,8 @@ object PlayerExtractor {
                 endpoint = "player",
                 bodyBuilder = { config, attemptVisitor ->
                     val sts = if (config.isWebLike) {
-                        bootstrap.sts ?: CipherDecipherer.getSignatureTimestamp(client.httpClient, bootstrap.playerId)
+                        val webBoot = ensureWebBootstrap()
+                        webBoot.sts ?: CipherDecipherer.getSignatureTimestamp(client.httpClient, webBoot.playerId)
                     } else {
                         null
                     }
@@ -273,6 +285,169 @@ object PlayerExtractor {
         )
     }
 
+    data class WatchNextResult(
+        val relatedVideos: List<LiveVideo>,
+        val comments: LiveCommentsResponse?,
+        val commentsError: String? = null
+    )
+
+    suspend fun extractWatchNext(
+        client: InnerTubeClient,
+        videoId: String,
+        region: String = InnerTubeConstants.defaultRegion(),
+        language: String = InnerTubeConstants.defaultLanguage()
+    ): WatchNextResult {
+        require(VIDEO_ID_REGEX.matches(videoId)) { "Invalid YouTube video ID format." }
+        var related: List<LiveVideo> = emptyList()
+        var comments: LiveCommentsResponse? = null
+
+        runCatching {
+            client.postWithCascade(
+                endpoint = "next",
+                bodyBuilder = { JSONObject().put("videoId", videoId) },
+                clientOrder = listOf(InnerTubeConstants.WEB, InnerTubeConstants.MWEB),
+                region = region,
+                language = language
+            ) { response, clientConfig ->
+                val rel = parseRelatedVideos(response).orEmpty()
+                val rawPage = runCatching { parseCommentsPage(response) }.getOrNull()
+                val resolvedComments = if (rawPage != null && rawPage.items.isEmpty() && rawPage.nextPage != null && !rawPage.disabled) {
+                    val continued = runCatching {
+                        client.post(
+                            endpoint = "next",
+                            body = JSONObject().put("continuation", rawPage.nextPage),
+                            clientConfig = clientConfig,
+                            region = region,
+                            language = language
+                        )
+                    }.getOrNull()
+                    val initial = continued?.let { runCatching { parseCommentsPage(it) }.getOrNull() }
+                    initial?.copy(commentCount = initial.commentCount ?: rawPage.commentCount) ?: rawPage
+                } else {
+                    rawPage
+                }
+                if (rel.isEmpty() && resolvedComments == null) {
+                    return@postWithCascade false
+                }
+                if (rel.isNotEmpty()) related = rel
+                if (resolvedComments != null) comments = resolvedComments
+                true
+            }
+        }
+
+        if (related.isEmpty()) {
+            related = runCatching { extractRelatedVideos(client, videoId, region, language) }.getOrDefault(emptyList())
+        }
+        val commentsErr = if (comments == null) "Comments could not be loaded." else null
+        return WatchNextResult(relatedVideos = related, comments = comments, commentsError = commentsErr)
+    }
+
+    private fun parseRelatedVideos(response: JSONObject): List<LiveVideo>? {
+        val contents = response.optJSONObject("contents")
+        var results: JSONArray? = contents
+            ?.optJSONObject("twoColumnWatchNextResults")
+            ?.optJSONObject("secondaryResults")
+            ?.optJSONObject("secondaryResults")
+            ?.optJSONArray("results")
+            ?: contents?.optJSONObject("singleColumnWatchNextResults")
+                ?.optJSONObject("pivot")
+                ?.optJSONObject("pivot")
+                ?.optJSONArray("contents")
+
+        if (results == null) {
+            val pending = ArrayDeque<Any>()
+            contents?.optJSONObject("singleColumnWatchNextResults")?.let { pending.add(it) }
+            var visited = 0
+            while (pending.isNotEmpty() && visited <= 50_000) {
+                visited++
+                when (val node = pending.removeLast()) {
+                    is JSONObject -> {
+                        val isr = node.optJSONObject("itemSectionRenderer")
+                        if (isr?.optString("sectionIdentifier") == "related-items") {
+                            results = isr.optJSONArray("contents")
+                            break
+                        }
+                        val keys = node.keys()
+                        while (keys.hasNext()) {
+                            pending.add(node.get(keys.next()))
+                        }
+                    }
+                    is JSONArray -> {
+                        for (i in 0 until node.length()) {
+                            pending.add(node.get(i))
+                        }
+                    }
+                }
+            }
+        }
+
+        val nonNullResults = results ?: return null
+        val cards = JSONArray()
+        for (i in 0 until nonNullResults.length()) {
+            val entry = nonNullResults.optJSONObject(i) ?: continue
+            val elem = entry.optJSONObject("elementRenderer")
+            if (elem == null) {
+                cards.put(entry)
+                continue
+            }
+            val videoData = elem.optJSONObject("newElement")
+                ?.optJSONObject("type")
+                ?.optJSONObject("componentType")
+                ?.optJSONObject("model")
+                ?.optJSONObject("videoWithContextModel")
+                ?.optJSONObject("videoWithContextData")
+                ?.optJSONObject("videoData")
+            val dragUrl = videoData?.optString("dragAndDropUrl")?.toHttpUrlOrNull()
+            val vId = if (dragUrl != null && dragUrl.host in listOf("youtube.com", "www.youtube.com", "m.youtube.com") &&
+                dragUrl.encodedPath == "/watch"
+            ) {
+                dragUrl.queryParameter("v")
+            } else null
+
+            if (vId == null || !VIDEO_ID_REGEX.matches(vId)) {
+                cards.put(JSONObject().put("richItemRenderer", JSONObject().put("content", entry)))
+            } else {
+                val lockupMeta = videoData?.optJSONObject("lockupMetadata")
+                    ?.optJSONObject("lockupMetadataViewModel")
+                val metaRows = lockupMeta?.optJSONObject("metadata")
+                    ?.optJSONObject("contentMetadataViewModel")
+                    ?.optJSONArray("metadataRows")
+                val bylineText = metaRows?.optJSONObject(0)?.optJSONArray("metadataParts")
+                    ?.optJSONObject(0)?.optJSONObject("text")
+                val viewCountObj = metaRows?.optJSONObject(1)?.optJSONArray("metadataParts")
+                    ?.optJSONObject(0)?.optJSONObject("text")
+                val videoRenderer = JSONObject().apply {
+                    put("videoId", vId)
+                    put("title", lockupMeta?.opt("title"))
+                    bylineText?.let { put("shortBylineText", it) }
+                    viewCountObj?.let { put("shortViewCountText", it) }
+                    put(
+                        "thumbnail",
+                        JSONObject().put(
+                            "thumbnails",
+                            videoData?.optJSONObject("thumbnail")?.optJSONObject("image")?.optJSONArray("sources")
+                        )
+                    )
+                    put(
+                        "lengthText",
+                        JSONObject().put(
+                            "simpleText",
+                            videoData?.optJSONObject("thumbnail")?.optString("timestampText") ?: ""
+                        )
+                    )
+                }
+                cards.put(JSONObject().put("richItemRenderer", JSONObject().put("content", JSONObject().put("videoRenderer", videoRenderer))))
+            }
+        }
+
+        val synthetic = JSONObject().put(
+            "contents",
+            JSONObject().put("itemSectionRenderer", JSONObject().put("contents", cards))
+        )
+        return runCatching { BrowseExtractor.parseBrowseResponse(synthetic).take(20) }.getOrNull()
+            ?.takeIf { it.isNotEmpty() }
+    }
+
     suspend fun extractRelatedVideos(
         client: InnerTubeClient,
         videoId: String,
@@ -292,110 +467,7 @@ object PlayerExtractor {
             region = region,
             language = language
         ) { response, _ ->
-            val contents = response.optJSONObject("contents")
-            var results: JSONArray? = contents
-                ?.optJSONObject("twoColumnWatchNextResults")
-                ?.optJSONObject("secondaryResults")
-                ?.optJSONObject("secondaryResults")
-                ?.optJSONArray("results")
-                ?: contents?.optJSONObject("singleColumnWatchNextResults")
-                    ?.optJSONObject("pivot")
-                    ?.optJSONObject("pivot")
-                    ?.optJSONArray("contents")
-
-            if (results == null) {
-                val pending = ArrayDeque<Any>()
-                contents?.optJSONObject("singleColumnWatchNextResults")?.let { pending.add(it) }
-                var visited = 0
-                while (pending.isNotEmpty() && visited <= 50_000) {
-                    visited++
-                    when (val node = pending.removeLast()) {
-                        is JSONObject -> {
-                            val isr = node.optJSONObject("itemSectionRenderer")
-                            if (isr?.optString("sectionIdentifier") == "related-items") {
-                                results = isr.optJSONArray("contents")
-                                break
-                            }
-                            val keys = node.keys()
-                            while (keys.hasNext()) {
-                                pending.add(node.get(keys.next()))
-                            }
-                        }
-                        is JSONArray -> {
-                            for (i in 0 until node.length()) {
-                                pending.add(node.get(i))
-                            }
-                        }
-                    }
-                }
-            }
-
-            val nonNullResults = results ?: return@postWithCascade false
-            val cards = JSONArray()
-            for (i in 0 until nonNullResults.length()) {
-                val entry = nonNullResults.optJSONObject(i) ?: continue
-                val elem = entry.optJSONObject("elementRenderer")
-                if (elem == null) {
-                    cards.put(entry)
-                    continue
-                }
-                val videoData = elem.optJSONObject("newElement")
-                    ?.optJSONObject("type")
-                    ?.optJSONObject("componentType")
-                    ?.optJSONObject("model")
-                    ?.optJSONObject("videoWithContextModel")
-                    ?.optJSONObject("videoWithContextData")
-                    ?.optJSONObject("videoData")
-                val dragUrl = videoData?.optString("dragAndDropUrl")?.toHttpUrlOrNull()
-                val vId = if (dragUrl != null && dragUrl.host in listOf("youtube.com", "www.youtube.com", "m.youtube.com") &&
-                    dragUrl.encodedPath == "/watch"
-                ) {
-                    dragUrl.queryParameter("v")
-                } else null
-
-                if (vId == null || !VIDEO_ID_REGEX.matches(vId)) {
-                    cards.put(JSONObject().put("richItemRenderer", JSONObject().put("content", entry)))
-                } else {
-                    val lockupMeta = videoData?.optJSONObject("lockupMetadata")
-                        ?.optJSONObject("lockupMetadataViewModel")
-                    val metaRows = lockupMeta?.optJSONObject("metadata")
-                        ?.optJSONObject("contentMetadataViewModel")
-                        ?.optJSONArray("metadataRows")
-                    val bylineText = metaRows?.optJSONObject(0)?.optJSONArray("metadataParts")
-                        ?.optJSONObject(0)?.optJSONObject("text")
-                    val viewCountObj = metaRows?.optJSONObject(1)?.optJSONArray("metadataParts")
-                        ?.optJSONObject(0)?.optJSONObject("text")
-                    val videoRenderer = JSONObject().apply {
-                        put("videoId", vId)
-                        put("title", lockupMeta?.opt("title"))
-                        bylineText?.let { put("shortBylineText", it) }
-                        viewCountObj?.let { put("shortViewCountText", it) }
-                        put(
-                            "thumbnail",
-                            JSONObject().put(
-                                "thumbnails",
-                                videoData?.optJSONObject("thumbnail")?.optJSONObject("image")?.optJSONArray("sources")
-                            )
-                        )
-                        put(
-                            "lengthText",
-                            JSONObject().put(
-                                "simpleText",
-                                videoData?.optJSONObject("thumbnail")?.optString("timestampText") ?: ""
-                            )
-                        )
-                    }
-                    cards.put(JSONObject().put("richItemRenderer", JSONObject().put("content", JSONObject().put("videoRenderer", videoRenderer))))
-                }
-            }
-
-            val synthetic = JSONObject().put(
-                "contents",
-                JSONObject().put("itemSectionRenderer", JSONObject().put("contents", cards))
-            )
-            val candidateList = runCatching { BrowseExtractor.parseBrowseResponse(synthetic).take(20) }.getOrNull()
-                ?: return@postWithCascade false
-            if (candidateList.isEmpty()) return@postWithCascade false
+            val candidateList = parseRelatedVideos(response) ?: return@postWithCascade false
             parsedRelated = candidateList
             true
         }

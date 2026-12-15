@@ -14,10 +14,14 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -62,7 +66,9 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import com.hamp.vid.R
 import com.hamp.vid.data.db.PlaylistModel
+import com.hamp.vid.domain.ContentType
 import com.hamp.vid.domain.DownloadFormat
+import com.hamp.vid.domain.QualityOption
 import com.hamp.vid.ui.theme.HampVidColors
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -82,7 +88,7 @@ internal fun PlayerModalSheets(
     onDismissCaptionsSheet: () -> Unit,
     showQualitySheet: Boolean,
     onDismissQualitySheet: () -> Unit,
-    onSelectQuality: (Int, String) -> Unit,
+    onSelectQualityOption: (QualityOption) -> Unit,
     showPlaylistSheet: Boolean,
     onDismissPlaylistSheet: () -> Unit,
     onOpenPlaylists: () -> Unit,
@@ -341,44 +347,65 @@ internal fun PlayerModalSheets(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .navigationBarsPadding()
                     .padding(horizontal = 18.dp, vertical = 8.dp)
-                    .padding(bottom = 24.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp)
+                    .padding(bottom = 16.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 SheetHeader("Stream Quality", onDismissQualitySheet)
-                state.allCandidates.forEachIndexed { idx, candidate ->
-                    val selected = idx == state.candidateIndex
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .minimumInteractiveComponentSize()
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.12f) else Color.Transparent)
-                            .clickable {
-                                onSelectQuality(idx, candidate.qualityLabel)
-                                onDismissQualitySheet()
-                            }
-                            .padding(horizontal = 12.dp, vertical = 12.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = candidate.qualityLabel,
-                                style = MaterialTheme.typography.titleSmall,
-                                color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onBackground
-                            )
-                            Text(
-                                text = buildString {
-                                    append(candidate.contentType.name)
-                                    candidate.height?.let { append(" · ${it}p") }
-                                },
-                                style = MaterialTheme.typography.labelMedium,
-                                color = HampVidColors.ForegroundMuted
-                            )
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 380.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    items(state.qualityOptions, key = { it.id }) { option ->
+                        val active = state.activeSource
+                        val isAdaptiveContainer = active?.contentType == ContentType.DASH ||
+                            active?.contentType == ContentType.HLS
+                        val selected = if (isAdaptiveContainer && option.candidateIndex == state.candidateIndex) {
+                            if (option.isAuto) state.selectedQualityHeight == null
+                            else state.selectedQualityHeight == option.targetHeight
+                        } else {
+                            option.candidateIndex == state.candidateIndex
                         }
-                        if (selected) {
-                            Icon(Icons.Filled.CheckCircle, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .minimumInteractiveComponentSize()
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(
+                                    if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)
+                                    else Color.Transparent
+                                )
+                                .clickable(role = Role.Button) {
+                                    onSelectQualityOption(option)
+                                    onDismissQualitySheet()
+                                }
+                                .padding(horizontal = 12.dp, vertical = 10.dp)
+                                .testTag("quality_option_${option.id}"),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = option.label,
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onBackground
+                                )
+                                Text(
+                                    text = option.subtitle,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = HampVidColors.ForegroundMuted
+                                )
+                            }
+                            if (selected) {
+                                Icon(
+                                    imageVector = Icons.Filled.CheckCircle,
+                                    contentDescription = "Selected quality",
+                                    tint = MaterialTheme.colorScheme.primary
+                                )
+                            }
                         }
                     }
                 }

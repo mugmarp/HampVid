@@ -20,7 +20,9 @@ import com.hamp.vid.domain.LiveState
 import com.hamp.vid.domain.LiveVideo
 import com.hamp.vid.domain.LiveVideoDetails
 import com.hamp.vid.domain.MediaSelection
+import com.hamp.vid.domain.NetworkPlaybackProfile
 import com.hamp.vid.domain.PlaybackSource
+import com.hamp.vid.domain.QualityOption
 import com.hamp.vid.domain.ResolutionPurpose
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -31,6 +33,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import okhttp3.OkHttpClient
 
 data class PlayerUiState(
     val videoId: String,
@@ -44,6 +47,12 @@ data class PlayerUiState(
     val allCandidates: List<PlaybackSource> = emptyList(),
     val candidateIndex: Int = 0,
     val playbackError: String? = null,
+    val selectedQualityHeight: Int? = null,
+    val autoMaxHeightCeiling: Int? = null,
+    val activeTrackHeight: Int? = null,
+    val maxAudioBitrateBps: Long = 192_000L,
+    val initialBitrateEstimateBps: Long = 1_800_000L,
+    val qualityOptions: List<QualityOption> = emptyList(),
     val captionTracks: List<CaptionTrack> = emptyList(),
     val selectedCaptionTrackId: String? = null,
     val captionCues: List<CaptionCue> = emptyList(),
@@ -68,6 +77,23 @@ data class PlayerUiState(
     val fillScreen: Boolean = false
 ) {
     val activeSource: PlaybackSource? get() = allCandidates.getOrNull(candidateIndex)
+    val qualityBadgeLabel: String
+        get() {
+            val active = activeSource ?: return ""
+            return if (active.contentType == ContentType.DASH || active.contentType == ContentType.HLS) {
+                val matchedLabel = selectedQualityHeight?.let { target ->
+                    qualityOptions.firstOrNull { !it.isAuto && it.targetHeight == target }?.label
+                        ?: "${target}p"
+                }
+                when {
+                    matchedLabel != null -> matchedLabel
+                    activeTrackHeight != null && activeTrackHeight > 0 -> "Auto · ${activeTrackHeight}p"
+                    else -> "Auto"
+                }
+            } else {
+                active.qualityLabel
+            }
+        }
     val selectedCaptionTrack: CaptionTrack?
         get() = captionTracks.firstOrNull { it.id == selectedCaptionTrackId }
     val watchUrl: String
@@ -88,8 +114,12 @@ class PlayerViewModel(
     private val youTubeRepository: YouTubeRepository,
     private val libraryRepository: LibraryRepository,
     private val downloadRepository: DownloadRepository,
-    private val youTubeSyncRepository: YouTubeSyncRepository
+    private val youTubeSyncRepository: YouTubeSyncRepository,
+    initialNetworkProfile: NetworkPlaybackProfile = NetworkPlaybackProfile.UNCONSTRAINED_DEFAULT
 ) : ViewModel() {
+
+    val httpClient: OkHttpClient
+        get() = youTubeRepository.innerTube.httpClient
 
     private val offlineCandidate: List<PlaybackSource> =
         if (!localUri.isNullOrBlank() && localUri.startsWith("file:///")) {
@@ -105,6 +135,14 @@ class PlayerViewModel(
         }
 
     private val offlineOnly = !localUri.isNullOrBlank()
+    private var networkProfile: NetworkPlaybackProfile = initialNetworkProfile
+    private var preferSafeAvc: Boolean = MediaSelection.isRiskyVideoDecoder()
+
+    private fun initialAutoCeiling(): Int? {
+        val decoderCap = if (preferSafeAvc) 720 else 1080
+        val netCap = networkProfile.initialMaxVideoHeight
+        return minOf(decoderCap, netCap)
+    }
 
     private val _uiState = MutableStateFlow(
         PlayerUiState(
@@ -115,6 +153,15 @@ class PlayerViewModel(
             offlineOnly = offlineOnly,
             detailsLoading = !offlineOnly,
             allCandidates = offlineCandidate,
+            autoMaxHeightCeiling = initialAutoCeiling(),
+            maxAudioBitrateBps = networkProfile.maxAudioBitrateBps,
+            initialBitrateEstimateBps = networkProfile.estimatedBitrateBps,
+            qualityOptions = MediaSelection.buildQualityOptions(
+                candidates = offlineCandidate,
+                rawSources = offlineCandidate,
+                activeSource = offlineCandidate.firstOrNull()
+            ),
+            relatedLoading = !offlineOnly,
             commentsLoading = !offlineOnly
         )
     )
@@ -140,10 +187,10 @@ class PlayerViewModel(
     private var detailsJob: Job? = null
     private var relatedJob: Job? = null
     private var commentsJob: Job? = null
+    private var watchNextJob: Job? = null
     private var captionJob: Job? = null
     private var lastExpiryRecoveryAt = 0L
     private var lastHistorySavedPositionMs = -1L
-    private var preferSafeAvc: Boolean = MediaSelection.isRiskyVideoDecoder()
 
     var savedPositionMs: Long = 0L
         private set
@@ -154,6 +201,42 @@ class PlayerViewModel(
     fun savePlaybackSnapshot(positionMs: Long, autoPlay: Boolean) {
         savedPositionMs = positionMs.coerceAtLeast(0L)
         savedAutoPlay = autoPlay
+    }
+
+    @androidx.annotation.VisibleForTesting
+    internal fun seedDetailsForTest(details: LiveVideoDetails) {
+        val candidates = MediaSelection.selectPlaybackCandidates(
+            sources = details.nativePlaybackCandidates,
+            preferSafeAvc = preferSafeAvc,
+            durationSeconds = details.durationSeconds,
+            networkMaxVideoHeight = networkProfile.initialMaxVideoHeight,
+            maxAudioBitrateBps = networkProfile.maxAudioBitrateBps
+        )
+        val combined = offlineCandidate + candidates
+        val active = combined.firstOrNull()
+        _uiState.update { cur ->
+            cur.copy(
+                details = details,
+                title = details.title,
+                channel = details.channel,
+                thumbnail = details.thumbnail,
+                detailsLoading = false,
+                detailsError = null,
+                allCandidates = combined,
+                candidateIndex = 0,
+                selectedQualityHeight = null,
+                autoMaxHeightCeiling = initialAutoCeiling(),
+                activeTrackHeight = active?.height,
+                qualityOptions = MediaSelection.buildQualityOptions(
+                    candidates = combined,
+                    rawSources = details.nativePlaybackCandidates,
+                    activeSource = active,
+                    activeTrackHeight = active?.height
+                ),
+                captionTracks = details.captionTracks,
+                playbackError = null
+            )
+        }
     }
 
     init {
@@ -167,16 +250,44 @@ class PlayerViewModel(
             }
         }
         if (!offlineOnly) {
-            loadDetails()
-            loadRelated()
-            loadComments()
+            detailsJob = viewModelScope.launch {
+                loadDetailsInternal()
+                loadWatchNextInternal()
+            }
+        }
+    }
+
+    fun updateNetworkProfile(profile: NetworkPlaybackProfile) {
+        networkProfile = profile
+        _uiState.update { cur ->
+            val updatedCeiling = if (cur.selectedQualityHeight == null && cur.autoMaxHeightCeiling == null) {
+                initialAutoCeiling()
+            } else {
+                cur.autoMaxHeightCeiling?.let { minOf(it, initialAutoCeiling() ?: it) } ?: initialAutoCeiling()
+            }
+            cur.copy(
+                maxAudioBitrateBps = profile.maxAudioBitrateBps,
+                initialBitrateEstimateBps = profile.estimatedBitrateBps,
+                autoMaxHeightCeiling = updatedCeiling
+            )
         }
     }
 
     fun retryDetails() {
         if (offlineOnly) return
-        _uiState.update { it.copy(candidateIndex = 0, playbackError = null) }
-        loadDetails()
+        _uiState.update {
+            it.copy(
+                candidateIndex = 0,
+                selectedQualityHeight = null,
+                autoMaxHeightCeiling = initialAutoCeiling(),
+                activeTrackHeight = null,
+                playbackError = null
+            )
+        }
+        detailsJob?.cancel()
+        detailsJob = viewModelScope.launch {
+            loadDetailsInternal()
+        }
     }
 
     fun retryRelated() {
@@ -187,6 +298,35 @@ class PlayerViewModel(
         if (!offlineOnly) loadComments()
     }
 
+    fun selectQualityOption(option: QualityOption) {
+        val state = _uiState.value
+        val chosen = state.allCandidates.getOrNull(option.candidateIndex) ?: return
+        if (!state.offlineOnly && !MediaSelection.isFreshRemoteSource(chosen)) {
+            retryDetails()
+            return
+        }
+        val active = state.activeSource
+        val stayOnAdaptiveContainer = (active?.contentType == ContentType.DASH || active?.contentType == ContentType.HLS) &&
+            option.candidateIndex == state.candidateIndex
+        _uiState.update { cur ->
+            val nextCandidates = cur.allCandidates
+            val nextActive = nextCandidates.getOrNull(option.candidateIndex)
+            val nextCeiling = if (option.isAuto) initialAutoCeiling() else null
+            cur.copy(
+                candidateIndex = option.candidateIndex,
+                selectedQualityHeight = if (stayOnAdaptiveContainer) option.targetHeight else null,
+                autoMaxHeightCeiling = nextCeiling,
+                playbackError = null,
+                qualityOptions = MediaSelection.buildQualityOptions(
+                    candidates = nextCandidates,
+                    rawSources = cur.details?.nativePlaybackCandidates ?: nextCandidates,
+                    activeSource = nextActive,
+                    activeTrackHeight = if (stayOnAdaptiveContainer) cur.activeTrackHeight else nextActive?.height
+                )
+            )
+        }
+    }
+
     fun selectCandidate(index: Int) {
         val candidates = _uiState.value.allCandidates
         val chosen = candidates.getOrNull(index) ?: return
@@ -194,7 +334,35 @@ class PlayerViewModel(
             retryDetails()
             return
         }
-        _uiState.update { it.copy(candidateIndex = index, playbackError = null) }
+        _uiState.update { cur ->
+            cur.copy(
+                candidateIndex = index,
+                selectedQualityHeight = null,
+                playbackError = null,
+                qualityOptions = MediaSelection.buildQualityOptions(
+                    candidates = candidates,
+                    rawSources = cur.details?.nativePlaybackCandidates ?: candidates,
+                    activeSource = chosen,
+                    activeTrackHeight = chosen.height
+                )
+            )
+        }
+    }
+
+    fun onActiveVideoTrackChanged(height: Int?) {
+        val validHeight = height?.takeIf { it > 0 }
+        _uiState.update { cur ->
+            if (cur.activeTrackHeight == validHeight) return@update cur
+            cur.copy(
+                activeTrackHeight = validHeight,
+                qualityOptions = MediaSelection.buildQualityOptions(
+                    candidates = cur.allCandidates,
+                    rawSources = cur.details?.nativePlaybackCandidates ?: cur.allCandidates,
+                    activeSource = cur.activeSource,
+                    activeTrackHeight = validHeight
+                )
+            )
+        }
     }
 
     fun setPlaybackSpeed(speed: Float) {
@@ -222,6 +390,7 @@ class PlayerViewModel(
         val state = _uiState.value
         val active = state.activeSource
         val alreadySafeAvc = active != null &&
+            active.contentType != ContentType.DASH &&
             (active.height ?: 0) in 1..720 &&
             (active.codecs.any { it.startsWith("avc1", ignoreCase = true) } ||
                 (active.contentType == ContentType.PROGRESSIVE && active.codecs.isEmpty()))
@@ -230,20 +399,97 @@ class PlayerViewModel(
         val details = state.details ?: return false
         val reranked = MediaSelection.selectPlaybackCandidates(
             sources = details.nativePlaybackCandidates,
-            preferSafeAvc = true
+            preferSafeAvc = true,
+            durationSeconds = details.durationSeconds,
+            networkMaxVideoHeight = minOf(720, networkProfile.initialMaxVideoHeight),
+            maxAudioBitrateBps = networkProfile.maxAudioBitrateBps
         )
-        val firstReranked = reranked.firstOrNull() ?: return false
+        val nonDash = reranked.filterNot { it.contentType == ContentType.DASH }
+        val targetList = nonDash.ifEmpty { reranked }
+        val firstReranked = targetList.firstOrNull() ?: return false
         if (active != null && firstReranked.uri == active.uri && firstReranked.audioUri == active.audioUri) {
             return false
         }
+        val combined = offlineCandidate + targetList
         _uiState.update {
             it.copy(
-                allCandidates = offlineCandidate + reranked,
+                allCandidates = combined,
                 candidateIndex = 0,
-                playbackError = null
+                selectedQualityHeight = null,
+                autoMaxHeightCeiling = minOf(720, networkProfile.initialMaxVideoHeight),
+                playbackError = null,
+                qualityOptions = MediaSelection.buildQualityOptions(
+                    candidates = combined,
+                    rawSources = details.nativePlaybackCandidates,
+                    activeSource = combined.firstOrNull(),
+                    activeTrackHeight = combined.firstOrNull()?.height
+                )
             )
         }
         return true
+    }
+
+    fun onPlaybackStalled(): Boolean {
+        val state = _uiState.value
+        val active = state.activeSource ?: return false
+
+        // Adaptive DASH/HLS path: lower ceiling seamlessly without tearing down stream unless already at floor
+        if (active.contentType == ContentType.DASH || active.contentType == ContentType.HLS) {
+            val currentCeil = state.selectedQualityHeight ?: state.activeTrackHeight ?: state.autoMaxHeightCeiling ?: 1080
+            val nextCeil = when {
+                currentCeil > 480 -> 480
+                currentCeil > 360 -> 360
+                currentCeil > 240 -> 240
+                else -> null
+            }
+            if (nextCeil != null) {
+                _uiState.update { cur ->
+                    cur.copy(
+                        selectedQualityHeight = null,
+                        autoMaxHeightCeiling = nextCeil,
+                        maxAudioBitrateBps = minOf(cur.maxAudioBitrateBps, 96_000L),
+                        feedbackMessage = "Slow connection: adapting quality to ${nextCeil}p"
+                    )
+                }
+                return true
+            }
+        }
+
+        // Fallback to a lower-bitrate / progressive candidate if available
+        val currentHeight = active.height ?: Int.MAX_VALUE
+        val lowerIdx = state.allCandidates.withIndex()
+            .filter { (idx, cand) ->
+                idx != state.candidateIndex &&
+                    (cand.uri.startsWith("file:///") || MediaSelection.isFreshRemoteSource(cand)) &&
+                    cand.contentType != ContentType.DASH &&
+                    ((cand.height ?: 0) in 1 until currentHeight || cand.contentType == ContentType.PROGRESSIVE)
+            }
+            .sortedWith(
+                compareByDescending<IndexedValue<PlaybackSource>> {
+                    it.value.contentType == ContentType.PROGRESSIVE && (it.value.height ?: 0) <= 360
+                }.thenBy { it.value.height ?: Int.MAX_VALUE }
+            )
+            .firstOrNull()?.index
+
+        if (lowerIdx != null) {
+            val nextSource = state.allCandidates[lowerIdx]
+            _uiState.update { cur ->
+                cur.copy(
+                    candidateIndex = lowerIdx,
+                    selectedQualityHeight = null,
+                    playbackError = null,
+                    feedbackMessage = "Slow connection: switching to ${nextSource.qualityLabel}",
+                    qualityOptions = MediaSelection.buildQualityOptions(
+                        candidates = cur.allCandidates,
+                        rawSources = cur.details?.nativePlaybackCandidates ?: cur.allCandidates,
+                        activeSource = nextSource,
+                        activeTrackHeight = nextSource.height
+                    )
+                )
+            }
+            return true
+        }
+        return onPlaybackFailed("Stream stalled while buffering.")
     }
 
     fun onPlaybackFailed(errorMessage: String?): Boolean {
@@ -254,7 +500,20 @@ class PlayerViewModel(
                     (candidate.uri.startsWith("file:///") || MediaSelection.isFreshRemoteSource(candidate))
             }?.index
         if (nextIndex != null) {
-            _uiState.update { it.copy(candidateIndex = nextIndex, playbackError = null) }
+            val nextSource = state.allCandidates[nextIndex]
+            _uiState.update { cur ->
+                cur.copy(
+                    candidateIndex = nextIndex,
+                    selectedQualityHeight = null,
+                    playbackError = null,
+                    qualityOptions = MediaSelection.buildQualityOptions(
+                        candidates = cur.allCandidates,
+                        rawSources = cur.details?.nativePlaybackCandidates ?: cur.allCandidates,
+                        activeSource = nextSource,
+                        activeTrackHeight = nextSource.height
+                    )
+                )
+            }
             return true
         }
         val current = state.activeSource
@@ -328,7 +587,10 @@ class PlayerViewModel(
                 .onSuccess { details ->
                     val refreshedCandidates = MediaSelection.selectPlaybackCandidates(
                         sources = details.nativePlaybackCandidates,
-                        preferSafeAvc = preferSafeAvc
+                        preferSafeAvc = preferSafeAvc,
+                        durationSeconds = details.durationSeconds,
+                        networkMaxVideoHeight = networkProfile.initialMaxVideoHeight,
+                        maxAudioBitrateBps = networkProfile.maxAudioBitrateBps
                     )
                     _uiState.update { cur ->
                         val updatedCandidates = if (refreshedCandidates.isNotEmpty()) {
@@ -337,6 +599,7 @@ class PlayerViewModel(
                             cur.allCandidates
                         }
                         val nextIdx = if (refreshedCandidates.isNotEmpty()) 0 else cur.candidateIndex
+                        val nextActive = updatedCandidates.getOrNull(nextIdx)
                         cur.copy(
                             details = details,
                             title = details.title,
@@ -344,6 +607,13 @@ class PlayerViewModel(
                             thumbnail = details.thumbnail,
                             allCandidates = updatedCandidates,
                             candidateIndex = nextIdx,
+                            selectedQualityHeight = null,
+                            qualityOptions = MediaSelection.buildQualityOptions(
+                                candidates = updatedCandidates,
+                                rawSources = details.nativePlaybackCandidates,
+                                activeSource = nextActive,
+                                activeTrackHeight = nextActive?.height
+                            ),
                             captionTracks = details.captionTracks,
                             captionRefreshing = false
                         )
@@ -551,58 +821,110 @@ class PlayerViewModel(
         _uiState.update { it.copy(feedbackMessage = null) }
     }
 
-    private fun loadDetails() {
-        detailsJob?.cancel()
+    private suspend fun loadDetailsInternal() {
         if (!Regex("^[\\w-]{6,20}$").matches(videoId)) {
             _uiState.update { it.copy(detailsLoading = false, detailsError = "This video link is invalid.") }
             return
         }
         _uiState.update { it.copy(detailsLoading = true, detailsError = null) }
-        detailsJob = viewModelScope.launch {
-            runCatching {
-                val details = youTubeRepository.fetchYouTubeVideo(videoId, ResolutionPurpose.PLAYBACK)
-                val candidates = MediaSelection.selectPlaybackCandidates(
-                    sources = details.nativePlaybackCandidates,
-                    preferSafeAvc = preferSafeAvc
-                )
-                if (candidates.isEmpty()) {
-                    val msg = if (details.liveState == LiveState.UPCOMING) {
-                        "This livestream has not started yet (Upcoming)."
-                    } else {
-                        "No unexpired playback source is available. Retry to resolve fresh media."
-                    }
-                    throw IllegalStateException(msg)
+        runCatching {
+            val details = youTubeRepository.fetchYouTubeVideo(videoId, ResolutionPurpose.PLAYBACK)
+            val candidates = MediaSelection.selectPlaybackCandidates(
+                sources = details.nativePlaybackCandidates,
+                preferSafeAvc = preferSafeAvc,
+                durationSeconds = details.durationSeconds,
+                networkMaxVideoHeight = networkProfile.initialMaxVideoHeight,
+                maxAudioBitrateBps = networkProfile.maxAudioBitrateBps
+            )
+            if (candidates.isEmpty()) {
+                val msg = if (details.liveState == LiveState.UPCOMING) {
+                    "This livestream has not started yet (Upcoming)."
+                } else {
+                    "No unexpired playback source is available. Retry to resolve fresh media."
                 }
-                details to candidates
-            }.onSuccess { (details, candidates) ->
+                throw IllegalStateException(msg)
+            }
+            details to candidates
+        }.onSuccess { (details, candidates) ->
+            val combined = offlineCandidate + candidates
+            val active = combined.firstOrNull()
+            _uiState.update { cur ->
+                cur.copy(
+                    details = details,
+                    title = details.title,
+                    channel = details.channel,
+                    thumbnail = details.thumbnail,
+                    detailsLoading = false,
+                    detailsError = null,
+                    allCandidates = combined,
+                    candidateIndex = 0,
+                    selectedQualityHeight = null,
+                    autoMaxHeightCeiling = initialAutoCeiling(),
+                    activeTrackHeight = active?.height,
+                    qualityOptions = MediaSelection.buildQualityOptions(
+                        candidates = combined,
+                        rawSources = details.nativePlaybackCandidates,
+                        activeSource = active,
+                        activeTrackHeight = active?.height
+                    ),
+                    captionTracks = details.captionTracks,
+                    playbackError = null
+                )
+            }
+            libraryRepository.recordHistory(
+                videoId,
+                LocalVideoMetadata(details.title, details.channel, details.thumbnail),
+                progress = null
+            )
+        }.onFailure { err ->
+            val message = err.message ?: "Video details could not be loaded."
+            _uiState.update {
+                it.copy(
+                    detailsLoading = false,
+                    detailsError = message
+                )
+            }
+        }
+    }
+
+    private suspend fun loadWatchNextInternal() {
+        if (!Regex("^[\\w-]{6,20}$").matches(videoId)) return
+        _uiState.update {
+            it.copy(
+                relatedLoading = true,
+                relatedError = null,
+                commentsLoading = true,
+                commentsError = null
+            )
+        }
+        runCatching { youTubeRepository.fetchYouTubeWatchNext(videoId) }
+            .onSuccess { result ->
                 _uiState.update { cur ->
+                    val commentsResp = result.comments
                     cur.copy(
-                        details = details,
-                        title = details.title,
-                        channel = details.channel,
-                        thumbnail = details.thumbnail,
-                        detailsLoading = false,
-                        detailsError = null,
-                        allCandidates = offlineCandidate + candidates,
-                        captionTracks = details.captionTracks,
-                        playbackError = null
-                    )
-                }
-                libraryRepository.recordHistory(
-                    videoId,
-                    LocalVideoMetadata(details.title, details.channel, details.thumbnail),
-                    progress = null
-                )
-            }.onFailure { err ->
-                val message = err.message ?: "Video details could not be loaded."
-                _uiState.update {
-                    it.copy(
-                        detailsLoading = false,
-                        detailsError = message
+                        relatedVideos = result.relatedVideos,
+                        relatedLoading = false,
+                        relatedError = if (result.relatedVideos.isEmpty()) "Related videos could not be loaded." else null,
+                        comments = commentsResp?.items ?: cur.comments,
+                        commentCount = commentsResp?.commentCount ?: cur.commentCount,
+                        commentsNextPage = commentsResp?.nextPage,
+                        commentsDisabled = commentsResp?.disabled ?: false,
+                        commentsLoading = false,
+                        commentsError = if (commentsResp == null) result.commentsError else null
                     )
                 }
             }
-        }
+            .onFailure { err ->
+                val msg = err.message ?: "Related items could not be loaded."
+                _uiState.update {
+                    it.copy(
+                        relatedLoading = false,
+                        relatedError = msg,
+                        commentsLoading = false,
+                        commentsError = msg
+                    )
+                }
+            }
     }
 
     private fun loadRelated() {
