@@ -332,14 +332,19 @@ class CaptionsAndPlaybackLogicTest {
             assertEquals(720, vm.uiState.value.autoMaxHeightCeiling)
 
             assertTrue(vm.onPlaybackStalled())
-            assertEquals(480, vm.uiState.value.autoMaxHeightCeiling)
+            assertEquals(360, vm.uiState.value.autoMaxHeightCeiling)
+            assertEquals(96_000L, vm.uiState.value.maxAudioBitrateBps)
             assertEquals(42_500L, vm.savedPositionMs)
 
+            // Re-selecting Auto restores network profile audio bitrate and initial ceiling
+            val autoOption = vm.uiState.value.qualityOptions.first { it.isAuto }
+            vm.selectQualityOption(autoOption)
+            assertEquals(192_000L, vm.uiState.value.maxAudioBitrateBps)
+            assertEquals(720, vm.uiState.value.autoMaxHeightCeiling)
+
+            // Step down to 360p again, then fall back cleanly to progressive 360p (no phantom 240p step)
             assertTrue(vm.onPlaybackStalled())
             assertEquals(360, vm.uiState.value.autoMaxHeightCeiling)
-
-            assertTrue(vm.onPlaybackStalled())
-            assertEquals(240, vm.uiState.value.autoMaxHeightCeiling)
 
             assertTrue(vm.onPlaybackStalled())
             assertEquals(com.hamp.vid.domain.ContentType.PROGRESSIVE, vm.uiState.value.activeSource?.contentType)

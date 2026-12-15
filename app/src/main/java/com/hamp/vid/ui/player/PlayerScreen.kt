@@ -5,10 +5,10 @@ import android.content.Context
 import android.content.ContextWrapper
 import android.content.pm.ActivityInfo
 import android.media.AudioManager
-import android.net.Uri
 import android.view.LayoutInflater
 import android.view.ViewGroup
 import android.view.WindowManager
+import android.widget.FrameLayout
 import androidx.activity.compose.BackHandler
 import androidx.annotation.OptIn
 import androidx.compose.animation.AnimatedVisibility
@@ -105,6 +105,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.net.toUri
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
@@ -149,6 +150,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
+@OptIn(UnstableApi::class)
 private class PlayerBundle(
     val player: ExoPlayer,
     val trackSelector: DefaultTrackSelector
@@ -224,6 +226,7 @@ fun PlayerScreen(
     var posterVisible by remember { mutableStateOf(true) }
     var showControls by remember { mutableStateOf(true) }
     var shouldAutoPlay by remember { mutableStateOf(viewModel.savedAutoPlay) }
+    var pausedByLifecycle by remember { mutableStateOf(false) }
     var pendingRestorePositionMs by remember { mutableLongStateOf(viewModel.savedPositionMs) }
     var restorePending by remember { mutableStateOf(viewModel.savedPositionMs > 0L) }
 
@@ -367,7 +370,12 @@ fun PlayerScreen(
             }
 
             override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
-                shouldAutoPlay = playWhenReady
+                if (playWhenReady) {
+                    pausedByLifecycle = false
+                    shouldAutoPlay = true
+                } else if (!pausedByLifecycle) {
+                    shouldAutoPlay = false
+                }
             }
 
             override fun onRenderedFirstFrame() {
@@ -460,6 +468,7 @@ fun PlayerScreen(
                         pendingRestorePositionMs = restorePos
                         restorePending = restorePos > 0L
                         shouldAutoPlay = viewModel.savedAutoPlay
+                        pausedByLifecycle = false
                         val src = currentActiveSource
                         if (!currentOfflineOnly && src != null && !MediaSelection.isFreshRemoteSource(src)) {
                             viewModel.retryDetails()
@@ -467,13 +476,27 @@ fun PlayerScreen(
                         isStarted = true
                     }
                 }
+                Lifecycle.Event.ON_RESUME -> {
+                    if (pausedByLifecycle) {
+                        pausedByLifecycle = false
+                        exoPlayer?.let { player ->
+                            if (!player.playWhenReady && currentShouldAutoPlay) {
+                                player.play()
+                            }
+                        }
+                    }
+                }
                 Lifecycle.Event.ON_PAUSE -> {
                     exoPlayer?.let { player ->
+                        val wasAutoPlay = currentShouldAutoPlay || player.playWhenReady
+                        if (wasAutoPlay && player.playWhenReady) {
+                            pausedByLifecycle = true
+                        }
                         viewModel.savePlaybackSnapshot(
                             positionMs = player.currentPosition.coerceAtLeast(0L),
-                            autoPlay = currentShouldAutoPlay
+                            autoPlay = wasAutoPlay
                         )
-                        if (player.isPlaying) {
+                        if (player.isPlaying || player.playWhenReady) {
                             player.pause()
                         }
                     }
@@ -485,6 +508,7 @@ fun PlayerScreen(
                             autoPlay = currentShouldAutoPlay
                         )
                     }
+                    pausedByLifecycle = false
                     isPlaying = false
                     isBuffering = false
                     isStarted = false
@@ -501,7 +525,7 @@ fun PlayerScreen(
     // Keep MediaSession metadata updated without interrupting playback
     LaunchedEffect(exoPlayer, state.title, state.channel, state.thumbnail) {
         val player = exoPlayer ?: return@LaunchedEffect
-        val artwork = state.thumbnail.takeIf { it.isNotBlank() }?.let { runCatching { Uri.parse(it) }.getOrNull() }
+        val artwork = state.thumbnail.takeIf { it.isNotBlank() }?.let { runCatching { it.toUri() }.getOrNull() }
         player.playlistMetadata = MediaMetadata.Builder()
             .setTitle(state.title)
             .setArtist(state.channel.ifBlank { "YouTube" })
@@ -534,7 +558,7 @@ fun PlayerScreen(
             val dashSource = if (!xml.isNullOrBlank()) {
                 runCatching {
                     val manifest = DashManifestParser().parse(
-                        Uri.parse("https://www.youtube.com/manifest.mpd"),
+                        "https://www.youtube.com/manifest.mpd".toUri(),
                         xml.byteInputStream()
                     )
                     DashMediaSource.Factory(dataSourceFactory).createMediaSource(manifest)
@@ -552,7 +576,7 @@ fun PlayerScreen(
             return@LaunchedEffect
         }
 
-        val artwork = state.thumbnail.takeIf { it.isNotBlank() }?.let { runCatching { Uri.parse(it) }.getOrNull() }
+        val artwork = state.thumbnail.takeIf { it.isNotBlank() }?.let { runCatching { it.toUri() }.getOrNull() }
         val metadata = MediaMetadata.Builder()
             .setTitle(state.title)
             .setArtist(state.channel.ifBlank { "YouTube" })
@@ -1059,7 +1083,7 @@ private fun PlayerVideoContainer(
                         val view = if (props.useCompatibilityRenderer) {
                             LayoutInflater.from(ctx).inflate(
                                 R.layout.hampvid_texture_player_view,
-                                null,
+                                FrameLayout(ctx),
                                 false
                             ) as PlayerView
                         } else {

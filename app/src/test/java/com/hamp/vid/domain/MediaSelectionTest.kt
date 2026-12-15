@@ -627,4 +627,84 @@ class MediaSelectionTest {
         )
         assertEquals(listOf("1080p", "720p"), options.map { it.label })
     }
+
+    @Test
+    fun `buildQualityOptions with preferSafeAvc excludes capped 1440p VP9 and matches MPD fps and heights`() {
+        val v1440Vp9 = src(
+            uri = "https://cdn.example.com/v1440.webm",
+            type = ContentType.ADAPTIVE_VIDEO,
+            container = MediaContainer.WEBM,
+            mime = "video/webm",
+            codecs = listOf("vp9"),
+            height = 1440,
+            bitrate = 5_000_000L,
+            formatId = "271"
+        ).copy(width = 2560, fps = 30, initRange = "0-220", indexRange = "221-600", approxDurationMs = 180_000L)
+
+        val v1080Vp9_60 = src(
+            uri = "https://cdn.example.com/v1080_60.webm",
+            type = ContentType.ADAPTIVE_VIDEO,
+            container = MediaContainer.WEBM,
+            mime = "video/webm",
+            codecs = listOf("vp9"),
+            height = 1080,
+            bitrate = 3_600_000L,
+            formatId = "303"
+        ).copy(width = 1920, fps = 60, initRange = "0-220", indexRange = "221-600", approxDurationMs = 180_000L)
+
+        val v1080Vp9_30 = src(
+            uri = "https://cdn.example.com/v1080_30.webm",
+            type = ContentType.ADAPTIVE_VIDEO,
+            container = MediaContainer.WEBM,
+            mime = "video/webm",
+            codecs = listOf("vp9"),
+            height = 1080,
+            bitrate = 2_200_000L,
+            formatId = "248"
+        ).copy(width = 1920, fps = 30, initRange = "0-220", indexRange = "221-600", approxDurationMs = 180_000L)
+
+        val v360Vp9 = src(
+            uri = "https://cdn.example.com/v360.webm",
+            type = ContentType.ADAPTIVE_VIDEO,
+            container = MediaContainer.WEBM,
+            mime = "video/webm",
+            codecs = listOf("vp9"),
+            height = 360,
+            bitrate = 400_000L,
+            formatId = "243"
+        ).copy(width = 640, fps = 30, initRange = "0-220", indexRange = "221-600", approxDurationMs = 180_000L)
+
+        val opusAudio = src(
+            uri = "https://cdn.example.com/a128.webm",
+            type = ContentType.AUDIO,
+            container = MediaContainer.WEBM,
+            mime = "audio/webm",
+            codecs = listOf("opus"),
+            bitrate = 128_000L,
+            formatId = "251"
+        ).copy(initRange = "0-220", indexRange = "221-600", approxDurationMs = 180_000L, audioSampleRate = 48000)
+
+        val rawSources = listOf(v1440Vp9, v1080Vp9_60, v1080Vp9_30, v360Vp9, opusAudio)
+        val candidates = MediaSelection.selectPlaybackCandidates(
+            sources = rawSources,
+            now = now,
+            preferSafeAvc = true,
+            durationSeconds = 180
+        )
+        val dash = candidates.first()
+        assertEquals(ContentType.DASH, dash.contentType)
+        assertEquals(listOf(1080, 360), MediaSelection.dashManifestHeights(dash.dashManifestXml))
+
+        val options = MediaSelection.buildQualityOptions(
+            candidates = candidates,
+            rawSources = rawSources,
+            activeSource = dash,
+            activeTrackHeight = 360,
+            preferSafeAvc = true
+        )
+        assertEquals(listOf(1080, 360), options.drop(1).mapNotNull { it.targetHeight })
+        val option1080 = options.first { it.targetHeight == 1080 }
+        assertFalse(option1080.subtitle.contains("60fps"))
+        assertTrue(option1080.id.contains("_248"))
+    }
 }

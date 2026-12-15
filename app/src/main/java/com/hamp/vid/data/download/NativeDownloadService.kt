@@ -354,7 +354,7 @@ class NativeDownloadService : JobService() {
     }
 
     private fun ensureNotificationChannel() {
-        if (Build.VERSION.SDK_INT < 26 || channelCreated) return
+        if (channelCreated) return
         synchronized(channelLock) {
             if (channelCreated) return
             getSystemService(NotificationManager::class.java)?.createNotificationChannel(

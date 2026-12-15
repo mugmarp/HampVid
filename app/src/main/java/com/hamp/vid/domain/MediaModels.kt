@@ -157,6 +157,7 @@ data class DownloadSourceSelection(
 
 object MediaSelection {
     private val BYTE_RANGE_REGEX = Regex("""^\d+-\d+$""")
+    private val MPD_HEIGHT_REGEX = Regex("""\bheight="(\d+)"""")
 
     fun isFreshRemoteSource(source: PlaybackSource, now: Long = System.currentTimeMillis()): Boolean {
         return try {
@@ -322,24 +323,8 @@ object MediaSelection {
         val videoMimeType = videoMime as String
         val audioMimeType = audioMime as String
 
-        val boundedVideos = if (preferSafeAvc) {
-            rawVideoList.filter { (it.height ?: 0) <= 1080 }.ifEmpty { rawVideoList }
-        } else {
-            rawVideoList
-        }
-
         // Keep 1 clean representation per resolution height
-        val videoReps = boundedVideos
-            .groupBy { it.height ?: 0 }
-            .values
-            .map { group ->
-                group.sortedWith(
-                    compareBy<PlaybackSource> {
-                        if (preferSafeAvc) (it.fps ?: 30) > 30 else false
-                    }.thenByDescending { it.bitrate ?: 0L }
-                ).first()
-            }
-            .sortedByDescending { it.height ?: 0 }
+        val videoReps = selectDashVideoRepresentations(rawVideoList, preferSafeAvc)
 
         if (videoReps.size < 2) return null
 
@@ -548,11 +533,47 @@ object MediaSelection {
         return adaptiveVideos.map { it.copy(qualityLabel = "${it.qualityLabel} (No Audio)") }
     }
 
+    private fun selectDashVideoRepresentations(
+        videos: List<PlaybackSource>,
+        preferSafeAvc: Boolean
+    ): List<PlaybackSource> {
+        val bounded = if (preferSafeAvc) {
+            videos.filter { (it.height ?: 0) <= 1080 }.ifEmpty { videos }
+        } else {
+            videos
+        }
+        return bounded
+            .groupBy { it.height ?: 0 }
+            .values
+            .map { group ->
+                group.sortedWith(
+                    compareBy<PlaybackSource> {
+                        if (preferSafeAvc) (it.fps ?: 30) > 30 else false
+                    }.thenByDescending { it.bitrate ?: 0L }
+                ).first()
+            }
+            .sortedByDescending { it.height ?: 0 }
+    }
+
+    fun dashManifestHeights(dashManifestXml: String?): List<Int> {
+        if (dashManifestXml.isNullOrBlank()) return emptyList()
+        val videoBlock = dashManifestXml
+            .substringAfter("""contentType="video"""", missingDelimiterValue = "")
+            .substringBefore("</AdaptationSet>", missingDelimiterValue = "")
+        val scanTarget = videoBlock.ifBlank { dashManifestXml }
+        val heights = LinkedHashSet<Int>()
+        for (match in MPD_HEIGHT_REGEX.findAll(scanTarget)) {
+            match.groupValues.getOrNull(1)?.toIntOrNull()?.takeIf { it > 0 }?.let(heights::add)
+        }
+        return heights.sortedDescending()
+    }
+
     fun buildQualityOptions(
         candidates: List<PlaybackSource>,
         rawSources: List<PlaybackSource>,
         activeSource: PlaybackSource?,
-        activeTrackHeight: Int? = null
+        activeTrackHeight: Int? = null,
+        preferSafeAvc: Boolean = false
     ): List<QualityOption> {
         if (candidates.isEmpty()) return emptyList()
 
@@ -578,17 +599,21 @@ object MediaSelection {
             val useWebm = activeSource.container == MediaContainer.WEBM ||
                 activeSource.codecs.any { it.startsWith("vp9", ignoreCase = true) }
             val expectedCodec = if (useWebm) "vp9" else "avc1"
-            val matchingResolutions = rawSources
-                .filter {
-                    it.contentType == ContentType.ADAPTIVE_VIDEO &&
-                        hasValidDashRanges(it) &&
-                        (it.height ?: 0) > 0 &&
-                        codecFamily(it) == expectedCodec
+            val manifestHeights = dashManifestHeights(activeSource.dashManifestXml).toSet()
+            val matchingVideos = rawSources.filter {
+                it.contentType == ContentType.ADAPTIVE_VIDEO &&
+                    hasValidDashRanges(it) &&
+                    (it.height ?: 0) > 0 &&
+                    codecFamily(it) == expectedCodec
+            }
+            val matchingResolutions = selectDashVideoRepresentations(matchingVideos, preferSafeAvc)
+                .let { reps ->
+                    if (manifestHeights.isNotEmpty()) {
+                        reps.filter { (it.height ?: 0) in manifestHeights }.ifEmpty { reps }
+                    } else {
+                        reps
+                    }
                 }
-                .groupBy { it.height ?: 0 }
-                .values
-                .mapNotNull { grp -> grp.maxByOrNull { it.bitrate ?: 0L } }
-                .sortedByDescending { it.height ?: 0 }
 
             matchingResolutions.forEach { src ->
                 val h = src.height ?: return@forEach

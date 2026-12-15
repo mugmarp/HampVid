@@ -159,7 +159,8 @@ class PlayerViewModel(
             qualityOptions = MediaSelection.buildQualityOptions(
                 candidates = offlineCandidate,
                 rawSources = offlineCandidate,
-                activeSource = offlineCandidate.firstOrNull()
+                activeSource = offlineCandidate.firstOrNull(),
+                preferSafeAvc = preferSafeAvc
             ),
             relatedLoading = !offlineOnly,
             commentsLoading = !offlineOnly
@@ -231,7 +232,8 @@ class PlayerViewModel(
                     candidates = combined,
                     rawSources = details.nativePlaybackCandidates,
                     activeSource = active,
-                    activeTrackHeight = active?.height
+                    activeTrackHeight = active?.height,
+                    preferSafeAvc = preferSafeAvc
                 ),
                 captionTracks = details.captionTracks,
                 playbackError = null
@@ -280,6 +282,7 @@ class PlayerViewModel(
                 candidateIndex = 0,
                 selectedQualityHeight = null,
                 autoMaxHeightCeiling = initialAutoCeiling(),
+                maxAudioBitrateBps = networkProfile.maxAudioBitrateBps,
                 activeTrackHeight = null,
                 playbackError = null
             )
@@ -316,12 +319,14 @@ class PlayerViewModel(
                 candidateIndex = option.candidateIndex,
                 selectedQualityHeight = if (stayOnAdaptiveContainer) option.targetHeight else null,
                 autoMaxHeightCeiling = nextCeiling,
+                maxAudioBitrateBps = networkProfile.maxAudioBitrateBps,
                 playbackError = null,
                 qualityOptions = MediaSelection.buildQualityOptions(
                     candidates = nextCandidates,
                     rawSources = cur.details?.nativePlaybackCandidates ?: nextCandidates,
                     activeSource = nextActive,
-                    activeTrackHeight = if (stayOnAdaptiveContainer) cur.activeTrackHeight else nextActive?.height
+                    activeTrackHeight = if (stayOnAdaptiveContainer) cur.activeTrackHeight else nextActive?.height,
+                    preferSafeAvc = preferSafeAvc
                 )
             )
         }
@@ -338,12 +343,14 @@ class PlayerViewModel(
             cur.copy(
                 candidateIndex = index,
                 selectedQualityHeight = null,
+                maxAudioBitrateBps = networkProfile.maxAudioBitrateBps,
                 playbackError = null,
                 qualityOptions = MediaSelection.buildQualityOptions(
                     candidates = candidates,
                     rawSources = cur.details?.nativePlaybackCandidates ?: candidates,
                     activeSource = chosen,
-                    activeTrackHeight = chosen.height
+                    activeTrackHeight = chosen.height,
+                    preferSafeAvc = preferSafeAvc
                 )
             )
         }
@@ -359,7 +366,8 @@ class PlayerViewModel(
                     candidates = cur.allCandidates,
                     rawSources = cur.details?.nativePlaybackCandidates ?: cur.allCandidates,
                     activeSource = cur.activeSource,
-                    activeTrackHeight = validHeight
+                    activeTrackHeight = validHeight,
+                    preferSafeAvc = preferSafeAvc
                 )
             )
         }
@@ -417,12 +425,14 @@ class PlayerViewModel(
                 candidateIndex = 0,
                 selectedQualityHeight = null,
                 autoMaxHeightCeiling = minOf(720, networkProfile.initialMaxVideoHeight),
+                maxAudioBitrateBps = networkProfile.maxAudioBitrateBps,
                 playbackError = null,
                 qualityOptions = MediaSelection.buildQualityOptions(
                     candidates = combined,
                     rawSources = details.nativePlaybackCandidates,
                     activeSource = combined.firstOrNull(),
-                    activeTrackHeight = combined.firstOrNull()?.height
+                    activeTrackHeight = combined.firstOrNull()?.height,
+                    preferSafeAvc = preferSafeAvc
                 )
             )
         }
@@ -433,14 +443,38 @@ class PlayerViewModel(
         val state = _uiState.value
         val active = state.activeSource ?: return false
 
-        // Adaptive DASH/HLS path: lower ceiling seamlessly without tearing down stream unless already at floor
+        // Adaptive DASH/HLS path: step down through heights actually available in the manifest/tracks
         if (active.contentType == ContentType.DASH || active.contentType == ContentType.HLS) {
-            val currentCeil = state.selectedQualityHeight ?: state.activeTrackHeight ?: state.autoMaxHeightCeiling ?: 1080
-            val nextCeil = when {
-                currentCeil > 480 -> 480
-                currentCeil > 360 -> 360
-                currentCeil > 240 -> 240
-                else -> null
+            val manifestHeights = if (active.contentType == ContentType.DASH) {
+                MediaSelection.dashManifestHeights(active.dashManifestXml)
+            } else {
+                emptyList()
+            }
+            val optionHeights = state.qualityOptions
+                .mapNotNull { it.targetHeight }
+                .filter { it > 0 }
+                .distinct()
+                .sortedDescending()
+            val availableHeights = manifestHeights.ifEmpty { optionHeights }
+            val currentCeil = state.selectedQualityHeight
+                ?: state.activeTrackHeight
+                ?: state.autoMaxHeightCeiling
+                ?: availableHeights.firstOrNull()
+                ?: 1080
+            val nextCeil = if (availableHeights.isNotEmpty()) {
+                val below = availableHeights.filter { it < currentCeil }
+                if (currentCeil > 480) {
+                    below.firstOrNull { it in 361..480 } ?: below.firstOrNull()
+                } else {
+                    below.firstOrNull()
+                }
+            } else {
+                when {
+                    currentCeil > 480 -> 480
+                    currentCeil > 360 -> 360
+                    currentCeil > 240 -> 240
+                    else -> null
+                }
             }
             if (nextCeil != null) {
                 _uiState.update { cur ->
@@ -483,7 +517,8 @@ class PlayerViewModel(
                         candidates = cur.allCandidates,
                         rawSources = cur.details?.nativePlaybackCandidates ?: cur.allCandidates,
                         activeSource = nextSource,
-                        activeTrackHeight = nextSource.height
+                        activeTrackHeight = nextSource.height,
+                        preferSafeAvc = preferSafeAvc
                     )
                 )
             }
@@ -510,7 +545,8 @@ class PlayerViewModel(
                         candidates = cur.allCandidates,
                         rawSources = cur.details?.nativePlaybackCandidates ?: cur.allCandidates,
                         activeSource = nextSource,
-                        activeTrackHeight = nextSource.height
+                        activeTrackHeight = nextSource.height,
+                        preferSafeAvc = preferSafeAvc
                     )
                 )
             }
@@ -612,7 +648,8 @@ class PlayerViewModel(
                                 candidates = updatedCandidates,
                                 rawSources = details.nativePlaybackCandidates,
                                 activeSource = nextActive,
-                                activeTrackHeight = nextActive?.height
+                                activeTrackHeight = nextActive?.height,
+                                preferSafeAvc = preferSafeAvc
                             ),
                             captionTracks = details.captionTracks,
                             captionRefreshing = false
@@ -865,7 +902,8 @@ class PlayerViewModel(
                         candidates = combined,
                         rawSources = details.nativePlaybackCandidates,
                         activeSource = active,
-                        activeTrackHeight = active?.height
+                        activeTrackHeight = active?.height,
+                        preferSafeAvc = preferSafeAvc
                     ),
                     captionTracks = details.captionTracks,
                     playbackError = null
