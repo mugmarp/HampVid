@@ -131,7 +131,12 @@ private fun HampVidAppShell(widthSizeClass: WindowWidthSizeClass) {
 
     LaunchedEffect(activity) {
         if (activity != null) {
-            app.googleAuthManager.attemptAutoSignIn(activity)
+            val signedIn = app.googleAuthManager.attemptAutoSignIn(activity)
+            if (signedIn && app.googleAuthManager.currentAccessToken() == null) {
+                if (app.googleAuthManager.ensureSilentSessionOnStartup()) {
+                    app.youTubeSyncRepository.syncAll(silentErrors = true)
+                }
+            }
         }
     }
 

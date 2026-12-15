@@ -8,6 +8,7 @@ import android.util.Base64
 import android.util.Log
 import androidx.activity.result.IntentSenderRequest
 import androidx.annotation.VisibleForTesting
+import androidx.core.content.edit
 import androidx.credentials.ClearCredentialStateRequest
 import androidx.credentials.CredentialManager
 import androidx.credentials.CustomCredential
@@ -108,16 +109,24 @@ class GoogleAuthManager(
     fun currentFirebaseUid(): String? = firebaseAuth?.currentUser?.uid
 
     private fun loadPersistedState(): GoogleAuthState {
-        val fbUser = firebaseAuth?.currentUser
-        val signedIn = fbUser != null || prefs.getBoolean(KEY_SIGNED_IN, false)
+        val fbAuth = firebaseAuth
+        val fbUser = fbAuth?.currentUser
+        val signedIn = if (fbAuth != null) {
+            if (fbUser == null && prefs.getBoolean(KEY_SIGNED_IN, false)) {
+                persistProfile(signedIn = false, email = null, displayName = null, avatarUrl = null, lastSyncedAt = null)
+            }
+            fbUser != null
+        } else {
+            prefs.getBoolean(KEY_SIGNED_IN, false)
+        }
         return GoogleAuthState(
             isSignedIn = signedIn,
             firebaseUid = fbUser?.uid,
-            email = fbUser?.email ?: prefs.getString(KEY_EMAIL, null),
-            displayName = fbUser?.displayName ?: prefs.getString(KEY_DISPLAY_NAME, null),
-            avatarUrl = fbUser?.photoUrl?.toString() ?: prefs.getString(KEY_AVATAR_URL, null),
+            email = if (signedIn) fbUser?.email ?: prefs.getString(KEY_EMAIL, null) else null,
+            displayName = if (signedIn) fbUser?.displayName ?: prefs.getString(KEY_DISPLAY_NAME, null) else null,
+            avatarUrl = if (signedIn) fbUser?.photoUrl?.toString() ?: prefs.getString(KEY_AVATAR_URL, null) else null,
             hasYouTubeScope = false,
-            lastSyncedAt = prefs.getLong(KEY_LAST_SYNCED_AT, 0L).takeIf { it > 0L }
+            lastSyncedAt = if (signedIn) prefs.getLong(KEY_LAST_SYNCED_AT, 0L).takeIf { it > 0L } else null
         )
     }
 
@@ -128,13 +137,13 @@ class GoogleAuthManager(
         avatarUrl: String?,
         lastSyncedAt: Long? = _state.value.lastSyncedAt
     ) {
-        prefs.edit().apply {
+        prefs.edit {
             putBoolean(KEY_SIGNED_IN, signedIn)
             if (email != null) putString(KEY_EMAIL, email) else remove(KEY_EMAIL)
             if (displayName != null) putString(KEY_DISPLAY_NAME, displayName) else remove(KEY_DISPLAY_NAME)
             if (avatarUrl != null) putString(KEY_AVATAR_URL, avatarUrl) else remove(KEY_AVATAR_URL)
             if (lastSyncedAt != null) putLong(KEY_LAST_SYNCED_AT, lastSyncedAt) else remove(KEY_LAST_SYNCED_AT)
-        }.apply()
+        }
     }
 
     fun currentAccessToken(): String? = synchronized(sessionLock) {
@@ -198,7 +207,12 @@ class GoogleAuthManager(
         }
     }
 
-    fun markSyncError(message: String, expired: Boolean = false, expectedGeneration: Long? = null) {
+    fun markSyncError(
+        message: String,
+        expired: Boolean = false,
+        expectedGeneration: Long? = null,
+        silent: Boolean = false
+    ) {
         synchronized(sessionLock) {
             if (expectedGeneration != null && expectedGeneration != sessionGeneration.get()) return
             if (expired) {
@@ -209,7 +223,7 @@ class GoogleAuthManager(
                 it.copy(
                     isSyncing = false,
                     hasYouTubeScope = if (expired) false else it.hasYouTubeScope,
-                    errorMessage = message
+                    errorMessage = if (silent) it.errorMessage else message
                 )
             }
         }
@@ -376,7 +390,9 @@ class GoogleAuthManager(
         } catch (err: GetCredentialCancellationException) {
             val elapsedMs = android.os.SystemClock.elapsedRealtime() - credStartMs
             Log.w("Auth", "Google Sign-In flow cancelled/dismissed in ${elapsedMs}ms: ${err.message}", err)
-            if (elapsedMs < 350L && launchLegacyGoogleSignIn(hostActivity, clientId, onLegacySignInNeeded)) {
+            if (shouldFallbackOnCredentialCancel(elapsedMs, err.message) &&
+                launchLegacyGoogleSignIn(hostActivity, clientId, onLegacySignInNeeded)
+            ) {
                 return false
             }
             _state.update {
@@ -387,7 +403,11 @@ class GoogleAuthManager(
                 )
             }
             return false
-        } catch (_: NoCredentialException) {
+        } catch (err: NoCredentialException) {
+            Log.w("Auth", "CredentialManager returned NoCredentialException, attempting Play Services fallback", err)
+            if (launchLegacyGoogleSignIn(hostActivity, clientId, onLegacySignInNeeded)) {
+                return false
+            }
             _state.update {
                 it.copy(
                     isAuthorizing = false,
@@ -538,9 +558,13 @@ class GoogleAuthManager(
         fallbackName: String?,
         fallbackAvatar: String?
     ) {
-        val fbUser = firebaseAuth?.signInWithCredential(
+        val fbAuth = firebaseAuth
+        val fbUser = fbAuth?.signInWithCredential(
             GoogleAuthProvider.getCredential(idToken, null)
         )?.await()?.user
+        if (fbAuth != null && fbUser == null) {
+            throw IllegalStateException("Firebase sign-in did not return an active user.")
+        }
         val email = fbUser?.email ?: fallbackEmail
         val name = fbUser?.displayName ?: fallbackName ?: email
         val avatar = fbUser?.photoUrl?.toString() ?: fallbackAvatar
@@ -557,6 +581,17 @@ class GoogleAuthManager(
                 errorMessage = null
             )
         }
+    }
+
+    internal fun shouldFallbackOnCredentialCancel(elapsedMs: Long, message: String?): Boolean {
+        if (elapsedMs < 700L) return true
+        val msg = message?.lowercase().orEmpty()
+        return msg.contains("blocked") ||
+            msg.contains("reauth") ||
+            msg.contains("caller") ||
+            msg.contains("unavailable") ||
+            msg.contains("failed") ||
+            msg.contains("error")
     }
 
     private fun launchLegacyGoogleSignIn(
@@ -659,7 +694,32 @@ class GoogleAuthManager(
         }
     }
 
-    suspend fun handleAuthorizationIntentResult(data: Intent?): Boolean {
+    suspend fun handleAuthorizationIntentResult(
+        data: Intent?,
+        resultCode: Int = Activity.RESULT_OK
+    ): Boolean {
+        if (resultCode == Activity.RESULT_CANCELED && data == null) {
+            val cloudActive = _state.value.isCloudSynced || _cloudSessionActive.value
+            if (cloudActive) {
+                val accountHint = _state.value.email ?: "your Google account"
+                _state.update {
+                    it.copy(
+                        isAuthorizing = false,
+                        hasYouTubeScope = false,
+                        errorMessage = null,
+                        nonBlockingNotice = "Cloud Backup is active. YouTube Sync was cancelled or blocked (add $accountHint to OAuth Test Users if in Testing mode)."
+                    )
+                }
+            } else {
+                _state.update {
+                    it.copy(
+                        isAuthorizing = false,
+                        errorMessage = "YouTube permission prompt was cancelled."
+                    )
+                }
+            }
+            return false
+        }
         return try {
             val result = Identity.getAuthorizationClient(appContext)
                 .getAuthorizationResultFromIntent(data)

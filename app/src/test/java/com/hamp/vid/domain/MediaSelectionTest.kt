@@ -770,4 +770,88 @@ class MediaSelectionTest {
         assertTrue(option1080.id.contains("_248"))
         assertFalse(option1080.subtitle.contains("60fps"))
     }
+
+    @Test
+    fun `NetworkPolicy does not throttle unvalidated VPN or Ethernet virtual NICs to 360p`() {
+        val fydeosEthernet = NetworkPolicy.resolveProfile(
+            hasInternet = true,
+            isCaptivePortal = false,
+            isUnmeteredCapability = false,
+            isActiveNetworkMetered = false,
+            isCellular = false,
+            isEthernet = true,
+            isWifi = false,
+            isVpn = false,
+            downstreamKbps = 100_000,
+            preferSafeAvc = false
+        )
+        assertEquals(1080, fydeosEthernet.initialMaxVideoHeight)
+        assertEquals(192_000L, fydeosEthernet.maxAudioBitrateBps)
+        assertFalse(fydeosEthernet.isConstrained)
+        assertEquals("ethernet", fydeosEthernet.transportLabel)
+
+        val vpnOverWifi = NetworkPolicy.resolveProfile(
+            hasInternet = true,
+            isCaptivePortal = false,
+            isUnmeteredCapability = false,
+            isActiveNetworkMetered = false,
+            isCellular = false,
+            isWifi = true,
+            isEthernet = false,
+            isVpn = true,
+            downstreamKbps = 50_000,
+            preferSafeAvc = true
+        )
+        assertEquals(720, vpnOverWifi.initialMaxVideoHeight)
+        assertEquals("vpn_wifi", vpnOverWifi.transportLabel)
+        assertFalse(vpnOverWifi.isConstrained)
+
+        val captivePortal = NetworkPolicy.resolveProfile(
+            hasInternet = true,
+            isCaptivePortal = true,
+            isUnmeteredCapability = true,
+            isActiveNetworkMetered = false,
+            isCellular = false,
+            isEthernet = false,
+            isWifi = true,
+            isVpn = false,
+            downstreamKbps = 50_000,
+            preferSafeAvc = false
+        )
+        assertEquals(360, captivePortal.initialMaxVideoHeight)
+        assertTrue(captivePortal.isConstrained)
+    }
+
+    @Test
+    fun `buildQualityOptions exposes deduplicated HLS track heights when HLS is active`() {
+        val hls = src(
+            uri = "https://cdn.example.com/master.m3u8",
+            type = ContentType.HLS,
+            mime = "application/x-mpegURL",
+            formatId = "hls"
+        )
+        val prog360 = src(
+            uri = "https://cdn.example.com/prog360.mp4",
+            type = ContentType.PROGRESSIVE,
+            height = 360,
+            bitrate = 500_000L,
+            formatId = "18"
+        )
+        val candidates = MediaSelection.selectPlaybackCandidates(
+            sources = listOf(prog360, hls),
+            now = now
+        )
+        val options = MediaSelection.buildQualityOptions(
+            candidates = candidates,
+            rawSources = listOf(prog360, hls),
+            activeSource = candidates.first(),
+            activeTrackHeight = 720,
+            availableTrackHeights = listOf(720, 1080, 720, 480, 360)
+        )
+        assertEquals("auto_hls", options.first().id)
+        assertTrue(options.first().subtitle.contains("720p"))
+        val hlsSteps = options.filter { it.id.startsWith("hls_") }
+        assertEquals(listOf(1080, 720, 480, 360), hlsSteps.mapNotNull { it.targetHeight })
+        assertTrue(hlsSteps.all { it.candidateIndex == 0 })
+    }
 }

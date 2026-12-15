@@ -50,6 +50,7 @@ data class PlayerUiState(
     val selectedQualityHeight: Int? = null,
     val autoMaxHeightCeiling: Int? = null,
     val activeTrackHeight: Int? = null,
+    val availableAdaptiveHeights: List<Int> = emptyList(),
     val maxAudioBitrateBps: Long = 192_000L,
     val initialBitrateEstimateBps: Long = 1_800_000L,
     val qualityOptions: List<QualityOption> = emptyList(),
@@ -192,6 +193,7 @@ class PlayerViewModel(
     private var captionJob: Job? = null
     private var lastExpiryRecoveryAt = 0L
     private var lastHistorySavedPositionMs = -1L
+    private var stallLoweredCeiling: Int? = null
 
     var savedPositionMs: Long = 0L
         private set
@@ -215,6 +217,7 @@ class PlayerViewModel(
         )
         val combined = offlineCandidate + candidates
         val active = combined.firstOrNull()
+        stallLoweredCeiling = null
         _uiState.update { cur ->
             cur.copy(
                 details = details,
@@ -228,6 +231,7 @@ class PlayerViewModel(
                 selectedQualityHeight = null,
                 autoMaxHeightCeiling = initialAutoCeiling(),
                 activeTrackHeight = active?.height,
+                availableAdaptiveHeights = emptyList(),
                 qualityOptions = MediaSelection.buildQualityOptions(
                     candidates = combined,
                     rawSources = details.nativePlaybackCandidates,
@@ -260,12 +264,24 @@ class PlayerViewModel(
     }
 
     fun updateNetworkProfile(profile: NetworkPlaybackProfile) {
+        val prevProfile = networkProfile
+        if (profile == prevProfile) return
         networkProfile = profile
+        val networkImproved = profile.initialMaxVideoHeight > prevProfile.initialMaxVideoHeight ||
+            (prevProfile.isConstrained && !profile.isConstrained)
+        if (networkImproved) {
+            stallLoweredCeiling = null
+        }
+        val baseCap = initialAutoCeiling()
+        val effectiveCap = when {
+            stallLoweredCeiling != null && baseCap != null -> minOf(stallLoweredCeiling!!, baseCap)
+            else -> baseCap ?: stallLoweredCeiling
+        }
         _uiState.update { cur ->
-            val updatedCeiling = if (cur.selectedQualityHeight == null && cur.autoMaxHeightCeiling == null) {
-                initialAutoCeiling()
+            val updatedCeiling = if (cur.selectedQualityHeight == null) {
+                effectiveCap
             } else {
-                cur.autoMaxHeightCeiling?.let { minOf(it, initialAutoCeiling() ?: it) } ?: initialAutoCeiling()
+                cur.autoMaxHeightCeiling
             }
             cur.copy(
                 maxAudioBitrateBps = profile.maxAudioBitrateBps,
@@ -278,6 +294,7 @@ class PlayerViewModel(
     fun retryDetails(force: Boolean = true) {
         if (offlineOnly) return
         if (!force && detailsJob?.isActive == true) return
+        stallLoweredCeiling = null
         _uiState.update {
             it.copy(
                 candidateIndex = 0,
@@ -285,6 +302,7 @@ class PlayerViewModel(
                 autoMaxHeightCeiling = initialAutoCeiling(),
                 maxAudioBitrateBps = networkProfile.maxAudioBitrateBps,
                 activeTrackHeight = null,
+                availableAdaptiveHeights = emptyList(),
                 playbackError = null
             )
         }
@@ -309,6 +327,9 @@ class PlayerViewModel(
             retryDetails(force = false)
             return
         }
+        if (option.isAuto) {
+            stallLoweredCeiling = null
+        }
         val active = state.activeSource
         val stayOnAdaptiveContainer = (active?.contentType == ContentType.DASH || active?.contentType == ContentType.HLS) &&
             option.candidateIndex == state.candidateIndex
@@ -316,18 +337,21 @@ class PlayerViewModel(
             val nextCandidates = cur.allCandidates
             val nextActive = nextCandidates.getOrNull(option.candidateIndex)
             val nextCeiling = if (option.isAuto) initialAutoCeiling() else null
+            val nextAvailableHeights = if (stayOnAdaptiveContainer) cur.availableAdaptiveHeights else emptyList()
             cur.copy(
                 candidateIndex = option.candidateIndex,
                 selectedQualityHeight = if (stayOnAdaptiveContainer) option.targetHeight else null,
                 autoMaxHeightCeiling = nextCeiling,
                 maxAudioBitrateBps = networkProfile.maxAudioBitrateBps,
+                availableAdaptiveHeights = nextAvailableHeights,
                 playbackError = null,
                 qualityOptions = MediaSelection.buildQualityOptions(
                     candidates = nextCandidates,
                     rawSources = cur.details?.nativePlaybackCandidates ?: nextCandidates,
                     activeSource = nextActive,
                     activeTrackHeight = if (stayOnAdaptiveContainer) cur.activeTrackHeight else nextActive?.height,
-                    preferSafeAvc = preferSafeAvc
+                    preferSafeAvc = preferSafeAvc,
+                    availableTrackHeights = nextAvailableHeights
                 )
             )
         }
@@ -340,18 +364,25 @@ class PlayerViewModel(
             retryDetails(force = false)
             return
         }
+        stallLoweredCeiling = null
         _uiState.update { cur ->
+            val stay = index == cur.candidateIndex &&
+                (chosen.contentType == ContentType.DASH || chosen.contentType == ContentType.HLS)
+            val nextAvailable = if (stay) cur.availableAdaptiveHeights else emptyList()
             cur.copy(
                 candidateIndex = index,
                 selectedQualityHeight = null,
+                autoMaxHeightCeiling = if (chosen.contentType == ContentType.DASH || chosen.contentType == ContentType.HLS) initialAutoCeiling() else cur.autoMaxHeightCeiling,
                 maxAudioBitrateBps = networkProfile.maxAudioBitrateBps,
+                availableAdaptiveHeights = nextAvailable,
                 playbackError = null,
                 qualityOptions = MediaSelection.buildQualityOptions(
                     candidates = candidates,
                     rawSources = cur.details?.nativePlaybackCandidates ?: candidates,
                     activeSource = chosen,
                     activeTrackHeight = chosen.height,
-                    preferSafeAvc = preferSafeAvc
+                    preferSafeAvc = preferSafeAvc,
+                    availableTrackHeights = nextAvailable
                 )
             )
         }
@@ -368,7 +399,26 @@ class PlayerViewModel(
                     rawSources = cur.details?.nativePlaybackCandidates ?: cur.allCandidates,
                     activeSource = cur.activeSource,
                     activeTrackHeight = validHeight,
-                    preferSafeAvc = preferSafeAvc
+                    preferSafeAvc = preferSafeAvc,
+                    availableTrackHeights = cur.availableAdaptiveHeights
+                )
+            )
+        }
+    }
+
+    fun onAvailableVideoTracksChanged(heights: List<Int>) {
+        val sorted = heights.filter { it > 0 }.distinct().sortedDescending()
+        _uiState.update { cur ->
+            if (cur.availableAdaptiveHeights == sorted) return@update cur
+            cur.copy(
+                availableAdaptiveHeights = sorted,
+                qualityOptions = MediaSelection.buildQualityOptions(
+                    candidates = cur.allCandidates,
+                    rawSources = cur.details?.nativePlaybackCandidates ?: cur.allCandidates,
+                    activeSource = cur.activeSource,
+                    activeTrackHeight = cur.activeTrackHeight,
+                    preferSafeAvc = preferSafeAvc,
+                    availableTrackHeights = sorted
                 )
             )
         }
@@ -420,6 +470,7 @@ class PlayerViewModel(
             return false
         }
         val combined = offlineCandidate + targetList
+        stallLoweredCeiling = null
         _uiState.update {
             it.copy(
                 allCandidates = combined,
@@ -427,6 +478,7 @@ class PlayerViewModel(
                 selectedQualityHeight = null,
                 autoMaxHeightCeiling = minOf(720, networkProfile.initialMaxVideoHeight),
                 maxAudioBitrateBps = networkProfile.maxAudioBitrateBps,
+                availableAdaptiveHeights = emptyList(),
                 playbackError = null,
                 qualityOptions = MediaSelection.buildQualityOptions(
                     candidates = combined,
@@ -449,7 +501,7 @@ class PlayerViewModel(
             val manifestHeights = if (active.contentType == ContentType.DASH) {
                 MediaSelection.dashManifestHeights(active.dashManifestXml)
             } else {
-                emptyList()
+                state.availableAdaptiveHeights
             }
             val optionHeights = state.qualityOptions
                 .mapNotNull { it.targetHeight }
@@ -477,6 +529,7 @@ class PlayerViewModel(
                 }
             }
             if (nextCeil != null) {
+                stallLoweredCeiling = nextCeil
                 _uiState.update { cur ->
                     cur.copy(
                         selectedQualityHeight = null,
@@ -885,6 +938,7 @@ class PlayerViewModel(
         }.onSuccess { (details, candidates) ->
             val combined = offlineCandidate + candidates
             val active = combined.firstOrNull()
+            stallLoweredCeiling = null
             _uiState.update { cur ->
                 cur.copy(
                     details = details,
@@ -898,6 +952,7 @@ class PlayerViewModel(
                     selectedQualityHeight = null,
                     autoMaxHeightCeiling = initialAutoCeiling(),
                     activeTrackHeight = active?.height,
+                    availableAdaptiveHeights = emptyList(),
                     qualityOptions = MediaSelection.buildQualityOptions(
                         candidates = combined,
                         rawSources = details.nativePlaybackCandidates,

@@ -366,4 +366,98 @@ class CaptionsAndPlaybackLogicTest {
             db.close()
         }
     }
+
+    @Test
+    fun `PlayerViewModel raises autoMaxHeightCeiling when moving from constrained cellular to fast wifi and exposes HLS tracks`() {
+        val context = androidx.test.core.app.ApplicationProvider.getApplicationContext<android.content.Context>()
+        val db = androidx.room.Room.inMemoryDatabaseBuilder(context, com.hamp.vid.data.db.HampVidDatabase::class.java)
+            .allowMainThreadQueries()
+            .build()
+        try {
+            val innerTube = InnerTubeClient()
+            val ytRepo = com.hamp.vid.data.YouTubeRepository(innerTube)
+            val libRepo = com.hamp.vid.data.db.LibraryRepository(db.hampVidDao())
+            val dlRepo = com.hamp.vid.data.download.DownloadRepository(context, ytRepo)
+            val authMgr = com.hamp.vid.data.account.GoogleAuthManager(
+                context,
+                com.hamp.vid.data.account.YouTubeAccountApi(innerTube.httpClient)
+            )
+            val syncRepo = com.hamp.vid.data.account.YouTubeSyncRepository(
+                authMgr,
+                com.hamp.vid.data.account.YouTubeAccountApi(innerTube.httpClient),
+                libRepo
+            )
+            val meteredCellular = com.hamp.vid.domain.NetworkPlaybackProfile(
+                initialMaxVideoHeight = 480,
+                maxAudioBitrateBps = 135_000L,
+                estimatedBitrateBps = 900_000L,
+                isMetered = true,
+                isConstrained = true,
+                transportLabel = "cellular"
+            )
+            val fastWifi = com.hamp.vid.domain.NetworkPlaybackProfile(
+                initialMaxVideoHeight = 1080,
+                maxAudioBitrateBps = 192_000L,
+                estimatedBitrateBps = 3_500_000L,
+                isMetered = false,
+                isConstrained = false,
+                transportLabel = "wifi"
+            )
+            val vm = com.hamp.vid.ui.player.PlayerViewModel(
+                videoId = "bad_id",
+                initialTitle = "HLS Live",
+                initialChannel = "Ch",
+                initialThumbnail = "",
+                localUri = null,
+                youTubeRepository = ytRepo,
+                libraryRepository = libRepo,
+                downloadRepository = dlRepo,
+                youTubeSyncRepository = syncRepo,
+                initialNetworkProfile = meteredCellular
+            )
+            val future = System.currentTimeMillis() + 600_000L
+            val hls = com.hamp.vid.domain.PlaybackSource(
+                uri = "https://cdn.example.com/master.m3u8",
+                contentType = com.hamp.vid.domain.ContentType.HLS,
+                qualityLabel = "Auto",
+                formatId = "hls",
+                mimeType = "application/x-mpegURL",
+                expiresAt = future
+            )
+            vm.seedDetailsForTest(
+                com.hamp.vid.domain.LiveVideoDetails(
+                    id = "dQw4w9WgXcQ",
+                    title = "HLS Live",
+                    description = "",
+                    channel = "Ch",
+                    channelId = "UC123",
+                    publishedAt = "",
+                    thumbnail = "",
+                    watchUrl = "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+                    views = "100",
+                    likes = "10",
+                    duration = "LIVE",
+                    durationSeconds = 0,
+                    nativePlaybackCandidates = listOf(hls),
+                    captionTracks = emptyList(),
+                    livestream = true,
+                    liveState = LiveState.LIVE
+                )
+            )
+            vm.onAvailableVideoTracksChanged(listOf(1080, 720, 480, 360))
+            assertEquals(listOf(1080, 720, 480, 360), vm.uiState.value.qualityOptions.mapNotNull { it.targetHeight })
+            assertEquals(480, vm.uiState.value.autoMaxHeightCeiling)
+
+            // Stall drops ceiling to 360p; returning to fast unmetered Wi-Fi restores ceiling and audio bitrate
+            assertTrue(vm.onPlaybackStalled())
+            assertEquals(360, vm.uiState.value.autoMaxHeightCeiling)
+            vm.updateNetworkProfile(fastWifi)
+            val expectedCap = if (com.hamp.vid.domain.MediaSelection.isRiskyVideoDecoder()) 720 else 1080
+            assertEquals(expectedCap, vm.uiState.value.autoMaxHeightCeiling)
+            assertEquals(192_000L, vm.uiState.value.maxAudioBitrateBps)
+            assertEquals(3_500_000L, vm.uiState.value.initialBitrateEstimateBps)
+        } finally {
+            db.close()
+        }
+    }
 }

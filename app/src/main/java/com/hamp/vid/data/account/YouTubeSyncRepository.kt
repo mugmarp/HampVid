@@ -50,14 +50,18 @@ class YouTubeSyncRepository(
         }
     }
 
-    suspend fun syncAll(tokenOverride: String? = null): Result<SyncSummary> = syncMutex.withLock {
+    suspend fun syncAll(tokenOverride: String? = null, silentErrors: Boolean = false): Result<SyncSummary> = syncMutex.withLock {
         val startGen = authManager.currentSessionGeneration()
         val expectedGen = if (tokenOverride == null) startGen else null
         val token = tokenOverride ?: activeTokenOrNull()
         if (token.isNullOrBlank()) {
             return Result.failure(IllegalStateException("Sign in and authorize YouTube access to sync."))
         }
-        authManager.markSyncing(true, "Syncing YouTube subscriptions & playlists…", expectedGeneration = expectedGen)
+        authManager.markSyncing(
+            syncing = true,
+            statusMessage = if (silentErrors) null else "Syncing YouTube subscriptions & playlists…",
+            expectedGeneration = expectedGen
+        )
         return try {
             val (remoteSubs, remotePlaylists) = executeWithAuthRetry(
                 initialToken = token,
@@ -150,13 +154,15 @@ class YouTubeSyncRepository(
             authManager.markSyncError(
                 expired.message ?: "YouTube session expired.",
                 expired = true,
-                expectedGeneration = expectedGen
+                expectedGeneration = expectedGen,
+                silent = silentErrors
             )
             Result.failure(expired)
         } catch (err: Exception) {
             authManager.markSyncError(
                 err.message ?: "YouTube sync failed.",
-                expectedGeneration = expectedGen
+                expectedGeneration = expectedGen,
+                silent = silentErrors
             )
             Result.failure(err)
         }

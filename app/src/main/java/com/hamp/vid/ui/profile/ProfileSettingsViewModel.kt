@@ -99,9 +99,9 @@ class ProfileSettingsViewModel(
         }
     }
 
-    fun handleAuthorizationResult(data: Intent?) {
+    fun handleAuthorizationResult(data: Intent?, resultCode: Int = Activity.RESULT_OK) {
         viewModelScope.launch {
-            val authorized = youTubeSyncRepository.authManager.handleAuthorizationIntentResult(data)
+            val authorized = youTubeSyncRepository.authManager.handleAuthorizationIntentResult(data, resultCode)
             if (authorized) {
                 youTubeSyncRepository.syncAll()
             }

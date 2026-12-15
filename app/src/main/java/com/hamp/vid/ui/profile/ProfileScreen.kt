@@ -105,7 +105,7 @@ fun ProfileScreen(
     val authLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.StartIntentSenderForResult()
     ) { result ->
-        viewModel.handleAuthorizationResult(result.data)
+        viewModel.handleAuthorizationResult(result.data, result.resultCode)
     }
     val legacySignInLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.StartActivityForResult()

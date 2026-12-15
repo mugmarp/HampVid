@@ -24,7 +24,9 @@ class HampVidApplication : Application() {
         super.onCreate()
         CipherDecipherer.initDiskCache(cacheDir)
         applicationScope.launch {
-            googleAuthManager.ensureSilentSessionOnStartup()
+            if (googleAuthManager.ensureSilentSessionOnStartup()) {
+                youTubeSyncRepository.syncAll(silentErrors = true)
+            }
         }
     }
 

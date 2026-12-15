@@ -2,7 +2,12 @@ package com.hamp.vid.domain
 
 import android.content.Context
 import android.net.ConnectivityManager
+import android.net.Network
 import android.net.NetworkCapabilities
+import kotlinx.coroutines.channels.awaitClose
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.callbackFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
 
 data class NetworkPlaybackProfile(
     val initialMaxVideoHeight: Int,
@@ -36,29 +41,92 @@ object NetworkPolicy {
 
         val caps = runCatching {
             cm.activeNetwork?.let { cm.getNetworkCapabilities(it) }
-        }.getOrNull() ?: return NetworkPlaybackProfile(
-            initialMaxVideoHeight = 360,
-            maxAudioBitrateBps = 72_000L,
-            estimatedBitrateBps = 450_000L,
-            isMetered = true,
-            isConstrained = true,
-            transportLabel = "offline_or_unknown"
+        }.getOrNull() ?: return offlineOrUnknownProfile()
+
+        return resolveProfile(
+            hasInternet = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET),
+            isCaptivePortal = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_CAPTIVE_PORTAL),
+            isUnmeteredCapability = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED) ||
+                caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_TEMPORARILY_NOT_METERED),
+            isActiveNetworkMetered = cm.isActiveNetworkMetered,
+            isCellular = caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR),
+            isEthernet = caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET),
+            isWifi = caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI),
+            isVpn = caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN),
+            downstreamKbps = caps.linkDownstreamBandwidthKbps.takeIf { it > 0 } ?: 0,
+            preferSafeAvc = preferSafeAvc
         )
+    }
 
-        val isValidated = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
-        val isUnmetered = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
-        val isMetered = !isUnmetered || cm.isActiveNetworkMetered
-        val isCellular = caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)
-        val downstreamKbps = caps.linkDownstreamBandwidthKbps.takeIf { it > 0 } ?: 0
+    fun observeNetworkProfile(
+        context: Context,
+        preferSafeAvc: Boolean = MediaSelection.isRiskyVideoDecoder()
+    ): Flow<NetworkPlaybackProfile> = callbackFlow {
+        val appContext = context.applicationContext
+        val cm = runCatching {
+            appContext.getSystemService(ConnectivityManager::class.java)
+        }.getOrNull()
 
+        trySend(currentProfile(appContext, preferSafeAvc))
+        if (cm == null) {
+            awaitClose {}
+            return@callbackFlow
+        }
+
+        val callback = object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) {
+                trySend(currentProfile(appContext, preferSafeAvc))
+            }
+
+            override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) {
+                trySend(currentProfile(appContext, preferSafeAvc))
+            }
+
+            override fun onLost(network: Network) {
+                trySend(currentProfile(appContext, preferSafeAvc))
+            }
+        }
+        val registered = runCatching {
+            cm.registerDefaultNetworkCallback(callback)
+            true
+        }.getOrDefault(false)
+
+        awaitClose {
+            if (registered) {
+                runCatching { cm.unregisterNetworkCallback(callback) }
+            }
+        }
+    }.distinctUntilChanged()
+
+    internal fun resolveProfile(
+        hasInternet: Boolean,
+        isCaptivePortal: Boolean,
+        isUnmeteredCapability: Boolean,
+        isActiveNetworkMetered: Boolean,
+        isCellular: Boolean,
+        isEthernet: Boolean,
+        isWifi: Boolean,
+        isVpn: Boolean,
+        downstreamKbps: Int,
+        preferSafeAvc: Boolean
+    ): NetworkPlaybackProfile {
+        val isMetered = isActiveNetworkMetered || (!isUnmeteredCapability && isCellular)
         val transportLabel = when {
-            caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) -> "ethernet"
-            caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> "wifi"
+            isVpn && isWifi -> "vpn_wifi"
+            isVpn && isEthernet -> "vpn_ethernet"
+            isVpn && isCellular -> "vpn_cellular"
+            isVpn -> "vpn"
+            isEthernet -> "ethernet"
+            isWifi -> "wifi"
             isCellular -> "cellular"
             else -> "other"
         }
 
-        if (!isValidated || (downstreamKbps in 1..600)) {
+        // Only constrain to 360p when internet capability is absent, behind a captive portal,
+        // or the reported downstream link bandwidth is genuinely narrow (<= 600 kbps).
+        // Do NOT require NET_CAPABILITY_VALIDATED because VPNs, private DNS, and ChromeOS/FydeOS
+        // virtual NICs frequently omit VALIDATED even on gigabit links.
+        if (!hasInternet || isCaptivePortal || (downstreamKbps in 1..600)) {
             return NetworkPlaybackProfile(
                 initialMaxVideoHeight = 360,
                 maxAudioBitrateBps = 72_000L,
@@ -91,8 +159,8 @@ object NetworkPolicy {
             )
         }
 
-        // Unmetered Wi-Fi / Ethernet: seed a moderate ~1.5 Mbps initial bitrate so DASH starts
-        // fast without stalling on throttled Wi-Fi links and ramps up automatically if bandwidth holds.
+        // Unmetered Wi-Fi / Ethernet / VPN over Wi-Fi: seed a moderate initial bitrate so DASH
+        // starts fast without stalling and ramps up automatically if bandwidth holds.
         val seededBitrate = if (downstreamKbps > 0) {
             (downstreamKbps.toLong() * 500L).coerceIn(1_200_000L, 4_000_000L)
         } else {
@@ -107,6 +175,16 @@ object NetworkPolicy {
             transportLabel = transportLabel
         )
     }
+
+    private fun offlineOrUnknownProfile(): NetworkPlaybackProfile =
+        NetworkPlaybackProfile(
+            initialMaxVideoHeight = 360,
+            maxAudioBitrateBps = 72_000L,
+            estimatedBitrateBps = 450_000L,
+            isMetered = true,
+            isConstrained = true,
+            transportLabel = "offline_or_unknown"
+        )
 
     private fun defaultProfile(preferSafeAvc: Boolean): NetworkPlaybackProfile =
         NetworkPlaybackProfile(

@@ -573,7 +573,8 @@ object MediaSelection {
         rawSources: List<PlaybackSource>,
         activeSource: PlaybackSource?,
         activeTrackHeight: Int? = null,
-        preferSafeAvc: Boolean = false
+        preferSafeAvc: Boolean = false,
+        availableTrackHeights: List<Int> = emptyList()
     ): List<QualityOption> {
         if (candidates.isEmpty()) return emptyList()
 
@@ -654,8 +655,8 @@ object MediaSelection {
         }
         val hlsIdx = candidates.indexOfFirst { it.contentType == ContentType.HLS }
         if (hlsIdx >= 0) {
-            val hls = candidates[hlsIdx]
-            val sub = if (activeTrackHeight != null && activeTrackHeight > 0 && activeSource?.contentType == ContentType.HLS) {
+            val isHlsActive = activeSource?.contentType == ContentType.HLS
+            val sub = if (activeTrackHeight != null && activeTrackHeight > 0 && isHlsActive) {
                 "HLS Adaptive · Current: ${activeTrackHeight}p"
             } else {
                 "HLS Adaptive · Automatic bitrate"
@@ -670,6 +671,24 @@ object MediaSelection {
                     isAuto = true
                 )
             )
+            if (isHlsActive && availableTrackHeights.isNotEmpty()) {
+                availableTrackHeights
+                    .filter { it > 0 }
+                    .distinct()
+                    .sortedDescending()
+                    .forEach { h ->
+                        options.add(
+                            QualityOption(
+                                id = "hls_$h",
+                                label = "${h}p",
+                                subtitle = "HLS Adaptive",
+                                candidateIndex = hlsIdx,
+                                targetHeight = h,
+                                isAuto = false
+                            )
+                        )
+                    }
+            }
         }
 
         val seenKeys = HashSet<String>()

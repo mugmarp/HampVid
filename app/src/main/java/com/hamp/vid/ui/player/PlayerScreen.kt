@@ -263,7 +263,22 @@ fun PlayerScreen(
                     )
                 }
             }
-        val trackSelector = DefaultTrackSelector(context)
+        val trackSelector = DefaultTrackSelector(context).apply {
+            val initState = viewModel.uiState.value
+            val initParams = buildUponParameters()
+                .setMaxAudioBitrate(initState.maxAudioBitrateBps.toInt())
+                .apply {
+                    val selectedH = initState.selectedQualityHeight
+                    val ceilH = initState.autoMaxHeightCeiling
+                    if (selectedH != null) {
+                        setMaxVideoSize(Int.MAX_VALUE, selectedH)
+                    } else if (ceilH != null) {
+                        setMaxVideoSize(Int.MAX_VALUE, ceilH)
+                    }
+                }
+                .build()
+            parameters = initParams
+        }
         val bandwidthMeter = DefaultBandwidthMeter.Builder(context)
             .setInitialBitrateEstimate(viewModel.uiState.value.initialBitrateEstimateBps)
             .build()
@@ -383,14 +398,21 @@ fun PlayerScreen(
             }
 
             override fun onTracksChanged(tracks: Tracks) {
-                val activeHeight = tracks.groups
-                    .firstOrNull { it.type == C.TRACK_TYPE_VIDEO && it.isSelected }
+                val videoGroups = tracks.groups.filter { it.type == C.TRACK_TYPE_VIDEO }
+                val activeHeight = videoGroups
+                    .firstOrNull { it.isSelected }
                     ?.let { grp ->
                         (0 until grp.length)
                             .firstOrNull { grp.isTrackSelected(it) }
                             ?.let { idx -> grp.getTrackFormat(idx).height }
                     }
                     ?.takeIf { it > 0 }
+                val supportedHeights = videoGroups.flatMap { grp ->
+                    (0 until grp.length).mapNotNull { idx ->
+                        if (grp.isTrackSupported(idx)) grp.getTrackFormat(idx).height.takeIf { it > 0 } else null
+                    }
+                }
+                viewModel.onAvailableVideoTracksChanged(supportedHeights)
                 viewModel.onActiveVideoTrackChanged(activeHeight)
             }
 
@@ -540,6 +562,15 @@ fun PlayerScreen(
         }
     }
 
+    // Observe live network changes during playback so ABR ceiling and audio cap adapt seamlessly
+    LaunchedEffect(context, state.offlineOnly) {
+        if (!state.offlineOnly) {
+            NetworkPolicy.observeNetworkProfile(context).collect { profile ->
+                viewModel.updateNetworkProfile(profile)
+            }
+        }
+    }
+
     // Keep MediaSession metadata updated without interrupting playback
     LaunchedEffect(exoPlayer, state.title, state.channel, state.thumbnail) {
         val player = exoPlayer ?: return@LaunchedEffect
@@ -571,15 +602,27 @@ fun PlayerScreen(
         }
         val dataSourceFactory = DefaultDataSource.Factory(context, okHttpFactory)
 
+        val artwork = state.thumbnail.takeIf { it.isNotBlank() }?.let { runCatching { it.toUri() }.getOrNull() }
+        val metadata = MediaMetadata.Builder()
+            .setTitle(state.title)
+            .setArtist(state.channel.ifBlank { "YouTube" })
+            .apply { artwork?.let(::setArtworkUri) }
+            .build()
+
         if (activeSource.contentType == ContentType.DASH) {
             val xml = activeSource.dashManifestXml
             val dashSource = if (!xml.isNullOrBlank()) {
                 runCatching {
+                    val manifestUri = "https://www.youtube.com/manifest.mpd".toUri()
                     val manifest = DashManifestParser().parse(
-                        "https://www.youtube.com/manifest.mpd".toUri(),
+                        manifestUri,
                         xml.byteInputStream()
                     )
-                    DashMediaSource.Factory(dataSourceFactory).createMediaSource(manifest)
+                    val dashMediaItem = MediaItem.Builder()
+                        .setUri(manifestUri)
+                        .setMediaMetadata(metadata)
+                        .build()
+                    DashMediaSource.Factory(dataSourceFactory).createMediaSource(manifest, dashMediaItem)
                 }.getOrNull()
             } else {
                 null
@@ -594,12 +637,6 @@ fun PlayerScreen(
             return@LaunchedEffect
         }
 
-        val artwork = state.thumbnail.takeIf { it.isNotBlank() }?.let { runCatching { it.toUri() }.getOrNull() }
-        val metadata = MediaMetadata.Builder()
-            .setTitle(state.title)
-            .setArtist(state.channel.ifBlank { "YouTube" })
-            .apply { artwork?.let(::setArtworkUri) }
-            .build()
         val videoItem = MediaItem.Builder()
             .setUri(activeSource.uri)
             .setMediaMetadata(metadata)
@@ -634,6 +671,7 @@ fun PlayerScreen(
         state.selectedQualityHeight,
         state.autoMaxHeightCeiling,
         state.maxAudioBitrateBps,
+        state.availableAdaptiveHeights,
         activeSource?.contentType
     ) {
         val player = exoPlayer ?: return@LaunchedEffect
@@ -649,19 +687,30 @@ fun PlayerScreen(
             .setMaxAudioBitrate(state.maxAudioBitrateBps.toInt())
 
         if (targetHeight != null) {
-            val videoGroup = player.currentTracks.groups
-                .firstOrNull { it.type == C.TRACK_TYPE_VIDEO }
-            val matchedIndex = videoGroup?.let { grp ->
-                (0 until grp.length).firstOrNull { idx ->
+            val videoGroups = player.currentTracks.groups.filter { it.type == C.TRACK_TYPE_VIDEO }
+            val preferAvc = MediaSelection.isRiskyVideoDecoder()
+            var matchedGroup: Tracks.Group? = null
+            var matchedIndex: Int? = null
+            for (grp in videoGroups) {
+                val matching = (0 until grp.length).filter { idx ->
                     grp.isTrackSupported(idx) && grp.getTrackFormat(idx).height == targetHeight
                 }
+                if (matching.isNotEmpty()) {
+                    matchedGroup = grp
+                    matchedIndex = matching.sortedWith(
+                        compareByDescending<Int> { idx ->
+                            preferAvc && grp.getTrackFormat(idx).codecs?.contains("avc", ignoreCase = true) == true
+                        }.thenByDescending { idx ->
+                            grp.getTrackFormat(idx).bitrate
+                        }
+                    ).first()
+                    break
+                }
             }
-            if (videoGroup != null && matchedIndex != null) {
-                builder.addOverride(TrackSelectionOverride(videoGroup.mediaTrackGroup, matchedIndex))
+            if (matchedGroup != null && matchedIndex != null) {
+                builder.addOverride(TrackSelectionOverride(matchedGroup.mediaTrackGroup, matchedIndex))
             } else {
-                builder
-                    .setMaxVideoSize(Int.MAX_VALUE, targetHeight)
-                    .setMinVideoSize(0, targetHeight)
+                builder.setMaxVideoSize(Int.MAX_VALUE, targetHeight)
             }
         } else if (ceiling != null) {
             builder.setMaxVideoSize(Int.MAX_VALUE, ceiling)

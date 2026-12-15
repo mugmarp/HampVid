@@ -1322,6 +1322,54 @@ class YouTubeAccountSyncTest {
             assertTrue(authManager.state.value.statusMessage?.contains("cancelled", ignoreCase = true) == true)
         }
 
+    @Test
+    fun `GoogleAuthManager handles consent null-intent cancellation, cooldown fallback heuristic, and silent startup sync errors`() =
+        runBlocking {
+            val context = ApplicationProvider.getApplicationContext<Context>()
+            val db = Room.inMemoryDatabaseBuilder(context, HampVidDatabase::class.java)
+                .allowMainThreadQueries()
+                .build()
+            MockHttpServer { _ ->
+                503 to JSONObject().put("error", JSONObject().put("message", "Temporary outage")).toString()
+            }.use { server ->
+                try {
+                    val libraryRepo = LibraryRepository(db.hampVidDao())
+                    val api = YouTubeAccountApi(
+                        httpClient = OkHttpClient(),
+                        youtubeBaseUrl = "${server.baseUrl}/youtube/v3",
+                        userInfoUrl = "${server.baseUrl}/userinfo"
+                    )
+                    val authManager = GoogleAuthManager(context, api)
+                    authManager.signOut()
+
+                    // Fast abort or GMS cooldown triggers legacy fallback; slow user dismissal stays cancelled
+                    assertTrue(authManager.shouldFallbackOnCredentialCancel(150L, null))
+                    assertTrue(authManager.shouldFallbackOnCredentialCancel(1200L, "16: Caller has been temporarily blocked"))
+                    assertFalse(authManager.shouldFallbackOnCredentialCancel(1200L, "User cancelled the selector"))
+
+                    // Null-intent consent cancel clears isAuthorizing cleanly without throwing GMS code 8
+                    val consentRes = authManager.handleAuthorizationIntentResult(
+                        data = null,
+                        resultCode = android.app.Activity.RESULT_CANCELED
+                    )
+                    assertFalse(consentRes)
+                    assertFalse(authManager.state.value.isAuthorizing)
+                    assertTrue(authManager.state.value.errorMessage?.contains("cancelled", ignoreCase = true) == true)
+
+                    // Background startup sync (silentErrors = true) does not surface red errorMessage on transient outage
+                    authManager.clearMessages()
+                    authManager.setSessionForTesting("tok-silent")
+                    val syncRepo = YouTubeSyncRepository(authManager, api, libraryRepo)
+                    val syncRes = syncRepo.syncAll(silentErrors = true)
+                    assertTrue(syncRes.isFailure)
+                    assertFalse(authManager.state.value.isSyncing)
+                    assertNull(authManager.state.value.errorMessage)
+                } finally {
+                    db.close()
+                }
+            }
+        }
+
     private fun JSONArray.clearCompat() {
         while (length() > 0) remove(length() - 1)
     }
