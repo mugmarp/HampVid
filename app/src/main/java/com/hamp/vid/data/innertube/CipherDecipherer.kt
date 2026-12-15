@@ -18,6 +18,8 @@ import java.io.File
 import java.io.IOException
 import java.net.URLDecoder
 import java.util.LinkedHashMap
+import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 
 object CipherDecipherer {
 
@@ -66,6 +68,13 @@ object CipherDecipherer {
     private val playerCache = object : LinkedHashMap<String, CipheredPlayerCache>(16, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, CipheredPlayerCache>?): Boolean = size > 8
     }
+
+    private val playerJsMutex = Mutex()
+    private val playerJsCache = object : LinkedHashMap<String, String>(4, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, String>?): Boolean = size > 2
+    }
+    private val stsCache = ConcurrentHashMap<String, Int>()
+    private val STS_VALUE_REGEX = Regex("""(?:signatureTimestamp|sts)\s*:\s*(\d{5,9})""")
 
     private val nSolutionMutex = Mutex()
     private val nSolutionCache = object : LinkedHashMap<String, String>(64, 0.75f, true) {
@@ -905,8 +914,7 @@ object CipherDecipherer {
             ).takeIf { it.isNotBlank() } ?: guards.joinToString("\n")
         }
 
-        val sts = Regex("""(?:signatureTimestamp|sts)\s*:\s*(\d{5,9})""")
-            .find(js)?.groupValues?.get(1)?.toIntOrNull()
+        val sts = extractStsFromJs(js)
 
         if (sigOps == null && modernSig == null && sigFallback == null &&
             modernN == null && legacyNFn == null && sts == null
@@ -940,13 +948,21 @@ object CipherDecipherer {
         }.getOrNull()
     }
 
+    private fun extractStsFromJs(js: String): Int? =
+        STS_VALUE_REGEX.find(js)?.groupValues?.get(1)?.toIntOrNull()
+
     private fun writeCachedScript(playerId: String, js: String) {
         val dir = scriptDiskCacheDir ?: return
         val safeId = playerId.replace(Regex("[^a-zA-Z0-9_-]"), "")
         if (safeId.isBlank() || js.length <= 1024) return
         runCatching {
             val file = File(dir, "base_$safeId.js")
-            file.writeText(js)
+            val tmp = File(dir, "base_${safeId}_${UUID.randomUUID()}.tmp")
+            tmp.writeText(js)
+            if (!tmp.renameTo(file)) {
+                file.writeText(js)
+                tmp.delete()
+            }
             val cached = dir.listFiles { f -> f.isFile && f.name.endsWith(".js") }
                 ?.sortedByDescending { it.lastModified() }
                 .orEmpty()
@@ -955,9 +971,21 @@ object CipherDecipherer {
     }
 
     private suspend fun loadPlayerJsText(httpClient: OkHttpClient, playerId: String): String {
-        return withContext(Dispatchers.IO) { readCachedScript(playerId) }
-            ?: fetchText(httpClient, "https://www.youtube.com/s/player/$playerId/player_ias.vflset/en_US/base.js")
-                .also { fetched -> withContext(Dispatchers.IO) { writeCachedScript(playerId, fetched) } }
+        playerJsMutex.withLock {
+            playerJsCache[playerId]?.let { return it }
+            val diskCached = withContext(Dispatchers.IO) { readCachedScript(playerId) }
+            if (diskCached != null) {
+                playerJsCache[playerId] = diskCached
+                return diskCached
+            }
+            val fetched = fetchText(
+                httpClient,
+                "https://www.youtube.com/s/player/$playerId/player_ias.vflset/en_US/base.js"
+            )
+            playerJsCache[playerId] = fetched
+            withContext(Dispatchers.IO) { writeCachedScript(playerId, fetched) }
+            return fetched
+        }
     }
 
     suspend fun extractWaaApiKey(
@@ -975,7 +1003,8 @@ object CipherDecipherer {
             playerCache[playerId]?.let { return it }
         }
         val js = loadPlayerJsText(httpClient, playerId)
-        val entry = parsePlayerScript(js)
+        val entry = withContext(Dispatchers.Default) { parsePlayerScript(js) }
+        entry.sts?.let { stsCache[playerId] = it }
         cacheMutex.withLock {
             playerCache[playerId] = entry
         }
@@ -1036,7 +1065,19 @@ object CipherDecipherer {
         playerIdHint: String? = null
     ): Int? {
         val pid = playerIdHint ?: getOrFetchPlayerId(httpClient, null) ?: return null
-        return runCatching { loadPlayerCache(httpClient, pid).sts }.getOrNull()
+        stsCache[pid]?.let { return it }
+        cacheMutex.withLock {
+            playerCache[pid]?.sts?.let { sts ->
+                stsCache[pid] = sts
+                return sts
+            }
+        }
+        return runCatching {
+            val js = loadPlayerJsText(httpClient, pid)
+            withContext(Dispatchers.Default) { extractStsFromJs(js) }?.also { sts ->
+                stsCache[pid] = sts
+            }
+        }.getOrNull()
     }
 
     private fun applySigOps(sig: String, ops: List<SigOperation>): String {
@@ -1211,8 +1252,8 @@ object CipherDecipherer {
         playerResponse: JSONObject?,
         playerIdHint: String? = null,
         poToken: String? = null
-    ): List<PlaybackSource> {
-        if (streamingData == null) return emptyList()
+    ): List<PlaybackSource> = withContext(Dispatchers.Default) {
+        if (streamingData == null) return@withContext emptyList()
         val ttl = streamingData.optString("expiresInSeconds").toLongOrNull()
         val responseExpiry = if (ttl != null && ttl > 0) System.currentTimeMillis() + ttl * 1000L else null
 
@@ -1406,7 +1447,7 @@ object CipherDecipherer {
             }
         }
 
-        return candidates
+        return@withContext candidates
     }
 
     fun formatDuration(seconds: Int): String {

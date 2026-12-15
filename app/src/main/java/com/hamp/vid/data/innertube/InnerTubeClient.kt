@@ -1,6 +1,8 @@
 package com.hamp.vid.data.innertube
 
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -57,8 +59,8 @@ data class InnerTubeBootstrap(
 
 class InnerTubeClient(
     val httpClient: OkHttpClient = OkHttpClient.Builder()
-        .connectTimeout(15, TimeUnit.SECONDS)
-        .readTimeout(20, TimeUnit.SECONDS)
+        .connectTimeout(10, TimeUnit.SECONDS)
+        .readTimeout(15, TimeUnit.SECONDS)
         .build()
 ) {
     private data class VisitorSession(
@@ -216,31 +218,50 @@ class InnerTubeClient(
                 bootstrapAttemptedAt = recheckNow
             }
             withContext(Dispatchers.IO) {
-                var updated = latest
-                if (updated.apiKey.isNullOrBlank() || updated.visitorData.isNullOrBlank()) {
-                    fetchWebText("https://www.youtube.com/sw.js_data", language = language, region = region)?.let { sw ->
+                coroutineScope {
+                    val needBase = latest.apiKey.isNullOrBlank() || latest.visitorData.isNullOrBlank()
+                    val needPid = includePlayerId && latest.playerId.isNullOrBlank()
+                    val swDeferred = if (needBase) {
+                        async {
+                            fetchWebText(
+                                "https://www.youtube.com/sw.js_data",
+                                language = language,
+                                region = region
+                            )
+                        }
+                    } else null
+                    val iframeDeferred = if (needPid) {
+                        async {
+                            fetchWebText(
+                                "https://www.youtube.com/iframe_api",
+                                language = language,
+                                region = region
+                            )
+                        }
+                    } else null
+
+                    var updated = latest
+                    swDeferred?.await()?.let { sw ->
                         updated = parseBootstrapFromText(sw, updated)
                     }
-                }
-                if (updated.apiKey.isNullOrBlank() || updated.visitorData.isNullOrBlank()) {
-                    fetchWebText(
-                        "https://www.youtube.com/?hl=${language.lowercase()}&gl=${region.uppercase()}",
-                        language = language,
-                        region = region
-                    )?.let { html ->
-                        updated = parseBootstrapFromText(html, updated)
+                    if (updated.apiKey.isNullOrBlank() || updated.visitorData.isNullOrBlank()) {
+                        fetchWebText(
+                            "https://www.youtube.com/?hl=${language.lowercase()}&gl=${region.uppercase()}",
+                            language = language,
+                            region = region
+                        )?.let { html ->
+                            updated = parseBootstrapFromText(html, updated)
+                        }
                     }
-                }
-                if (includePlayerId && updated.playerId.isNullOrBlank()) {
-                    fetchWebText("https://www.youtube.com/iframe_api", language = language, region = region)?.let { iframeJs ->
+                    iframeDeferred?.await()?.let { iframeJs ->
                         updated = parseBootstrapFromText(iframeJs, updated)
                     }
+                    if (!updated.visitorData.isNullOrBlank() && latestWebVisitorData.isNullOrBlank()) {
+                        latestWebVisitorData = updated.visitorData
+                    }
+                    cachedBootstrap = updated
+                    updated
                 }
-                if (!updated.visitorData.isNullOrBlank() && latestWebVisitorData.isNullOrBlank()) {
-                    latestWebVisitorData = updated.visitorData
-                }
-                cachedBootstrap = updated
-                updated
             }
         }
     }
@@ -447,23 +468,25 @@ class InnerTubeClient(
         region: String = InnerTubeConstants.defaultRegion(),
         awaitVisitorBootstrap: Boolean = false,
         language: String = InnerTubeConstants.defaultLanguage(),
+        awaitVisitorForClient: (InnerTubeClientConfig) -> Boolean = { awaitVisitorBootstrap },
         validator: suspend (JSONObject, InnerTubeClientConfig, String?) -> Boolean
     ): CascadeResult {
         val attempts = mutableListOf<InnerTubeAttemptFailure>()
         for (config in clientOrder) {
             try {
+                val awaitClientVisitor = awaitVisitorForClient(config)
                 val attemptVisitor = resolveAttemptVisitorData(
                     config = config,
                     region = region,
                     language = language,
-                    awaitVisitorBootstrap = awaitVisitorBootstrap
+                    awaitVisitorBootstrap = awaitClientVisitor
                 )
                 val data = post(
                     endpoint = endpoint,
                     body = bodyBuilder(config, attemptVisitor),
                     clientConfig = config,
                     region = region,
-                    awaitVisitorBootstrap = awaitVisitorBootstrap,
+                    awaitVisitorBootstrap = awaitClientVisitor,
                     language = language,
                     visitorDataOverride = attemptVisitor
                 )

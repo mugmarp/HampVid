@@ -11,6 +11,10 @@ import com.hamp.vid.domain.LiveVideoDetails
 import com.hamp.vid.domain.MediaSelection
 import com.hamp.vid.domain.PlaybackSource
 import com.hamp.vid.domain.ResolutionPurpose
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.withContext
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import org.json.JSONArray
 import org.json.JSONObject
@@ -57,7 +61,7 @@ object PlayerExtractor {
         var partialHeaders: Map<String, String> = emptyMap()
         var captionHeaders: Map<String, String> = emptyMap()
 
-        var bootstrap = client.ensureBootstrap(region = region, language = language, includePlayerId = false)
+        var bootstrap = client.cachedBootstrapSnapshot()
         if (!bootstrap.playerId.isNullOrBlank()) {
             (poTokenProvider as? AndroidBotGuardPoTokenProvider)?.updatePlayerIdHint(bootstrap.playerId)
         }
@@ -65,11 +69,21 @@ object PlayerExtractor {
         val poTokensByVisitor = mutableMapOf<String, PoTokenBundle?>()
 
         suspend fun ensureWebBootstrap(): InnerTubeBootstrap {
-            if (bootstrap.playerId.isNullOrBlank()) {
-                bootstrap = client.ensureBootstrap(region = region, language = language, includePlayerId = true)
-                (poTokenProvider as? AndroidBotGuardPoTokenProvider)?.updatePlayerIdHint(bootstrap.playerId)
+            val current = client.cachedBootstrapSnapshot()
+            val resolved = if (
+                !current.apiKey.isNullOrBlank() &&
+                !current.visitorData.isNullOrBlank() &&
+                !current.playerId.isNullOrBlank()
+            ) {
+                current
+            } else {
+                client.ensureBootstrap(region = region, language = language, includePlayerId = true)
             }
-            return bootstrap
+            bootstrap = resolved
+            if (!resolved.playerId.isNullOrBlank()) {
+                (poTokenProvider as? AndroidBotGuardPoTokenProvider)?.updatePlayerIdHint(resolved.playerId)
+            }
+            return resolved
         }
 
         suspend fun resolvePoTokensForVisitor(attemptVisitor: String?): PoTokenBundle? {
@@ -96,13 +110,20 @@ object PlayerExtractor {
             client.postWithVisitorCascade(
                 endpoint = "player",
                 bodyBuilder = { config, attemptVisitor ->
-                    val sts = if (config.isWebLike) {
+                    val (sts, tokens) = if (config.isWebLike) {
                         val webBoot = ensureWebBootstrap()
-                        webBoot.sts ?: CipherDecipherer.getSignatureTimestamp(client.httpClient, webBoot.playerId)
+                        coroutineScope {
+                            val stsDeferred = async {
+                                webBoot.sts ?: CipherDecipherer.getSignatureTimestamp(client.httpClient, webBoot.playerId)
+                            }
+                            val tokensDeferred = async {
+                                resolvePoTokensForVisitor(attemptVisitor)
+                            }
+                            stsDeferred.await() to tokensDeferred.await()
+                        }
                     } else {
-                        null
+                        null to null
                     }
-                    val tokens = if (config.isWebLike) resolvePoTokensForVisitor(attemptVisitor) else null
                     JSONObject().apply {
                         put("videoId", videoId)
                         put("cpn", cpn)
@@ -130,12 +151,11 @@ object PlayerExtractor {
                     InnerTubeConstants.TVHTML5,
                     InnerTubeConstants.IOS,
                     InnerTubeConstants.ANDROID,
-                    InnerTubeConstants.WEB_SAFARI,
-                    InnerTubeConstants.WEB,
-                    InnerTubeConstants.VISIONOS
+                    InnerTubeConstants.WEB
                 ),
                 region = region,
-                awaitVisitorBootstrap = true,
+                awaitVisitorBootstrap = false,
+                awaitVisitorForClient = { it.isWebLike },
                 language = language
             ) { res, clientConfig, attemptVisitor ->
                 val status = res.optJSONObject("playabilityStatus")?.optString("status")
@@ -309,8 +329,9 @@ object PlayerExtractor {
                 region = region,
                 language = language
             ) { response, clientConfig ->
-                val rel = parseRelatedVideos(response).orEmpty()
-                val rawPage = runCatching { parseCommentsPage(response) }.getOrNull()
+                val (rel, rawPage) = withContext(Dispatchers.Default) {
+                    parseRelatedVideos(response).orEmpty() to runCatching { parseCommentsPage(response) }.getOrNull()
+                }
                 val resolvedComments = if (rawPage != null && rawPage.items.isEmpty() && rawPage.nextPage != null && !rawPage.disabled) {
                     val continued = runCatching {
                         client.post(
@@ -321,7 +342,9 @@ object PlayerExtractor {
                             language = language
                         )
                     }.getOrNull()
-                    val initial = continued?.let { runCatching { parseCommentsPage(it) }.getOrNull() }
+                    val initial = continued?.let {
+                        withContext(Dispatchers.Default) { runCatching { parseCommentsPage(it) }.getOrNull() }
+                    }
                     initial?.copy(commentCount = initial.commentCount ?: rawPage.commentCount) ?: rawPage
                 } else {
                     rawPage
@@ -467,7 +490,8 @@ object PlayerExtractor {
             region = region,
             language = language
         ) { response, _ ->
-            val candidateList = parseRelatedVideos(response) ?: return@postWithCascade false
+            val candidateList = withContext(Dispatchers.Default) { parseRelatedVideos(response) }
+                ?: return@postWithCascade false
             parsedRelated = candidateList
             true
         }
@@ -491,7 +515,8 @@ object PlayerExtractor {
             region = region,
             language = language
         ) { response, clientConfig ->
-            val page = runCatching { parseCommentsPage(response) }.getOrNull() ?: return@postWithCascade false
+            val page = withContext(Dispatchers.Default) { runCatching { parseCommentsPage(response) }.getOrNull() }
+                ?: return@postWithCascade false
             if (continuation == null && page.items.isEmpty() && page.nextPage != null && !page.disabled) {
                 val continued = runCatching {
                     client.post(
@@ -502,7 +527,8 @@ object PlayerExtractor {
                         language = language
                     )
                 }.getOrNull() ?: return@postWithCascade false
-                val initial = runCatching { parseCommentsPage(continued) }.getOrNull() ?: return@postWithCascade false
+                val initial = withContext(Dispatchers.Default) { runCatching { parseCommentsPage(continued) }.getOrNull() }
+                    ?: return@postWithCascade false
                 resolvedPage = initial.copy(commentCount = initial.commentCount ?: page.commentCount)
             } else {
                 resolvedPage = page

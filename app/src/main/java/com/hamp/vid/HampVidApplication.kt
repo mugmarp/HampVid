@@ -29,6 +29,9 @@ class HampVidApplication : Application() {
                 youTubeSyncRepository.syncAll(silentErrors = true)
             }
         }
+        applicationScope.launch {
+            runCatching { innerTubeClient.ensureBootstrap(includePlayerId = true) }
+        }
     }
 
     private val innerTubeClient: InnerTubeClient by lazy { InnerTubeClient() }

@@ -1,6 +1,8 @@
 package com.hamp.vid.data.innertube
 
 import com.hamp.vid.domain.LiveVideo
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -175,7 +177,9 @@ object BrowseExtractor {
             region = region,
             language = language
         ) { response, _ ->
-            val items = runCatching { parseBrowseResponse(response) }.getOrNull() ?: return@postWithCascade false
+            val items = withContext(Dispatchers.Default) {
+                runCatching { parseBrowseResponse(response) }.getOrNull()
+            } ?: return@postWithCascade false
             if (items.isEmpty()) return@postWithCascade false
             parsed = items
             true
@@ -199,12 +203,15 @@ object BrowseExtractor {
             region = region,
             language = language
         ) { response, _ ->
-            val contents = response.optJSONObject("contents")
-            val primary = contents?.optJSONObject("twoColumnSearchResultsRenderer")?.optJSONObject("primaryContents")
-                ?: contents
-            val items = runCatching {
-                parseBrowseResponse(JSONObject().put("contents", primary))
-            }.getOrNull() ?: return@postWithCascade false
+            val items = withContext(Dispatchers.Default) {
+                val contents = response.optJSONObject("contents")
+                val primary = contents?.optJSONObject("twoColumnSearchResultsRenderer")
+                    ?.optJSONObject("primaryContents")
+                    ?: contents
+                runCatching {
+                    parseBrowseResponse(JSONObject().put("contents", primary))
+                }.getOrNull()
+            } ?: return@postWithCascade false
             if (items.isEmpty()) return@postWithCascade false
             parsed = items
             true

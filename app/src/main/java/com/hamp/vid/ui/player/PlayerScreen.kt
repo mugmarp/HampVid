@@ -283,7 +283,7 @@ fun PlayerScreen(
             .setInitialBitrateEstimate(viewModel.uiState.value.initialBitrateEstimateBps)
             .build()
         val loadControl = DefaultLoadControl.Builder()
-            .setBufferDurationsMs(15_000, 50_000, 1_500, 3_000)
+            .setBufferDurationsMs(15_000, 50_000, 1_000, 2_500)
             .setPrioritizeTimeOverSizeThresholds(true)
             .build()
         val player = ExoPlayer.Builder(context, renderersFactory)

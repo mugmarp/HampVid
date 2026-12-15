@@ -269,6 +269,8 @@ class PlayerViewModel(
         if (!offlineOnly) {
             detailsJob = viewModelScope.launch {
                 loadDetailsInternal()
+            }
+            watchNextJob = viewModelScope.launch {
                 loadWatchNextInternal()
             }
         }
@@ -348,6 +350,12 @@ class PlayerViewModel(
         detailsJob?.cancel()
         detailsJob = viewModelScope.launch {
             loadDetailsInternal()
+        }
+        val curState = _uiState.value
+        if (curState.relatedVideos.isEmpty() && curState.relatedError != null && watchNextJob?.isActive != true) {
+            watchNextJob = viewModelScope.launch {
+                loadWatchNextInternal()
+            }
         }
     }
 

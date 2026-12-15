@@ -1,11 +1,32 @@
 package com.hamp.vid.data.innertube
 
 import android.content.Context
+import android.os.Looper
+import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
+import com.hamp.vid.data.YouTubeRepository
+import com.hamp.vid.data.account.GoogleAuthManager
+import com.hamp.vid.data.account.YouTubeAccountApi
+import com.hamp.vid.data.account.YouTubeSyncRepository
+import com.hamp.vid.data.db.HampVidDatabase
+import com.hamp.vid.data.db.LibraryRepository
+import com.hamp.vid.data.download.DownloadRepository
 import com.hamp.vid.domain.ContentType
 import com.hamp.vid.domain.ResolutionPurpose
+import com.hamp.vid.ui.player.PlayerViewModel
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.runBlocking
+import okhttp3.Interceptor
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Protocol
 import okhttp3.Request
+import okhttp3.Response
+import okhttp3.ResponseBody.Companion.toResponseBody
+import okio.Buffer
+import org.json.JSONArray
+import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
@@ -13,7 +34,11 @@ import org.junit.Assume.assumeTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows
 import org.robolectric.annotation.Config
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
@@ -249,5 +274,363 @@ class PlaybackExtractionPipelineTest {
         // e = 5 ^ 8813 = 8808; 8808 ^ 8814 = 6 ("n"); 8808 ^ 8776 = 32; 8808 ^ 12185 = 3569
         val (_, nOut) = CipherDecipherer.decipherForTest(sampleDualXorJs, s = null, n = "abc789")
         assertEquals("3569:987cba", nOut)
+    }
+
+    private fun mockOkHttpResponse(request: Request, code: Int, body: String, contentType: String = "application/json"): Response {
+        return Response.Builder()
+            .request(request)
+            .protocol(Protocol.HTTP_1_1)
+            .code(code)
+            .message(if (code in 200..299) "OK" else "Error")
+            .body(body.toResponseBody(contentType.toMediaType()))
+            .build()
+    }
+
+    private fun requestBodyString(request: Request): String {
+        val buffer = Buffer()
+        request.body?.writeTo(buffer)
+        return buffer.readUtf8()
+    }
+
+    @Test
+    fun `extractPlayer resolves ANDROID_VR without blocking on iframe_api or guide warmup`() = runBlocking {
+        val swCount = AtomicInteger(0)
+        val iframeCount = AtomicInteger(0)
+        val guideCount = AtomicInteger(0)
+        val playerCount = AtomicInteger(0)
+
+        val mockHttp = OkHttpClient.Builder()
+            .addInterceptor(Interceptor { chain ->
+                val req = chain.request()
+                val path = req.url.encodedPath
+                when {
+                    path.endsWith("/sw.js_data") -> {
+                        swCount.incrementAndGet()
+                        mockOkHttpResponse(
+                            req,
+                            200,
+                            """{"INNERTUBE_API_KEY":"AIzaSyFastVrMockKey1234567890123","visitorData":"CgtFastVrVisitor12345"}""",
+                            "text/plain"
+                        )
+                    }
+                    path.endsWith("/iframe_api") -> {
+                        iframeCount.incrementAndGet()
+                        mockOkHttpResponse(req, 500, "should not be called", "text/plain")
+                    }
+                    path.endsWith("/youtubei/v1/guide") -> {
+                        guideCount.incrementAndGet()
+                        mockOkHttpResponse(req, 500, "should not be called")
+                    }
+                    path.endsWith("/youtubei/v1/player") -> {
+                        playerCount.incrementAndGet()
+                        val bodyJson = JSONObject(requestBodyString(req))
+                        val clientName = bodyJson.getJSONObject("context").getJSONObject("client").getString("clientName")
+                        assertEquals("ANDROID_VR", clientName)
+                        val respJson = JSONObject().apply {
+                            put("playabilityStatus", JSONObject().put("status", "OK"))
+                            put("videoDetails", JSONObject().apply {
+                                put("title", "Fast VR Video")
+                                put("author", "VR Channel")
+                                put("channelId", "UCVR123")
+                                put("lengthSeconds", "65")
+                                put("isLiveContent", false)
+                            })
+                            put("streamingData", JSONObject().apply {
+                                put("expiresInSeconds", "21540")
+                                put("formats", JSONArray().put(JSONObject().apply {
+                                    put("itag", 18)
+                                    put("url", "https://rr1---sn.googlevideo.com/videoplayback?expire=4102444800")
+                                    put("mimeType", """video/mp4; codecs="avc1.42001E, mp4a.40.2"""")
+                                    put("width", 640)
+                                    put("height", 360)
+                                    put("qualityLabel", "360p")
+                                }))
+                            })
+                        }
+                        mockOkHttpResponse(req, 200, respJson.toString())
+                    }
+                    else -> mockOkHttpResponse(req, 404, "{}")
+                }
+            })
+            .build()
+
+        val client = InnerTubeClient(mockHttp)
+        val first = PlayerExtractor.extractPlayer(client, "dQw4w9WgXcQ", ResolutionPurpose.PLAYBACK, null)
+        assertEquals("Fast VR Video", first.title)
+        assertEquals(1, first.nativePlaybackCandidates.size)
+        assertEquals(1, swCount.get())
+        assertEquals(0, iframeCount.get())
+        assertEquals(0, guideCount.get())
+        assertEquals(1, playerCount.get())
+
+        val second = PlayerExtractor.extractPlayer(client, "dQw4w9WgXcQ", ResolutionPurpose.PLAYBACK, null)
+        assertEquals("Fast VR Video", second.title)
+        assertEquals(1, swCount.get())
+        assertEquals(0, iframeCount.get())
+        assertEquals(0, guideCount.get())
+        assertEquals(2, playerCount.get())
+    }
+
+    @Test
+    fun `getSignatureTimestamp deduplicates concurrent base_js fetches without full AST parse`() = runBlocking {
+        val baseJsFetches = AtomicInteger(0)
+        val pid = "pid_fast_sts_phase3"
+        val mockHttp = OkHttpClient.Builder()
+            .addInterceptor(Interceptor { chain ->
+                val req = chain.request()
+                if (req.url.encodedPath.contains("/s/player/$pid/")) {
+                    baseJsFetches.incrementAndGet()
+                    // Minimal script without decipher functions: fast sts regex succeeds without full AST parse failure.
+                    mockOkHttpResponse(
+                        req,
+                        200,
+                        """var cfg={signatureTimestamp:20199};var h={"X-Goog-Api-Key":"mock"};h["X-Goog-Api-Key"]="AIzaSyWaaFastTest1234567890123456";""",
+                        "application/javascript"
+                    )
+                } else {
+                    mockOkHttpResponse(req, 404, "{}")
+                }
+            })
+            .build()
+
+        val (sts, waaKey) = coroutineScope {
+            val stsDeferred = async { CipherDecipherer.getSignatureTimestamp(mockHttp, pid) }
+            val waaDeferred = async { CipherDecipherer.extractWaaApiKey(mockHttp, pid) }
+            stsDeferred.await() to waaDeferred.await()
+        }
+
+        assertEquals(20199, sts)
+        assertEquals("AIzaSyWaaFastTest1234567890123456", waaKey)
+        assertEquals(1, baseJsFetches.get())
+
+        val cachedSts = CipherDecipherer.getSignatureTimestamp(mockHttp, pid)
+        assertEquals(20199, cachedSts)
+        assertEquals(1, baseJsFetches.get())
+    }
+
+    @Test
+    fun `extractPlayer web fallback resolves sts and poToken and skips duplicate WEB alias`() = runBlocking {
+        val attemptedClients = mutableListOf<String>()
+        val baseJsFetches = AtomicInteger(0)
+        val pid = "pid_mweb_fallback_p3"
+
+        val mockHttp = OkHttpClient.Builder()
+            .addInterceptor(Interceptor { chain ->
+                val req = chain.request()
+                val path = req.url.encodedPath
+                when {
+                    path.endsWith("/sw.js_data") -> mockOkHttpResponse(
+                        req,
+                        200,
+                        """{"INNERTUBE_API_KEY":"AIzaSyWebFallbackKey123456789012","visitorData":"CgtWebFallbackVisitor12"}""",
+                        "text/plain"
+                    )
+                    path.endsWith("/iframe_api") -> mockOkHttpResponse(
+                        req,
+                        200,
+                        """var url="https:\/\/www.youtube.com\/s\/player\/$pid\/player_ias.vflset\/en_US\/base.js";""",
+                        "application/javascript"
+                    )
+                    path.contains("/s/player/$pid/") -> {
+                        baseJsFetches.incrementAndGet()
+                        mockOkHttpResponse(
+                            req,
+                            200,
+                            """var cfg={signatureTimestamp:20245};var padding="${"x".repeat(1200)}";""",
+                            "application/javascript"
+                        )
+                    }
+                    path.endsWith("/youtubei/v1/player") -> {
+                        val bodyJson = JSONObject(requestBodyString(req))
+                        val clientName = bodyJson.getJSONObject("context").getJSONObject("client").getString("clientName")
+                        attemptedClients.add(clientName)
+                        if (clientName == "MWEB") {
+                            val sts = bodyJson.optJSONObject("playbackContext")
+                                ?.optJSONObject("contentPlaybackContext")
+                                ?.optInt("signatureTimestamp")
+                            val pot = bodyJson.optJSONObject("serviceIntegrityDimensions")?.optString("poToken")
+                            assertEquals(20245, sts)
+                            assertEquals("mock_player_pot", pot)
+                            val okJson = JSONObject().apply {
+                                put("playabilityStatus", JSONObject().put("status", "OK"))
+                                put("videoDetails", JSONObject().apply {
+                                    put("title", "MWEB Fallback Video")
+                                    put("author", "Web Channel")
+                                    put("channelId", "UCWEB1")
+                                    put("lengthSeconds", "120")
+                                    put("isLiveContent", false)
+                                })
+                                put("streamingData", JSONObject().apply {
+                                    put("expiresInSeconds", "21540")
+                                    put("formats", JSONArray().put(JSONObject().apply {
+                                        put("itag", 18)
+                                        put("url", "https://rr2---sn.googlevideo.com/videoplayback?expire=4102444800")
+                                        put("mimeType", """video/mp4; codecs="avc1.42001E, mp4a.40.2"""")
+                                        put("width", 640)
+                                        put("height", 360)
+                                        put("qualityLabel", "360p")
+                                    }))
+                                })
+                            }
+                            mockOkHttpResponse(req, 200, okJson.toString())
+                        } else {
+                            mockOkHttpResponse(
+                                req,
+                                200,
+                                """{"playabilityStatus":{"status":"UNPLAYABLE","reason":"Sign in required"}}"""
+                            )
+                        }
+                    }
+                    else -> mockOkHttpResponse(req, 404, "{}")
+                }
+            })
+            .build()
+
+        val fakePoProvider = object : PoTokenProvider {
+            override suspend fun getTokens(
+                visitorData: String?,
+                videoId: String?,
+                apiKey: String?,
+                region: String
+            ): PoTokenBundle = PoTokenBundle(
+                playerPoToken = "mock_player_pot",
+                streamingPoToken = "mock_stream_pot",
+                visitorData = visitorData,
+                source = "mock-botguard"
+            )
+
+            override fun lastErrorMessage(): String? = null
+        }
+
+        val details = PlayerExtractor.extractPlayer(
+            client = InnerTubeClient(mockHttp),
+            videoId = "dQw4w9WgXcQ",
+            purpose = ResolutionPurpose.PLAYBACK,
+            poTokenProvider = fakePoProvider
+        )
+
+        assertEquals("MWEB Fallback Video", details.title)
+        assertEquals(listOf("ANDROID_VR", "MWEB"), attemptedClients)
+        assertEquals(1, baseJsFetches.get())
+        assertTrue(details.nativePlaybackCandidates.first().uri.contains("pot=mock_stream_pot"))
+    }
+
+    @Test
+    fun `PlayerViewModel loads details and WatchNext in parallel without serializing next behind player`() {
+        val nextArrivedLatch = CountDownLatch(1)
+        val mockHttp = OkHttpClient.Builder()
+            .addInterceptor(Interceptor { chain ->
+                val req = chain.request()
+                val path = req.url.encodedPath
+                when {
+                    path.endsWith("/sw.js_data") -> mockOkHttpResponse(
+                        req,
+                        200,
+                        """{"INNERTUBE_API_KEY":"AIzaSyParallelTestKey123456789012","visitorData":"CgtParallelVisitor123"}""",
+                        "text/plain"
+                    )
+                    path.endsWith("/youtubei/v1/next") -> {
+                        nextArrivedLatch.countDown()
+                        val relatedVideo = JSONObject().apply {
+                            put("videoId", "relVid12345")
+                            put("title", JSONObject().put("simpleText", "Related Parallel Hit"))
+                            put("shortBylineText", JSONObject().put("runs", JSONArray().put(JSONObject().put("text", "Related Channel"))))
+                            put("lengthText", JSONObject().put("simpleText", "2:10"))
+                        }
+                        val nextJson = JSONObject().apply {
+                            put("contents", JSONObject().put("twoColumnWatchNextResults", JSONObject().apply {
+                                put("secondaryResults", JSONObject().put("secondaryResults", JSONObject().put(
+                                    "results",
+                                    JSONArray().put(JSONObject().put("compactVideoRenderer", relatedVideo))
+                                )))
+                                put("results", JSONObject().put("results", JSONObject().put(
+                                    "contents",
+                                    JSONArray().put(JSONObject().put(
+                                        "itemSectionRenderer",
+                                        JSONObject()
+                                            .put("targetId", "comments-section")
+                                            .put("contents", JSONArray().put(JSONObject().put(
+                                                "messageRenderer",
+                                                JSONObject().put("text", JSONObject().put("simpleText", "Comments are turned off."))
+                                            )))
+                                    ))
+                                )))
+                            }))
+                        }
+                        mockOkHttpResponse(req, 200, nextJson.toString())
+                    }
+                    path.endsWith("/youtubei/v1/player") -> {
+                        // Only completes if /next started in parallel instead of waiting for /player to finish.
+                        val ranConcurrently = nextArrivedLatch.await(2, TimeUnit.SECONDS)
+                        assertTrue("WatchNext must run concurrently with Player extraction", ranConcurrently)
+                        val playerJson = JSONObject().apply {
+                            put("playabilityStatus", JSONObject().put("status", "OK"))
+                            put("videoDetails", JSONObject().apply {
+                                put("title", "Parallel Player Title")
+                                put("author", "Parallel Author")
+                                put("channelId", "UCPAR123")
+                                put("lengthSeconds", "90")
+                                put("isLiveContent", false)
+                            })
+                            put("streamingData", JSONObject().apply {
+                                put("expiresInSeconds", "21540")
+                                put("formats", JSONArray().put(JSONObject().apply {
+                                    put("itag", 18)
+                                    put("url", "https://rr3---sn.googlevideo.com/videoplayback?expire=4102444800")
+                                    put("mimeType", """video/mp4; codecs="avc1.42001E, mp4a.40.2"""")
+                                    put("width", 640)
+                                    put("height", 360)
+                                    put("qualityLabel", "360p")
+                                }))
+                            })
+                        }
+                        mockOkHttpResponse(req, 200, playerJson.toString())
+                    }
+                    else -> mockOkHttpResponse(req, 404, "{}")
+                }
+            })
+            .build()
+
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val db = Room.inMemoryDatabaseBuilder(context, HampVidDatabase::class.java)
+            .allowMainThreadQueries()
+            .build()
+        try {
+            val innerTube = InnerTubeClient(mockHttp)
+            val ytRepo = YouTubeRepository(innerTube)
+            val libRepo = LibraryRepository(db.hampVidDao())
+            val dlRepo = DownloadRepository(context, ytRepo)
+            val authMgr = GoogleAuthManager(context, YouTubeAccountApi(mockHttp))
+            val syncRepo = YouTubeSyncRepository(authMgr, YouTubeAccountApi(mockHttp), libRepo)
+
+            val vm = PlayerViewModel(
+                videoId = "dQw4w9WgXcQ",
+                initialTitle = null,
+                initialChannel = null,
+                initialThumbnail = null,
+                localUri = null,
+                youTubeRepository = ytRepo,
+                libraryRepository = libRepo,
+                downloadRepository = dlRepo,
+                youTubeSyncRepository = syncRepo
+            )
+
+            val deadline = System.currentTimeMillis() + 5_000L
+            while (System.currentTimeMillis() < deadline) {
+                Shadows.shadowOf(Looper.getMainLooper()).idle()
+                val st = vm.uiState.value
+                if (!st.detailsLoading && !st.relatedLoading) break
+                Thread.sleep(15)
+            }
+
+            val finalState = vm.uiState.value
+            assertEquals("Parallel Player Title", finalState.title)
+            assertTrue(finalState.allCandidates.isNotEmpty())
+            assertEquals(1, finalState.relatedVideos.size)
+            assertEquals("Related Parallel Hit", finalState.relatedVideos.first().title)
+            assertTrue(finalState.commentsDisabled)
+        } finally {
+            db.close()
+        }
     }
 }
