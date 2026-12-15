@@ -131,9 +131,10 @@ private fun HampVidAppShell(widthSizeClass: WindowWidthSizeClass) {
 
     LaunchedEffect(activity) {
         if (activity != null) {
+            val wasSignedIn = app.googleAuthManager.state.value.isSignedIn
             val signedIn = app.googleAuthManager.attemptAutoSignIn(activity)
             if (signedIn && app.googleAuthManager.currentAccessToken() == null) {
-                if (app.googleAuthManager.ensureSilentSessionOnStartup()) {
+                if (app.googleAuthManager.ensureSilentSessionOnStartup(force = !wasSignedIn)) {
                     app.youTubeSyncRepository.syncAll(silentErrors = true)
                 }
             }
@@ -369,7 +370,6 @@ private fun HampVidAppShell(widthSizeClass: WindowWidthSizeClass) {
 
                     composable<ProfileRoute> {
                         val vm: ProfileSettingsViewModel = viewModel(
-                            key = activeUid ?: "anon_profile",
                             factory = hampVidViewModelFactory { appInstance ->
                                 ProfileSettingsViewModel(
                                     libraryRepository = appInstance.libraryRepository,
@@ -393,7 +393,6 @@ private fun HampVidAppShell(widthSizeClass: WindowWidthSizeClass) {
 
                     composable<SettingsRoute> {
                         val vm: ProfileSettingsViewModel = viewModel(
-                            key = activeUid ?: "anon_settings",
                             factory = hampVidViewModelFactory { appInstance ->
                                 ProfileSettingsViewModel(
                                     libraryRepository = appInstance.libraryRepository,

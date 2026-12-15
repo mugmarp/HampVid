@@ -460,4 +460,149 @@ class CaptionsAndPlaybackLogicTest {
             db.close()
         }
     }
+
+    @Test
+    fun `PlayerViewModel clears unsupported manual selection and restores DASH after network improves following progressive stall fallback`() {
+        val context = androidx.test.core.app.ApplicationProvider.getApplicationContext<android.content.Context>()
+        val db = androidx.room.Room.inMemoryDatabaseBuilder(context, com.hamp.vid.data.db.HampVidDatabase::class.java)
+            .allowMainThreadQueries()
+            .build()
+        try {
+            val innerTube = InnerTubeClient()
+            val ytRepo = com.hamp.vid.data.YouTubeRepository(innerTube)
+            val libRepo = com.hamp.vid.data.db.LibraryRepository(db.hampVidDao())
+            val dlRepo = com.hamp.vid.data.download.DownloadRepository(context, ytRepo)
+            val authMgr = com.hamp.vid.data.account.GoogleAuthManager(
+                context,
+                com.hamp.vid.data.account.YouTubeAccountApi(innerTube.httpClient)
+            )
+            val syncRepo = com.hamp.vid.data.account.YouTubeSyncRepository(
+                authMgr,
+                com.hamp.vid.data.account.YouTubeAccountApi(innerTube.httpClient),
+                libRepo
+            )
+            val slowCellular = com.hamp.vid.domain.NetworkPlaybackProfile(
+                initialMaxVideoHeight = 480,
+                maxAudioBitrateBps = 135_000L,
+                estimatedBitrateBps = 800_000L,
+                isMetered = true,
+                isConstrained = true,
+                transportLabel = "cellular"
+            )
+            val fastWifi = com.hamp.vid.domain.NetworkPlaybackProfile(
+                initialMaxVideoHeight = 1080,
+                maxAudioBitrateBps = 192_000L,
+                estimatedBitrateBps = 3_000_000L,
+                isMetered = false,
+                isConstrained = false,
+                transportLabel = "wifi"
+            )
+            val vm = com.hamp.vid.ui.player.PlayerViewModel(
+                videoId = "bad_id",
+                initialTitle = "Adaptive Recovery",
+                initialChannel = "Ch",
+                initialThumbnail = "",
+                localUri = null,
+                youTubeRepository = ytRepo,
+                libraryRepository = libRepo,
+                downloadRepository = dlRepo,
+                youTubeSyncRepository = syncRepo,
+                initialNetworkProfile = slowCellular
+            )
+            val future = System.currentTimeMillis() + 600_000L
+            val v1080 = com.hamp.vid.domain.PlaybackSource(
+                uri = "https://cdn.example.com/v1080.mp4",
+                contentType = com.hamp.vid.domain.ContentType.ADAPTIVE_VIDEO,
+                qualityLabel = "1080p",
+                formatId = "137",
+                mimeType = "video/mp4",
+                codecs = listOf("avc1.640028"),
+                container = com.hamp.vid.domain.MediaContainer.MP4,
+                expiresAt = future,
+                bitrate = 2_800_000L,
+                width = 1920,
+                height = 1080,
+                initRange = "0-740",
+                indexRange = "741-1200",
+                approxDurationMs = 199_000L
+            )
+            val v480 = v1080.copy(
+                uri = "https://cdn.example.com/v480.mp4",
+                qualityLabel = "480p",
+                formatId = "135",
+                bitrate = 750_000L,
+                width = 854,
+                height = 480
+            )
+            val a128 = com.hamp.vid.domain.PlaybackSource(
+                uri = "https://cdn.example.com/a128.m4a",
+                contentType = com.hamp.vid.domain.ContentType.AUDIO,
+                qualityLabel = "AUDIO",
+                formatId = "140",
+                mimeType = "audio/mp4",
+                codecs = listOf("mp4a.40.2"),
+                container = com.hamp.vid.domain.MediaContainer.MP4,
+                expiresAt = future,
+                bitrate = 128_000L,
+                initRange = "0-630",
+                indexRange = "631-900",
+                approxDurationMs = 199_000L
+            )
+            val prog360 = com.hamp.vid.domain.PlaybackSource(
+                uri = "https://cdn.example.com/prog360.mp4",
+                contentType = com.hamp.vid.domain.ContentType.PROGRESSIVE,
+                qualityLabel = "360p",
+                formatId = "18",
+                mimeType = "video/mp4",
+                codecs = listOf("avc1.42001e"),
+                container = com.hamp.vid.domain.MediaContainer.MP4,
+                expiresAt = future,
+                bitrate = 500_000L,
+                width = 640,
+                height = 360
+            )
+            vm.seedDetailsForTest(
+                com.hamp.vid.domain.LiveVideoDetails(
+                    id = "dQw4w9WgXcQ",
+                    title = "Adaptive Recovery",
+                    description = "",
+                    channel = "Ch",
+                    channelId = "UC123",
+                    publishedAt = "",
+                    thumbnail = "",
+                    watchUrl = "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+                    views = "100",
+                    likes = "10",
+                    duration = "3:19",
+                    durationSeconds = 199,
+                    nativePlaybackCandidates = listOf(v1080, v480, a128, prog360),
+                    captionTracks = emptyList(),
+                    livestream = false,
+                    liveState = LiveState.VOD
+                )
+            )
+            // Selecting 1080p then reporting only 480p supported clears unsupported selectedQualityHeight back to Auto
+            val opt1080 = vm.uiState.value.qualityOptions.first { it.targetHeight == 1080 }
+            vm.selectQualityOption(opt1080)
+            assertEquals(1080, vm.uiState.value.selectedQualityHeight)
+            vm.onAvailableVideoTracksChanged(listOf(480))
+            assertEquals(null, vm.uiState.value.selectedQualityHeight)
+            assertEquals(480, vm.uiState.value.autoMaxHeightCeiling)
+            assertEquals(listOf(480), vm.uiState.value.qualityOptions.drop(1).mapNotNull { it.targetHeight })
+
+            // Stalling at lowest DASH track increments stallRecoveryToken on step-down or switches off DASH to progressive
+            val prevToken = vm.uiState.value.stallRecoveryToken
+            assertTrue(vm.onPlaybackStalled())
+            assertEquals(com.hamp.vid.domain.ContentType.PROGRESSIVE, vm.uiState.value.activeSource?.contentType)
+
+            // Network upgrade back to unmetered Wi-Fi automatically restores DASH
+            vm.updateNetworkProfile(fastWifi)
+            assertEquals(com.hamp.vid.domain.ContentType.DASH, vm.uiState.value.activeSource?.contentType)
+            assertTrue(vm.uiState.value.autoMaxHeightCeiling!! >= 720)
+            assertEquals(prevToken, vm.uiState.value.stallRecoveryToken)
+        } finally {
+            db.close()
+        }
+    }
 }
+

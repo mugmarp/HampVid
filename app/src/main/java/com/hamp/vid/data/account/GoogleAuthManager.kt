@@ -38,6 +38,7 @@ import com.google.firebase.auth.GoogleAuthProvider
 import com.google.firebase.auth.auth
 import com.hamp.vid.R
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
@@ -83,7 +84,7 @@ class GoogleAuthManager(
     private val firebaseAuthOverride: FirebaseAuth? = null
 ) {
     private val appContext = context.applicationContext
-    private val prefs = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    private val prefs by lazy { appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE) }
     private val firebaseAuth: FirebaseAuth?
         get() = firebaseAuthOverride ?: if (FirebaseApp.getApps(appContext).isNotEmpty()) Firebase.auth else null
 
@@ -93,12 +94,15 @@ class GoogleAuthManager(
     private var tokenAcquiredAtMs: Long = 0L
     @Volatile
     private var isTestSession: Boolean = false
+    @Volatile
+    private var lastStartupRefreshAttemptMs: Long = 0L
 
     private val sessionGeneration = AtomicLong(0L)
     private val sessionLock = Any()
     private val tokenRefreshMutex = Mutex()
+    private val startupRefreshMutex = Mutex()
 
-    private val _state = MutableStateFlow(loadPersistedState())
+    private val _state = MutableStateFlow(initialInMemoryState())
     val state: StateFlow<GoogleAuthState> = _state.asStateFlow()
 
     private val _cloudSessionActive = MutableStateFlow(firebaseAuth?.currentUser != null)
@@ -107,6 +111,45 @@ class GoogleAuthManager(
     fun currentSessionGeneration(): Long = sessionGeneration.get()
 
     fun currentFirebaseUid(): String? = firebaseAuth?.currentUser?.uid
+
+    private fun initialInMemoryState(): GoogleAuthState {
+        val fbUser = firebaseAuth?.currentUser
+        return if (fbUser != null) {
+            GoogleAuthState(
+                isSignedIn = true,
+                firebaseUid = fbUser.uid,
+                email = fbUser.email,
+                displayName = fbUser.displayName,
+                avatarUrl = fbUser.photoUrl?.toString(),
+                hasYouTubeScope = false
+            )
+        } else {
+            GoogleAuthState()
+        }
+    }
+
+    suspend fun hydratePersistedState() {
+        withContext(Dispatchers.IO) {
+            val persisted = loadPersistedState()
+            synchronized(sessionLock) {
+                if (sessionGeneration.get() != 0L) return@synchronized
+                val cur = _state.value
+                when {
+                    !cur.isSignedIn && persisted.isSignedIn -> {
+                        _state.value = persisted
+                    }
+                    cur.isSignedIn -> {
+                        _state.value = cur.copy(
+                            email = cur.email ?: persisted.email,
+                            displayName = cur.displayName ?: persisted.displayName,
+                            avatarUrl = cur.avatarUrl ?: persisted.avatarUrl,
+                            lastSyncedAt = cur.lastSyncedAt ?: persisted.lastSyncedAt
+                        )
+                    }
+                }
+            }
+        }
+    }
 
     private fun loadPersistedState(): GoogleAuthState {
         val fbAuth = firebaseAuth
@@ -242,6 +285,7 @@ class GoogleAuthManager(
     }
 
     suspend fun attemptAutoSignIn(context: Context): Boolean {
+        hydratePersistedState()
         val existingUser = firebaseAuth?.currentUser
         if (existingUser != null) {
             _cloudSessionActive.value = true
@@ -469,6 +513,7 @@ class GoogleAuthManager(
         return authorizeYouTubeScopes(hostActivity, onResolutionNeeded)
     }
 
+    @Suppress("DEPRECATION")
     suspend fun handleLegacyGoogleSignInResult(
         activity: Activity?,
         resultCode: Int,
@@ -569,6 +614,7 @@ class GoogleAuthManager(
         val name = fbUser?.displayName ?: fallbackName ?: email
         val avatar = fbUser?.photoUrl?.toString() ?: fallbackAvatar
         persistProfile(signedIn = true, email = email, displayName = name, avatarUrl = avatar)
+        lastStartupRefreshAttemptMs = 0L
         _cloudSessionActive.value = fbUser != null
         _state.update {
             it.copy(
@@ -584,16 +630,22 @@ class GoogleAuthManager(
     }
 
     internal fun shouldFallbackOnCredentialCancel(elapsedMs: Long, message: String?): Boolean {
-        if (elapsedMs < 700L) return true
         val msg = message?.lowercase().orEmpty()
+        if (elapsedMs < 1_000L && !msg.contains("user")) return true
         return msg.contains("blocked") ||
             msg.contains("reauth") ||
             msg.contains("caller") ||
             msg.contains("unavailable") ||
             msg.contains("failed") ||
-            msg.contains("error")
+            msg.contains("error") ||
+            msg.contains("no credential") ||
+            msg.contains("no account") ||
+            msg.contains("missing") ||
+            msg.contains("internal") ||
+            msg.contains("timeout")
     }
 
+    @Suppress("DEPRECATION")
     private fun launchLegacyGoogleSignIn(
         activity: Activity,
         clientId: String,
@@ -777,9 +829,16 @@ class GoogleAuthManager(
         }
     }
 
-    suspend fun ensureSilentSessionOnStartup(): Boolean {
+    suspend fun ensureSilentSessionOnStartup(force: Boolean = false): Boolean = startupRefreshMutex.withLock {
+        hydratePersistedState()
         if (!_state.value.isSignedIn) return false
-        return !tryRefreshSilentAccessToken(timeoutMs = STARTUP_REFRESH_TIMEOUT_MS).isNullOrBlank()
+        if (currentAccessToken() != null) return true
+        val now = System.currentTimeMillis()
+        if (!force && lastStartupRefreshAttemptMs > 0L && now - lastStartupRefreshAttemptMs < STARTUP_REFRESH_COOLDOWN_MS) {
+            return false
+        }
+        lastStartupRefreshAttemptMs = now
+        !tryRefreshSilentAccessToken(timeoutMs = STARTUP_REFRESH_TIMEOUT_MS).isNullOrBlank()
     }
 
     suspend fun refreshAccessTokenOnExpiry(failedToken: String?): String? {
@@ -909,6 +968,7 @@ class GoogleAuthManager(
                 accessToken = null
                 tokenAcquiredAtMs = 0L
                 isTestSession = false
+                lastStartupRefreshAttemptMs = 0L
                 persistProfile(signedIn = false, email = null, displayName = null, avatarUrl = null, lastSyncedAt = null)
                 _state.value = GoogleAuthState(
                     isSignedIn = false,
@@ -922,12 +982,17 @@ class GoogleAuthManager(
                 } catch (e: Exception) {
                     Log.w("Auth", "Failed to clear credential state: ${e.message}")
                 }
-                runCatching {
-                    val gso = GoogleSignInOptions.Builder(GoogleSignInOptions.DEFAULT_SIGN_IN).build()
-                    GoogleSignIn.getClient(appContext, gso).signOut().await()
-                }
+                clearLegacyGoogleSignIn()
             }
             firebaseAuth?.signOut()
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private suspend fun clearLegacyGoogleSignIn() {
+        runCatching {
+            val gso = GoogleSignInOptions.Builder(GoogleSignInOptions.DEFAULT_SIGN_IN).build()
+            GoogleSignIn.getClient(appContext, gso).signOut().await()
         }
     }
 
@@ -959,6 +1024,7 @@ class GoogleAuthManager(
         private const val TOKEN_SOFT_TTL_MS = 50L * 60_000L
         private const val SILENT_REFRESH_TIMEOUT_MS = 4_000L
         private const val STARTUP_REFRESH_TIMEOUT_MS = 5_000L
+        private const val STARTUP_REFRESH_COOLDOWN_MS = 15_000L
 
         const val YOUTUBE_SCOPE = "https://www.googleapis.com/auth/youtube"
         private val YOUTUBE_SCOPES = listOf(

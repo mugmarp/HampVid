@@ -1342,9 +1342,11 @@ class YouTubeAccountSyncTest {
                     val authManager = GoogleAuthManager(context, api)
                     authManager.signOut()
 
-                    // Fast abort or GMS cooldown triggers legacy fallback; slow user dismissal stays cancelled
+                    // Fast abort or GMS/CredMan errors trigger legacy fallback; slow user dismissal stays cancelled
                     assertTrue(authManager.shouldFallbackOnCredentialCancel(150L, null))
+                    assertTrue(authManager.shouldFallbackOnCredentialCancel(850L, "No credentials available"))
                     assertTrue(authManager.shouldFallbackOnCredentialCancel(1200L, "16: Caller has been temporarily blocked"))
+                    assertTrue(authManager.shouldFallbackOnCredentialCancel(1200L, "Internal error"))
                     assertFalse(authManager.shouldFallbackOnCredentialCancel(1200L, "User cancelled the selector"))
 
                     // Null-intent consent cancel clears isAuthorizing cleanly without throwing GMS code 8
@@ -1367,6 +1369,37 @@ class YouTubeAccountSyncTest {
                 } finally {
                     db.close()
                 }
+            }
+        }
+
+    @Test
+    fun `GoogleAuthManager hydrates persisted session off constructor and validates startup token path`() =
+        runBlocking {
+            val context = ApplicationProvider.getApplicationContext<Context>()
+            val prefs = context.getSharedPreferences("hampvid_google_account_prefs", Context.MODE_PRIVATE)
+            prefs.edit()
+                .putBoolean("signed_in", true)
+                .putString("email", "persisted@example.com")
+                .putString("display_name", "Persisted User")
+                .putLong("last_synced_at", 1_700_000_000_000L)
+                .commit()
+
+            try {
+                val api = YouTubeAccountApi(OkHttpClient())
+                val authManager = GoogleAuthManager(context, api)
+                // Constructor does not block reading persisted SharedPreferences synchronously
+                assertFalse(authManager.state.value.isSignedIn)
+
+                authManager.hydratePersistedState()
+                assertTrue(authManager.state.value.isSignedIn)
+                assertEquals("persisted@example.com", authManager.state.value.email)
+                assertEquals("Persisted User", authManager.state.value.displayName)
+                assertEquals(1_700_000_000_000L, authManager.state.value.lastSyncedAt)
+
+                authManager.setSessionForTesting("tok-startup")
+                assertTrue(authManager.ensureSilentSessionOnStartup())
+            } finally {
+                prefs.edit().clear().commit()
             }
         }
 

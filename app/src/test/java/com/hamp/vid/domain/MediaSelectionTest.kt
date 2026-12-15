@@ -854,4 +854,127 @@ class MediaSelectionTest {
         assertEquals(listOf(1080, 720, 480, 360), hlsSteps.mapNotNull { it.targetHeight })
         assertTrue(hlsSteps.all { it.candidateIndex == 0 })
     }
+
+    @Test
+    fun `buildQualityOptions excludes unsupported DASH heights when availableTrackHeights is reported`() {
+        val v1080Avc = src(
+            uri = "https://cdn.example.com/v1080.mp4",
+            type = ContentType.ADAPTIVE_VIDEO,
+            codecs = listOf("avc1.640028"),
+            height = 1080,
+            bitrate = 2_800_000L,
+            formatId = "137"
+        ).copy(width = 1920, fps = 30, initRange = "0-740", indexRange = "741-1200", approxDurationMs = 199_000L)
+        val v720Avc = src(
+            uri = "https://cdn.example.com/v720.mp4",
+            type = ContentType.ADAPTIVE_VIDEO,
+            codecs = listOf("avc1.4d401f"),
+            height = 720,
+            bitrate = 1_400_000L,
+            formatId = "136"
+        ).copy(width = 1280, fps = 30, initRange = "0-740", indexRange = "741-1200", approxDurationMs = 199_000L)
+        val v360Avc = src(
+            uri = "https://cdn.example.com/v360.mp4",
+            type = ContentType.ADAPTIVE_VIDEO,
+            codecs = listOf("avc1.4d401e"),
+            height = 360,
+            bitrate = 450_000L,
+            formatId = "134"
+        ).copy(width = 640, fps = 30, initRange = "0-740", indexRange = "741-1200", approxDurationMs = 199_000L)
+        val a128 = src(
+            uri = "https://cdn.example.com/a128.m4a",
+            type = ContentType.AUDIO,
+            mime = "audio/mp4",
+            codecs = listOf("mp4a.40.2"),
+            bitrate = 128_000L,
+            formatId = "140"
+        ).copy(initRange = "0-630", indexRange = "631-900", approxDurationMs = 199_000L)
+
+        val rawSources = listOf(v1080Avc, v720Avc, v360Avc, a128)
+        val candidates = MediaSelection.selectPlaybackCandidates(
+            sources = rawSources,
+            now = now,
+            durationSeconds = 199
+        )
+        val dash = candidates.first()
+        val options = MediaSelection.buildQualityOptions(
+            candidates = candidates,
+            rawSources = rawSources,
+            activeSource = dash,
+            activeTrackHeight = 720,
+            availableTrackHeights = listOf(720, 360)
+        )
+        assertEquals(listOf(720, 360), options.drop(1).mapNotNull { it.targetHeight })
+    }
+
+    @Test
+    fun `selectPlaybackCandidates picks smallest non-DASH height above cap rather than jumping to 1080p`() {
+        val v1080 = src(
+            uri = "https://cdn.example.com/v1080.mp4",
+            type = ContentType.ADAPTIVE_VIDEO,
+            codecs = listOf("avc1.640028"),
+            height = 1080,
+            bitrate = 2_800_000L,
+            formatId = "137"
+        )
+        val v720 = src(
+            uri = "https://cdn.example.com/v720.mp4",
+            type = ContentType.ADAPTIVE_VIDEO,
+            codecs = listOf("avc1.4d401f"),
+            height = 720,
+            bitrate = 1_400_000L,
+            formatId = "136"
+        )
+        val a128 = src(
+            uri = "https://cdn.example.com/a128.m4a",
+            type = ContentType.AUDIO,
+            mime = "audio/mp4",
+            codecs = listOf("mp4a.40.2"),
+            bitrate = 128_000L,
+            formatId = "140"
+        )
+
+        val ranked = MediaSelection.selectPlaybackCandidates(
+            sources = listOf(v1080, v720, a128),
+            now = now,
+            networkMaxVideoHeight = 480,
+            preferSafeAvc = false
+        )
+        assertEquals(listOf("136", "137"), ranked.map { it.formatId })
+    }
+
+    @Test
+    fun `NetworkPolicy starts unknown-bandwidth cellular conservatively at 480p and 800kbps`() {
+        val unknownCellular = NetworkPolicy.resolveProfile(
+            hasInternet = true,
+            isCaptivePortal = false,
+            isUnmeteredCapability = false,
+            isActiveNetworkMetered = true,
+            isCellular = true,
+            isEthernet = false,
+            isWifi = false,
+            isVpn = false,
+            downstreamKbps = 0,
+            preferSafeAvc = false
+        )
+        assertEquals(480, unknownCellular.initialMaxVideoHeight)
+        assertEquals(800_000L, unknownCellular.estimatedBitrateBps)
+        assertTrue(unknownCellular.isConstrained)
+
+        val fast5g = NetworkPolicy.resolveProfile(
+            hasInternet = true,
+            isCaptivePortal = false,
+            isUnmeteredCapability = false,
+            isActiveNetworkMetered = true,
+            isCellular = true,
+            isEthernet = false,
+            isWifi = false,
+            isVpn = false,
+            downstreamKbps = 25_000,
+            preferSafeAvc = false
+        )
+        assertEquals(720, fast5g.initialMaxVideoHeight)
+        assertEquals(1_200_000L, fast5g.estimatedBitrateBps)
+    }
 }
+

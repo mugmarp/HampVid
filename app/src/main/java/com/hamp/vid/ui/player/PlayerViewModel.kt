@@ -49,6 +49,7 @@ data class PlayerUiState(
     val playbackError: String? = null,
     val selectedQualityHeight: Int? = null,
     val autoMaxHeightCeiling: Int? = null,
+    val stallRecoveryToken: Long = 0L,
     val activeTrackHeight: Int? = null,
     val availableAdaptiveHeights: List<Int> = emptyList(),
     val maxAudioBitrateBps: Long = 192_000L,
@@ -145,6 +146,14 @@ class PlayerViewModel(
         return minOf(decoderCap, netCap)
     }
 
+    private fun effectiveAutoCeiling(): Int? {
+        val baseCap = initialAutoCeiling()
+        return when {
+            stallLoweredCeiling != null && baseCap != null -> minOf(stallLoweredCeiling!!, baseCap)
+            else -> baseCap ?: stallLoweredCeiling
+        }
+    }
+
     private val _uiState = MutableStateFlow(
         PlayerUiState(
             videoId = videoId,
@@ -194,6 +203,7 @@ class PlayerViewModel(
     private var lastExpiryRecoveryAt = 0L
     private var lastHistorySavedPositionMs = -1L
     private var stallLoweredCeiling: Int? = null
+    private var stalledOffAdaptive: Boolean = false
 
     var savedPositionMs: Long = 0L
         private set
@@ -218,6 +228,7 @@ class PlayerViewModel(
         val combined = offlineCandidate + candidates
         val active = combined.firstOrNull()
         stallLoweredCeiling = null
+        stalledOffAdaptive = false
         _uiState.update { cur ->
             cur.copy(
                 details = details,
@@ -272,22 +283,49 @@ class PlayerViewModel(
         if (networkImproved) {
             stallLoweredCeiling = null
         }
-        val baseCap = initialAutoCeiling()
-        val effectiveCap = when {
-            stallLoweredCeiling != null && baseCap != null -> minOf(stallLoweredCeiling!!, baseCap)
-            else -> baseCap ?: stallLoweredCeiling
-        }
+        val effectiveCap = effectiveAutoCeiling()
+        val shouldRestoreAdaptive = networkImproved && stalledOffAdaptive
         _uiState.update { cur ->
-            val updatedCeiling = if (cur.selectedQualityHeight == null) {
-                effectiveCap
+            val adaptiveIdx = if (shouldRestoreAdaptive && cur.selectedQualityHeight == null) {
+                cur.allCandidates.indexOfFirst { cand ->
+                    (cand.contentType == ContentType.DASH || cand.contentType == ContentType.HLS) &&
+                        (cur.offlineOnly || MediaSelection.isFreshRemoteSource(cand))
+                }.takeIf { it >= 0 && it != cur.candidateIndex }
             } else {
-                cur.autoMaxHeightCeiling
+                null
             }
-            cur.copy(
-                maxAudioBitrateBps = profile.maxAudioBitrateBps,
-                initialBitrateEstimateBps = profile.estimatedBitrateBps,
-                autoMaxHeightCeiling = updatedCeiling
-            )
+            if (adaptiveIdx != null) {
+                stalledOffAdaptive = false
+                val restoredSource = cur.allCandidates[adaptiveIdx]
+                cur.copy(
+                    candidateIndex = adaptiveIdx,
+                    selectedQualityHeight = null,
+                    autoMaxHeightCeiling = effectiveCap,
+                    maxAudioBitrateBps = profile.maxAudioBitrateBps,
+                    initialBitrateEstimateBps = profile.estimatedBitrateBps,
+                    availableAdaptiveHeights = emptyList(),
+                    playbackError = null,
+                    feedbackMessage = "Connection improved: restoring adaptive quality",
+                    qualityOptions = MediaSelection.buildQualityOptions(
+                        candidates = cur.allCandidates,
+                        rawSources = cur.details?.nativePlaybackCandidates ?: cur.allCandidates,
+                        activeSource = restoredSource,
+                        activeTrackHeight = restoredSource.height,
+                        preferSafeAvc = preferSafeAvc
+                    )
+                )
+            } else {
+                val updatedCeiling = if (cur.selectedQualityHeight == null) {
+                    effectiveCap
+                } else {
+                    cur.autoMaxHeightCeiling
+                }
+                cur.copy(
+                    maxAudioBitrateBps = profile.maxAudioBitrateBps,
+                    initialBitrateEstimateBps = profile.estimatedBitrateBps,
+                    autoMaxHeightCeiling = updatedCeiling
+                )
+            }
         }
     }
 
@@ -295,6 +333,7 @@ class PlayerViewModel(
         if (offlineOnly) return
         if (!force && detailsJob?.isActive == true) return
         stallLoweredCeiling = null
+        stalledOffAdaptive = false
         _uiState.update {
             it.copy(
                 candidateIndex = 0,
@@ -330,6 +369,7 @@ class PlayerViewModel(
         if (option.isAuto) {
             stallLoweredCeiling = null
         }
+        stalledOffAdaptive = false
         val active = state.activeSource
         val stayOnAdaptiveContainer = (active?.contentType == ContentType.DASH || active?.contentType == ContentType.HLS) &&
             option.candidateIndex == state.candidateIndex
@@ -365,6 +405,7 @@ class PlayerViewModel(
             return
         }
         stallLoweredCeiling = null
+        stalledOffAdaptive = false
         _uiState.update { cur ->
             val stay = index == cur.candidateIndex &&
                 (chosen.contentType == ContentType.DASH || chosen.contentType == ContentType.HLS)
@@ -409,9 +450,16 @@ class PlayerViewModel(
     fun onAvailableVideoTracksChanged(heights: List<Int>) {
         val sorted = heights.filter { it > 0 }.distinct().sortedDescending()
         _uiState.update { cur ->
-            if (cur.availableAdaptiveHeights == sorted) return@update cur
+            val unsupportedSelected = cur.selectedQualityHeight != null &&
+                sorted.isNotEmpty() &&
+                cur.selectedQualityHeight !in sorted
+            if (cur.availableAdaptiveHeights == sorted && !unsupportedSelected) return@update cur
+            val nextSelected = if (unsupportedSelected) null else cur.selectedQualityHeight
+            val nextCeiling = if (unsupportedSelected) effectiveAutoCeiling() else cur.autoMaxHeightCeiling
             cur.copy(
                 availableAdaptiveHeights = sorted,
+                selectedQualityHeight = nextSelected,
+                autoMaxHeightCeiling = nextCeiling,
                 qualityOptions = MediaSelection.buildQualityOptions(
                     candidates = cur.allCandidates,
                     rawSources = cur.details?.nativePlaybackCandidates ?: cur.allCandidates,
@@ -471,6 +519,7 @@ class PlayerViewModel(
         }
         val combined = offlineCandidate + targetList
         stallLoweredCeiling = null
+        stalledOffAdaptive = false
         _uiState.update {
             it.copy(
                 allCandidates = combined,
@@ -534,6 +583,7 @@ class PlayerViewModel(
                     cur.copy(
                         selectedQualityHeight = null,
                         autoMaxHeightCeiling = nextCeil,
+                        stallRecoveryToken = cur.stallRecoveryToken + 1L,
                         maxAudioBitrateBps = minOf(cur.maxAudioBitrateBps, 96_000L),
                         feedbackMessage = "Slow connection: adapting quality to ${nextCeil}p"
                     )
@@ -560,6 +610,10 @@ class PlayerViewModel(
 
         if (lowerIdx != null) {
             val nextSource = state.allCandidates[lowerIdx]
+            if (active.contentType == ContentType.DASH || active.contentType == ContentType.HLS) {
+                stalledOffAdaptive = true
+            }
+            stallLoweredCeiling = null
             _uiState.update { cur ->
                 cur.copy(
                     candidateIndex = lowerIdx,

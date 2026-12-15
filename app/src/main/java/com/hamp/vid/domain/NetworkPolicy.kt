@@ -149,10 +149,13 @@ object NetworkPolicy {
         }
 
         if (isMetered || isCellular) {
+            val unknownCellularSpeed = isCellular && downstreamKbps == 0
+            val initialHeight = if (preferSafeAvc || unknownCellularSpeed) 480 else 720
+            val estBitrate = if (unknownCellularSpeed) 800_000L else 1_200_000L
             return NetworkPlaybackProfile(
-                initialMaxVideoHeight = if (preferSafeAvc) 480 else 720,
+                initialMaxVideoHeight = initialHeight,
                 maxAudioBitrateBps = 135_000L,
-                estimatedBitrateBps = 1_200_000L,
+                estimatedBitrateBps = estBitrate,
                 isMetered = true,
                 isConstrained = true,
                 transportLabel = transportLabel

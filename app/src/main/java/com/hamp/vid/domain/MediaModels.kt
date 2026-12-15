@@ -481,18 +481,23 @@ object MediaSelection {
         val maxStartHeight = networkMaxVideoHeight ?: Int.MAX_VALUE
         val playable = pairedAdaptive + progressiveStreams
         val rankedPlayable = if (preferSafeAvc) {
+            val safeCap = minOf(720, maxStartHeight)
             playable.sortedWith(
                 compareByDescending<PlaybackSource> {
                     val h = it.height ?: 0
-                    h in 1..minOf(720, maxStartHeight) && isAvcOrSafeProgressive(it)
+                    h in 1..safeCap && isAvcOrSafeProgressive(it)
                 }
+                    .thenBy {
+                        val h = it.height ?: Int.MAX_VALUE
+                        if (h > safeCap) h else 0
+                    }
                     .thenByDescending {
                         isAvcOrSafeProgressive(it) && (it.height ?: 0) in 1..720
                     }
                     .thenByDescending {
                         isAvcOrSafeProgressive(it) && (it.height ?: 0) in 721..1080
                     }
-                    .thenByDescending { (it.height ?: 0) in 1..minOf(720, maxStartHeight) }
+                    .thenByDescending { (it.height ?: 0) in 1..safeCap }
                     .thenByDescending { (it.height ?: 0) in 1..720 }
                     .thenByDescending { isAvcOrSafeProgressive(it) }
                     .thenByDescending { it.height ?: 0 }
@@ -500,11 +505,15 @@ object MediaSelection {
                     .thenByDescending { it.bitrate ?: 0L }
             )
         } else {
+            val standardCap = minOf(1080, maxStartHeight)
             playable.sortedWith(
                 compareByDescending<PlaybackSource> {
-                    val h = it.height ?: 0
-                    h in 1..minOf(1080, maxStartHeight)
+                    (it.height ?: 0) in 1..standardCap
                 }
+                    .thenBy {
+                        val h = it.height ?: Int.MAX_VALUE
+                        if (h > standardCap) h else 0
+                    }
                     .thenByDescending { (it.height ?: 0) in 1..1080 }
                     .thenByDescending { it.height ?: 0 }
                     .thenByDescending { src ->
@@ -610,10 +619,18 @@ object MediaSelection {
                         isMp4Container(it) && codecFamily(it) == "avc1"
                     }
             }
+            val supportedHeights = availableTrackHeights.filter { it > 0 }.toSet()
             val matchingResolutions = selectDashVideoRepresentations(matchingVideos, preferSafeAvc)
                 .let { reps ->
                     if (manifestHeights.isNotEmpty()) {
                         reps.filter { (it.height ?: 0) in manifestHeights }.ifEmpty { reps }
+                    } else {
+                        reps
+                    }
+                }
+                .let { reps ->
+                    if (supportedHeights.isNotEmpty()) {
+                        reps.filter { (it.height ?: 0) in supportedHeights }.ifEmpty { reps }
                     } else {
                         reps
                     }

@@ -490,7 +490,6 @@ fun PlayerScreen(
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
                 Lifecycle.Event.ON_START -> {
-                    viewModel.updateNetworkProfile(NetworkPolicy.currentProfile(context))
                     if (!isStarted) {
                         val restorePos = viewModel.savedPositionMs
                         pendingRestorePositionMs = restorePos
@@ -591,6 +590,10 @@ fun PlayerScreen(
             viewModel.retryDetails(force = false)
             return@LaunchedEffect
         }
+        if (!restorePending && player.mediaItemCount > 0 && player.currentPosition > 500L && !player.isCurrentMediaItemLive) {
+            pendingRestorePositionMs = player.currentPosition
+            restorePending = true
+        }
         isScrubbing = false
         posterVisible = true
         isBuffering = true
@@ -665,6 +668,7 @@ fun PlayerScreen(
     }
 
     // Apply seamless DASH/HLS resolution overrides or auto ABR ceiling without resetting ExoPlayer
+    var lastHandledStallToken by remember(exoPlayer) { mutableLongStateOf(state.stallRecoveryToken) }
     LaunchedEffect(
         exoPlayer,
         trackSelector,
@@ -672,6 +676,7 @@ fun PlayerScreen(
         state.autoMaxHeightCeiling,
         state.maxAudioBitrateBps,
         state.availableAdaptiveHeights,
+        state.stallRecoveryToken,
         activeSource?.contentType
     ) {
         val player = exoPlayer ?: return@LaunchedEffect
@@ -690,25 +695,30 @@ fun PlayerScreen(
             val videoGroups = player.currentTracks.groups.filter { it.type == C.TRACK_TYPE_VIDEO }
             val preferAvc = MediaSelection.isRiskyVideoDecoder()
             var matchedGroup: Tracks.Group? = null
-            var matchedIndex: Int? = null
+            var matchedIndices: List<Int> = emptyList()
             for (grp in videoGroups) {
                 val matching = (0 until grp.length).filter { idx ->
                     grp.isTrackSupported(idx) && grp.getTrackFormat(idx).height == targetHeight
                 }
                 if (matching.isNotEmpty()) {
-                    matchedGroup = grp
-                    matchedIndex = matching.sortedWith(
+                    val sorted = matching.sortedWith(
                         compareByDescending<Int> { idx ->
                             preferAvc && grp.getTrackFormat(idx).codecs?.contains("avc", ignoreCase = true) == true
                         }.thenByDescending { idx ->
                             grp.getTrackFormat(idx).bitrate
                         }
-                    ).first()
+                    )
+                    val chosenMime = grp.getTrackFormat(sorted.first()).sampleMimeType
+                    val sameMimeIndices = sorted.filter { idx ->
+                        chosenMime == null || grp.getTrackFormat(idx).sampleMimeType == chosenMime
+                    }.ifEmpty { listOf(sorted.first()) }
+                    matchedGroup = grp
+                    matchedIndices = sameMimeIndices
                     break
                 }
             }
-            if (matchedGroup != null && matchedIndex != null) {
-                builder.addOverride(TrackSelectionOverride(matchedGroup.mediaTrackGroup, matchedIndex))
+            if (matchedGroup != null && matchedIndices.isNotEmpty()) {
+                builder.addOverride(TrackSelectionOverride(matchedGroup.mediaTrackGroup, matchedIndices))
             } else {
                 builder.setMaxVideoSize(Int.MAX_VALUE, targetHeight)
             }
@@ -716,6 +726,13 @@ fun PlayerScreen(
             builder.setMaxVideoSize(Int.MAX_VALUE, ceiling)
         }
         selector.setParameters(builder.build())
+
+        if (state.stallRecoveryToken > lastHandledStallToken) {
+            lastHandledStallToken = state.stallRecoveryToken
+            if (player.playbackState == Player.STATE_BUFFERING && !player.isCurrentMediaItemLive) {
+                player.seekTo(player.currentPosition.coerceAtLeast(0L))
+            }
+        }
     }
 
     // Buffering stall watchdog: detect slow-trickle sockets where ExoPlayer never fires onPlayerError
