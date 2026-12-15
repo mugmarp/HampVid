@@ -598,13 +598,16 @@ object MediaSelection {
             // Find the video sources belonging to the same codec/container family or fallback to all fresh adaptive heights
             val useWebm = activeSource.container == MediaContainer.WEBM ||
                 activeSource.codecs.any { it.startsWith("vp9", ignoreCase = true) }
-            val expectedCodec = if (useWebm) "vp9" else "avc1"
             val manifestHeights = dashManifestHeights(activeSource.dashManifestXml).toSet()
             val matchingVideos = rawSources.filter {
                 it.contentType == ContentType.ADAPTIVE_VIDEO &&
                     hasValidDashRanges(it) &&
                     (it.height ?: 0) > 0 &&
-                    codecFamily(it) == expectedCodec
+                    if (useWebm) {
+                        it.container == MediaContainer.WEBM && codecFamily(it) == "vp9"
+                    } else {
+                        isMp4Container(it) && codecFamily(it) == "avc1"
+                    }
             }
             val matchingResolutions = selectDashVideoRepresentations(matchingVideos, preferSafeAvc)
                 .let { reps ->
@@ -636,6 +639,19 @@ object MediaSelection {
 
         // Non-DASH fallback (HLS, live, progressive-only, or offline): deduplicate by resolution so 1080p/720p/480p don't repeat 3x!
         val options = mutableListOf<QualityOption>()
+        val dashIdx = candidates.indexOfFirst { it.contentType == ContentType.DASH }
+        if (dashIdx >= 0) {
+            options.add(
+                QualityOption(
+                    id = "auto_dash_switch",
+                    label = "Auto (Adaptive)",
+                    subtitle = "Switch back to adaptive quality",
+                    candidateIndex = dashIdx,
+                    targetHeight = null,
+                    isAuto = true
+                )
+            )
+        }
         val hlsIdx = candidates.indexOfFirst { it.contentType == ContentType.HLS }
         if (hlsIdx >= 0) {
             val hls = candidates[hlsIdx]

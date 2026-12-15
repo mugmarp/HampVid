@@ -446,8 +446,14 @@ fun PlayerScreen(
         }
         player.addListener(listener)
         onDispose {
+            val playerPos = player.currentPosition.coerceAtLeast(0L)
+            val snapshotPos = if (restorePending) {
+                maxOf(pendingRestorePositionMs.coerceAtLeast(0L), playerPos)
+            } else {
+                playerPos
+            }
             viewModel.savePlaybackSnapshot(
-                positionMs = player.currentPosition.coerceAtLeast(0L),
+                positionMs = snapshotPos,
                 autoPlay = currentShouldAutoPlay
             )
             mediaSession.release()
@@ -471,7 +477,7 @@ fun PlayerScreen(
                         pausedByLifecycle = false
                         val src = currentActiveSource
                         if (!currentOfflineOnly && src != null && !MediaSelection.isFreshRemoteSource(src)) {
-                            viewModel.retryDetails()
+                            viewModel.retryDetails(force = false)
                         }
                         isStarted = true
                     }
@@ -492,8 +498,14 @@ fun PlayerScreen(
                         if (wasAutoPlay && player.playWhenReady) {
                             pausedByLifecycle = true
                         }
+                        val playerPos = player.currentPosition.coerceAtLeast(0L)
+                        val snapshotPos = if (restorePending) {
+                            maxOf(pendingRestorePositionMs.coerceAtLeast(0L), playerPos)
+                        } else {
+                            playerPos
+                        }
                         viewModel.savePlaybackSnapshot(
-                            positionMs = player.currentPosition.coerceAtLeast(0L),
+                            positionMs = snapshotPos,
                             autoPlay = wasAutoPlay
                         )
                         if (player.isPlaying || player.playWhenReady) {
@@ -503,8 +515,14 @@ fun PlayerScreen(
                 }
                 Lifecycle.Event.ON_STOP -> {
                     exoPlayer?.let { player ->
+                        val playerPos = player.currentPosition.coerceAtLeast(0L)
+                        val snapshotPos = if (restorePending) {
+                            maxOf(pendingRestorePositionMs.coerceAtLeast(0L), playerPos)
+                        } else {
+                            playerPos
+                        }
                         viewModel.savePlaybackSnapshot(
-                            positionMs = player.currentPosition.coerceAtLeast(0L),
+                            positionMs = snapshotPos,
                             autoPlay = currentShouldAutoPlay
                         )
                     }
@@ -539,7 +557,7 @@ fun PlayerScreen(
         val player = exoPlayer ?: return@LaunchedEffect
         if (activeSource == null) return@LaunchedEffect
         if (!state.offlineOnly && !MediaSelection.isFreshRemoteSource(activeSource)) {
-            viewModel.retryDetails()
+            viewModel.retryDetails(force = false)
             return@LaunchedEffect
         }
         isScrubbing = false
@@ -1074,9 +1092,8 @@ private fun PlayerVideoContainer(
     BoxWithConstraints(modifier = modifier) {
         val playerWidthPx = constraints.maxWidth.toFloat().coerceAtLeast(1f)
         val playerHeightPx = constraints.maxHeight.toFloat().coerceAtLeast(1f)
-        val showNativeVideo = activeSource != null && state.playbackError == null && exoPlayer != null
-
-        if (showNativeVideo && exoPlayer != null) {
+        val showNativeVideo = exoPlayer != null && activeSource != null && state.playbackError == null
+        if (exoPlayer != null && activeSource != null && state.playbackError == null) {
             androidx.compose.runtime.key(props.useCompatibilityRenderer, exoPlayer) {
                 AndroidView(
                     factory = { ctx ->

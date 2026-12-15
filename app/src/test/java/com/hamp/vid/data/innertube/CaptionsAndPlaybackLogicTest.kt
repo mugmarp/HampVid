@@ -9,6 +9,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -342,14 +343,25 @@ class CaptionsAndPlaybackLogicTest {
             assertEquals(192_000L, vm.uiState.value.maxAudioBitrateBps)
             assertEquals(720, vm.uiState.value.autoMaxHeightCeiling)
 
-            // Step down to 360p again, then fall back cleanly to progressive 360p (no phantom 240p step)
+            // Step down to 360p when activeTrackHeight (720) lags behind an already-lowered ceiling (480)
+            vm.onActiveVideoTrackChanged(720)
+            val step1480 = vm.uiState.value.qualityOptions.first { it.targetHeight == 720 }
+            vm.selectQualityOption(step1480)
             assertTrue(vm.onPlaybackStalled())
             assertEquals(360, vm.uiState.value.autoMaxHeightCeiling)
-
+            assertEquals(null, vm.uiState.value.selectedQualityHeight)
+            // Simulate activeTrackHeight still lagging at 720p while ceiling is 360p -> next stall falls back to progressive
             assertTrue(vm.onPlaybackStalled())
             assertEquals(com.hamp.vid.domain.ContentType.PROGRESSIVE, vm.uiState.value.activeSource?.contentType)
             assertEquals("18", vm.uiState.value.activeSource?.formatId)
             assertEquals(42_500L, vm.savedPositionMs)
+
+            // Non-DASH fallback quality list retains Auto (Adaptive) to switch back to DASH
+            val switchBack = vm.uiState.value.qualityOptions.firstOrNull { it.id == "auto_dash_switch" }
+            assertNotNull(switchBack)
+            vm.selectQualityOption(switchBack!!)
+            assertEquals(com.hamp.vid.domain.ContentType.DASH, vm.uiState.value.activeSource?.contentType)
+            assertEquals(192_000L, vm.uiState.value.maxAudioBitrateBps)
         } finally {
             db.close()
         }

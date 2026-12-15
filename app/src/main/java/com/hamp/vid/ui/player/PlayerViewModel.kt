@@ -275,8 +275,9 @@ class PlayerViewModel(
         }
     }
 
-    fun retryDetails() {
+    fun retryDetails(force: Boolean = true) {
         if (offlineOnly) return
+        if (!force && detailsJob?.isActive == true) return
         _uiState.update {
             it.copy(
                 candidateIndex = 0,
@@ -305,7 +306,7 @@ class PlayerViewModel(
         val state = _uiState.value
         val chosen = state.allCandidates.getOrNull(option.candidateIndex) ?: return
         if (!state.offlineOnly && !MediaSelection.isFreshRemoteSource(chosen)) {
-            retryDetails()
+            retryDetails(force = false)
             return
         }
         val active = state.activeSource
@@ -336,7 +337,7 @@ class PlayerViewModel(
         val candidates = _uiState.value.allCandidates
         val chosen = candidates.getOrNull(index) ?: return
         if (!_uiState.value.offlineOnly && !MediaSelection.isFreshRemoteSource(chosen)) {
-            retryDetails()
+            retryDetails(force = false)
             return
         }
         _uiState.update { cur ->
@@ -457,8 +458,7 @@ class PlayerViewModel(
                 .sortedDescending()
             val availableHeights = manifestHeights.ifEmpty { optionHeights }
             val currentCeil = state.selectedQualityHeight
-                ?: state.activeTrackHeight
-                ?: state.autoMaxHeightCeiling
+                ?: listOfNotNull(state.activeTrackHeight, state.autoMaxHeightCeiling).minOrNull()
                 ?: availableHeights.firstOrNull()
                 ?: 1080
             val nextCeil = if (availableHeights.isNotEmpty()) {

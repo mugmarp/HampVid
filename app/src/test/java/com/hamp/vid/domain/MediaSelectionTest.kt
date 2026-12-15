@@ -707,4 +707,67 @@ class MediaSelectionTest {
         assertFalse(option1080.subtitle.contains("60fps"))
         assertTrue(option1080.id.contains("_248"))
     }
+
+    @Test
+    fun `buildQualityOptions ignores MP4-wrapped vp09 tracks when active DASH uses WebM vp9`() {
+        val v1080Mp4Vp9 = src(
+            uri = "https://cdn.example.com/v1080_mp4_vp9.mp4",
+            type = ContentType.ADAPTIVE_VIDEO,
+            container = MediaContainer.MP4,
+            mime = "video/mp4",
+            codecs = listOf("vp09.00.40.08"),
+            height = 1080,
+            bitrate = 4_500_000L,
+            formatId = "399"
+        ).copy(width = 1920, fps = 60, initRange = "0-220", indexRange = "221-600", approxDurationMs = 180_000L)
+
+        val v1080WebmVp9 = src(
+            uri = "https://cdn.example.com/v1080_webm.webm",
+            type = ContentType.ADAPTIVE_VIDEO,
+            container = MediaContainer.WEBM,
+            mime = "video/webm",
+            codecs = listOf("vp9"),
+            height = 1080,
+            bitrate = 2_200_000L,
+            formatId = "248"
+        ).copy(width = 1920, fps = 30, initRange = "0-220", indexRange = "221-600", approxDurationMs = 180_000L)
+
+        val v360WebmVp9 = src(
+            uri = "https://cdn.example.com/v360_webm.webm",
+            type = ContentType.ADAPTIVE_VIDEO,
+            container = MediaContainer.WEBM,
+            mime = "video/webm",
+            codecs = listOf("vp9"),
+            height = 360,
+            bitrate = 400_000L,
+            formatId = "243"
+        ).copy(width = 640, fps = 30, initRange = "0-220", indexRange = "221-600", approxDurationMs = 180_000L)
+
+        val opusAudio = src(
+            uri = "https://cdn.example.com/a128.webm",
+            type = ContentType.AUDIO,
+            container = MediaContainer.WEBM,
+            mime = "audio/webm",
+            codecs = listOf("opus"),
+            bitrate = 128_000L,
+            formatId = "251"
+        ).copy(initRange = "0-220", indexRange = "221-600", approxDurationMs = 180_000L, audioSampleRate = 48000)
+
+        val rawSources = listOf(v1080Mp4Vp9, v1080WebmVp9, v360WebmVp9, opusAudio)
+        val candidates = MediaSelection.selectPlaybackCandidates(
+            sources = rawSources,
+            now = now,
+            durationSeconds = 180
+        )
+        val dash = candidates.first()
+        val options = MediaSelection.buildQualityOptions(
+            candidates = candidates,
+            rawSources = rawSources,
+            activeSource = dash,
+            activeTrackHeight = 1080
+        )
+        val option1080 = options.first { it.targetHeight == 1080 }
+        assertTrue(option1080.id.contains("_248"))
+        assertFalse(option1080.subtitle.contains("60fps"))
+    }
 }
