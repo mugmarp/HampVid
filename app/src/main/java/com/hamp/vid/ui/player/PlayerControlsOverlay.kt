@@ -2,6 +2,7 @@ package com.hamp.vid.ui.player
 
 import android.os.SystemClock
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -17,15 +18,20 @@ import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.displayCutoutPadding
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -54,15 +60,19 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
@@ -84,6 +94,7 @@ internal fun PlayerGestureSurface(
     playerHeightPx: Float,
     showNativeVideo: Boolean,
     isSeekable: Boolean,
+    isFullscreen: Boolean,
     onToggleControls: () -> Unit,
     onSeekBy: (Long) -> Unit,
     onDragStartBrightness: () -> Unit,
@@ -100,6 +111,7 @@ internal fun PlayerGestureSurface(
 
     val currentShowNative by rememberUpdatedState(showNativeVideo)
     val currentIsSeekable by rememberUpdatedState(isSeekable)
+    val currentIsFullscreen by rememberUpdatedState(isFullscreen)
     val currentWidth by rememberUpdatedState(playerWidthPx)
     val currentHeight by rememberUpdatedState(playerHeightPx)
     val currentToggleControls by rememberUpdatedState(onToggleControls)
@@ -159,7 +171,8 @@ internal fun PlayerGestureSurface(
                                         startY = downY,
                                         widthPx = width,
                                         heightPx = height,
-                                        edgeGuardPx = edgeGuardPx
+                                        edgeGuardPx = edgeGuardPx,
+                                        enforceBottomGuard = currentIsFullscreen
                                     )
                                     if (candidate != PlayerDragMode.NONE) {
                                         activeDragMode = candidate
@@ -251,6 +264,10 @@ internal fun BoxScope.PlayerSeekRippleOverlay(
 ) {
     val isBackward = seekBurst?.side == SeekBurstSide.BACKWARD
     val isForward = seekBurst?.side == SeekBurstSide.FORWARD
+    var lastBackward by remember { mutableStateOf<SeekBurstState?>(null) }
+    var lastForward by remember { mutableStateOf<SeekBurstState?>(null) }
+    if (isBackward && seekBurst != null) lastBackward = seekBurst
+    if (isForward && seekBurst != null) lastForward = seekBurst
 
     AnimatedVisibility(
         visible = isBackward,
@@ -279,7 +296,7 @@ internal fun BoxScope.PlayerSeekRippleOverlay(
                     modifier = Modifier.size(30.dp)
                 )
                 Text(
-                    text = seekBurst?.let { PlayerGestureMath.formatSeekBurstLabel(it.cumulativeDeltaMs) } ?: "",
+                    text = lastBackward?.let { PlayerGestureMath.formatSeekBurstLabel(it.cumulativeDeltaMs) } ?: "",
                     color = Color.White,
                     style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.Bold
@@ -315,7 +332,7 @@ internal fun BoxScope.PlayerSeekRippleOverlay(
                     modifier = Modifier.size(30.dp)
                 )
                 Text(
-                    text = seekBurst?.let { PlayerGestureMath.formatSeekBurstLabel(it.cumulativeDeltaMs) } ?: "",
+                    text = lastForward?.let { PlayerGestureMath.formatSeekBurstLabel(it.cumulativeDeltaMs) } ?: "",
                     color = Color.White,
                     style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.Bold
@@ -331,19 +348,29 @@ internal fun BoxScope.PlayerVerticalGaugeOverlay(
     isCompactHeight: Boolean,
     isFullscreen: Boolean
 ) {
+    var lastGauge by remember { mutableStateOf<VerticalGaugeHud?>(null) }
+    if (gauge != null) {
+        lastGauge = gauge
+    }
     val edgePadding = if (isFullscreen) Modifier.displayCutoutPadding() else Modifier
     val barHeight = if (isCompactHeight) 74.dp else 108.dp
+    val displayGauge = gauge ?: lastGauge
+    val gaugeAlignment = if (displayGauge?.mode == PlayerDragMode.BRIGHTNESS) {
+        Alignment.CenterStart
+    } else {
+        Alignment.CenterEnd
+    }
 
     AnimatedVisibility(
         visible = gauge != null,
         enter = fadeIn(tween(90)),
         exit = fadeOut(tween(200)),
         modifier = Modifier
-            .align(if (gauge?.mode == PlayerDragMode.BRIGHTNESS) Alignment.CenterStart else Alignment.CenterEnd)
+            .align(gaugeAlignment)
             .then(edgePadding)
             .padding(horizontal = 14.dp)
     ) {
-        gauge?.let { hud ->
+        displayGauge?.let { hud ->
             val animatedFraction by animateFloatAsState(
                 targetValue = hud.fraction.coerceIn(0f, 1f),
                 animationSpec = tween(durationMillis = 60),
@@ -405,6 +432,12 @@ internal fun BoxScope.PlayerToastOverlay(
     toast: ToastHud?,
     topPadding: Dp
 ) {
+    var lastToast by remember { mutableStateOf<ToastHud?>(null) }
+    if (toast != null) {
+        lastToast = toast
+    }
+    val displayToast = toast ?: lastToast
+
     AnimatedVisibility(
         visible = toast != null,
         enter = fadeIn(tween(120)),
@@ -413,7 +446,7 @@ internal fun BoxScope.PlayerToastOverlay(
             .align(Alignment.TopCenter)
             .padding(top = topPadding, start = 16.dp, end = 16.dp)
     ) {
-        toast?.let { hud ->
+        displayToast?.let { hud ->
             Row(
                 modifier = Modifier
                     .widthIn(max = 280.dp)
@@ -451,15 +484,27 @@ internal fun BoxScope.PlayerControlsLayer(
 ) {
     val state = props.state
     val activeSource = props.activeSource
-    val controlsCutoutPadding = if (state.isFullscreen) Modifier.displayCutoutPadding() else Modifier
+    val controlsCutoutPadding = when {
+        state.isFullscreen -> Modifier.displayCutoutPadding()
+        props.isWideLandscape -> Modifier.windowInsetsPadding(
+            WindowInsets.safeDrawing.only(WindowInsetsSides.Start)
+        )
+        else -> Modifier
+    }
+    val density = LocalDensity.current
+    var bottomBarHeightPx by remember { mutableIntStateOf(0) }
+    val measuredBottomBarDp = with(density) { bottomBarHeightPx.toDp() }
 
-    // WebVTT Caption Overlay cleanly clears the bottom seek bar & time row
+    // WebVTT Caption Overlay cleanly clears the measured bottom seek bar & time row
     if (props.captionText.isNotBlank() && showNativeVideo) {
-        val captionBottom = when {
-            !props.showControls -> 16.dp
-            isCompactHeight -> 82.dp
-            else -> 98.dp
-        }
+        val visibleOffset = (measuredBottomBarDp + 6.dp).coerceAtLeast(
+            if (isCompactHeight) 94.dp else 104.dp
+        )
+        val captionBottom by animateDpAsState(
+            targetValue = if (props.showControls) visibleOffset else 16.dp,
+            animationSpec = tween(durationMillis = 150),
+            label = "caption_bottom_padding"
+        )
         Box(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
@@ -694,6 +739,7 @@ internal fun BoxScope.PlayerControlsLayer(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .onSizeChanged { bottomBarHeightPx = it.height }
                 .then(controlsCutoutPadding)
                 .padding(horizontal = 10.dp, vertical = if (isCompactHeight) 0.dp else 2.dp)
         ) {

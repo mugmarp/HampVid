@@ -24,6 +24,7 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
@@ -127,6 +128,7 @@ internal data class VideoContainerProps(
     val exoPlayer: ExoPlayer?,
     val useCompatibilityRenderer: Boolean,
     val activity: Activity?,
+    val isWideLandscape: Boolean = false,
     val posterVisible: Boolean,
     val showControls: Boolean,
     val isPlaying: Boolean,
@@ -1166,11 +1168,7 @@ fun PlayerScreen(
                 }
                 isWideLandscape -> {
                     Row(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .windowInsetsPadding(
-                                WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom)
-                            )
+                        modifier = Modifier.fillMaxSize()
                     ) {
                         Column(
                             modifier = Modifier
@@ -1187,18 +1185,29 @@ fun PlayerScreen(
                                 contentAlignment = Alignment.Center
                             ) {
                                 val videoMaxHeightFraction = if (isCompactLandscapeHeight) 0.64f else 0.68f
-                                val ratio = if (isPortraitVideo) 4f / 5f else 16f / 9f
-                                movableVideoSurface(
+                                val videoModifier = if (isPortraitVideo) {
+                                    Modifier
+                                        .fillMaxWidth()
+                                        .height((wideMaxHeight * videoMaxHeightFraction).coerceAtLeast(180.dp))
+                                } else {
                                     Modifier
                                         .heightIn(max = (wideMaxHeight * videoMaxHeightFraction).coerceAtLeast(180.dp))
-                                        .aspectRatio(ratio, matchHeightConstraintsFirst = true),
-                                    videoProps
+                                        .aspectRatio(16f / 9f, matchHeightConstraintsFirst = true)
+                                }
+                                movableVideoSurface(
+                                    videoModifier,
+                                    videoProps.copy(isWideLandscape = true)
                                 )
                             }
                             Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .weight(1f)
+                                    .windowInsetsPadding(
+                                        WindowInsets.safeDrawing.only(
+                                            WindowInsetsSides.Start + WindowInsetsSides.Bottom
+                                        )
+                                    )
                                     .verticalScroll(rememberScrollState())
                             ) {
                                 VideoInfoBlock(
@@ -1223,7 +1232,12 @@ fun PlayerScreen(
                             modifier = Modifier
                                 .weight(1f)
                                 .fillMaxHeight()
-                                .statusBarsPadding(),
+                                .statusBarsPadding()
+                                .windowInsetsPadding(
+                                    WindowInsets.safeDrawing.only(
+                                        WindowInsetsSides.End + WindowInsetsSides.Bottom
+                                    )
+                                ),
                             contentPadding = PaddingValues(bottom = 36.dp)
                         ) {
                             playerFeedDetailsItems(
@@ -1261,13 +1275,20 @@ fun PlayerScreen(
                                 .statusBarsPadding(),
                             contentAlignment = Alignment.Center
                         ) {
-                            val compactRatio = PlayerGestureMath.compactContainerAspectRatio(videoWidth, videoHeight)
                             val maxHeightFraction = if (isPortraitVideo) 0.44f else 0.50f
-                            movableVideoSurface(
+                            val videoModifier = if (isPortraitVideo) {
+                                Modifier
+                                    .fillMaxWidth()
+                                    .widthIn(max = 920.dp)
+                                    .height((wideMaxHeight * maxHeightFraction).coerceAtLeast(210.dp))
+                            } else {
                                 Modifier
                                     .widthIn(max = 920.dp)
                                     .heightIn(max = (wideMaxHeight * maxHeightFraction).coerceAtLeast(180.dp))
-                                    .aspectRatio(compactRatio, matchHeightConstraintsFirst = isPortraitVideo),
+                                    .aspectRatio(16f / 9f, matchHeightConstraintsFirst = false)
+                            }
+                            movableVideoSurface(
+                                videoModifier,
                                 videoProps
                             )
                         }
@@ -1476,6 +1497,7 @@ private fun PlayerVideoContainer(
             playerHeightPx = playerHeightPx,
             showNativeVideo = showNativeVideo,
             isSeekable = props.isSeekable,
+            isFullscreen = state.isFullscreen,
             onToggleControls = props.onToggleControls,
             onSeekBy = props.onSeekBy,
             onDragStartBrightness = props.onDragStartBrightness,

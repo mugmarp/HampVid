@@ -23,6 +23,9 @@ class PlayerGestureUtilsTest {
         assertEquals(PlayerDragMode.NONE, PlayerGestureMath.resolveDragMode(15f, 250f, width, height, guard))
         assertEquals(PlayerDragMode.NONE, PlayerGestureMath.resolveDragMode(985f, 250f, width, height, guard))
         assertEquals(PlayerDragMode.NONE, PlayerGestureMath.resolveDragMode(200f, 15f, width, height, guard))
+        assertEquals(PlayerDragMode.NONE, PlayerGestureMath.resolveDragMode(200f, 485f, width, height, guard, enforceBottomGuard = true))
+        assertEquals(PlayerDragMode.BRIGHTNESS, PlayerGestureMath.resolveDragMode(200f, 485f, width, height, guard, enforceBottomGuard = false))
+        assertEquals(PlayerDragMode.VOLUME, PlayerGestureMath.resolveDragMode(800f, 485f, width, height, guard, enforceBottomGuard = false))
         assertEquals(PlayerDragMode.NONE, PlayerGestureMath.resolveDragMode(500f, 250f, width, height, guard))
 
         assertEquals(PlayerDragMode.BRIGHTNESS, PlayerGestureMath.resolveDragMode(200f, 250f, width, height, guard))

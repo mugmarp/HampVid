@@ -71,12 +71,14 @@ object PlayerGestureMath {
         startY: Float,
         widthPx: Float,
         heightPx: Float,
-        edgeGuardPx: Float
+        edgeGuardPx: Float,
+        enforceBottomGuard: Boolean = true
     ): PlayerDragMode {
         if (widthPx <= 0f || heightPx <= 0f) return PlayerDragMode.NONE
         val guard = edgeGuardPx.coerceAtLeast(0f)
         if (startX < guard || startX > widthPx - guard) return PlayerDragMode.NONE
-        if (startY < guard || startY > heightPx - guard) return PlayerDragMode.NONE
+        if (startY < guard) return PlayerDragMode.NONE
+        if (enforceBottomGuard && startY > heightPx - guard) return PlayerDragMode.NONE
         val xRatio = startX / widthPx
         return when {
             xRatio < 0.44f -> PlayerDragMode.BRIGHTNESS
