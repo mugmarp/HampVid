@@ -127,6 +127,9 @@ class PlayerViewModel(
     val httpClient: OkHttpClient
         get() = youTubeRepository.innerTube.httpClient
 
+    val streamingHttpClient: OkHttpClient
+        get() = youTubeRepository.innerTube.streamingHttpClient
+
     private val offlineCandidate: List<PlaybackSource> =
         if (!localUri.isNullOrBlank() && localUri.startsWith("file:///")) {
             listOf(

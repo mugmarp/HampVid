@@ -815,5 +815,69 @@ class CaptionsAndPlaybackLogicTest {
             db.close()
         }
     }
+
+    @Test
+    fun `MediaPlaybackCache normalizes VOD keys across signed URL rotation and bypasses live or HLS`() {
+        val urlA = android.net.Uri.parse(
+            "https://rr1---sn-abc.googlevideo.com/videoplayback?itag=136&lmt=170000&clen=5242880&expire=111&n=abc&pot=xyz&sig=1"
+        )
+        val urlB = android.net.Uri.parse(
+            "https://rr4---sn-def.googlevideo.com/videoplayback?itag=136&lmt=170000&clen=5242880&expire=222&n=def&pot=uvw&sig=2"
+        )
+        val urlDiffItag = android.net.Uri.parse(
+            "https://rr1---sn-abc.googlevideo.com/videoplayback?itag=135&lmt=170000&clen=3000000&expire=111"
+        )
+        val specA = androidx.media3.datasource.DataSpec.Builder().setUri(urlA).build()
+        val specB = androidx.media3.datasource.DataSpec.Builder().setUri(urlB).build()
+        val specDiffItag = androidx.media3.datasource.DataSpec.Builder().setUri(urlDiffItag).build()
+
+        val keyA = com.hamp.vid.data.cache.MediaPlaybackCache.buildCacheKey("vid1", specA)
+        val keyB = com.hamp.vid.data.cache.MediaPlaybackCache.buildCacheKey("vid1", specB)
+        val keyOtherVideo = com.hamp.vid.data.cache.MediaPlaybackCache.buildCacheKey("vid2", specA)
+        val keyDiffItag = com.hamp.vid.data.cache.MediaPlaybackCache.buildCacheKey("vid1", specDiffItag)
+
+        assertEquals(keyA, keyB)
+        assertTrue(keyA != keyOtherVideo)
+        assertTrue(keyA != keyDiffItag)
+
+        val liveSpec = androidx.media3.datasource.DataSpec.Builder()
+            .setUri("https://rr1---sn-abc.googlevideo.com/videoplayback/sq/42?itag=136&source=yt_live_broadcast")
+            .build()
+        val liveKey = com.hamp.vid.data.cache.MediaPlaybackCache.buildCacheKey("vid1", liveSpec)
+        assertEquals(liveSpec.uri.toString(), liveKey)
+
+        val dashSource = com.hamp.vid.domain.PlaybackSource(
+            uri = "https://cdn.example.com/v.mp4",
+            contentType = com.hamp.vid.domain.ContentType.DASH,
+            qualityLabel = "Auto"
+        )
+        val hlsSource = dashSource.copy(
+            uri = "https://cdn.example.com/master.m3u8",
+            contentType = com.hamp.vid.domain.ContentType.HLS
+        )
+        val offlineSource = dashSource.copy(
+            uri = "file:///storage/emulated/0/v.mp4",
+            contentType = com.hamp.vid.domain.ContentType.PROGRESSIVE
+        )
+        assertTrue(com.hamp.vid.data.cache.MediaPlaybackCache.isCacheableSource(dashSource, offlineOnly = false, isLiveStream = false))
+        assertFalse(com.hamp.vid.data.cache.MediaPlaybackCache.isCacheableSource(dashSource, offlineOnly = false, isLiveStream = true))
+        assertFalse(com.hamp.vid.data.cache.MediaPlaybackCache.isCacheableSource(hlsSource, offlineOnly = false, isLiveStream = false))
+        assertFalse(com.hamp.vid.data.cache.MediaPlaybackCache.isCacheableSource(offlineSource, offlineOnly = false, isLiveStream = false))
+        assertFalse(com.hamp.vid.data.cache.MediaPlaybackCache.isCacheableSource(dashSource, offlineOnly = true, isLiveStream = false))
+    }
+
+    @Test
+    fun `InnerTubeClient streamingHttpClient shares pool and applies streaming timeouts`() {
+        val client = InnerTubeClient()
+        val api = client.httpClient
+        val stream = client.streamingHttpClient
+        assertTrue(api.connectionPool === stream.connectionPool)
+        assertTrue(api.dispatcher === stream.dispatcher)
+        assertEquals(12, api.dispatcher.maxRequestsPerHost)
+        assertEquals(8_000, stream.connectTimeoutMillis)
+        assertEquals(20_000, stream.readTimeoutMillis)
+        assertEquals(0, stream.callTimeoutMillis)
+        assertTrue(stream.retryOnConnectionFailure)
+    }
 }
 

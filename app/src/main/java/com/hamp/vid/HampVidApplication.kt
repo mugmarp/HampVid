@@ -5,6 +5,7 @@ import com.hamp.vid.data.YouTubeRepository
 import com.hamp.vid.data.account.GoogleAuthManager
 import com.hamp.vid.data.account.YouTubeAccountApi
 import com.hamp.vid.data.account.YouTubeSyncRepository
+import com.hamp.vid.data.cache.MediaPlaybackCache
 import com.hamp.vid.data.cloud.FirestoreLibraryRepository
 import com.hamp.vid.data.db.HampVidDatabase
 import com.hamp.vid.data.db.LibraryRepository
@@ -30,6 +31,7 @@ class HampVidApplication : Application() {
             }
         }
         applicationScope.launch {
+            MediaPlaybackCache.getCache(this@HampVidApplication)
             runCatching { innerTubeClient.ensureBootstrap(includePlayerId = true) }
         }
     }

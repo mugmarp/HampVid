@@ -141,6 +141,7 @@ import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import coil.compose.AsyncImage
 import com.hamp.vid.R
+import com.hamp.vid.data.cache.MediaPlaybackCache
 import com.hamp.vid.domain.ContentType
 import com.hamp.vid.domain.LiveState
 import com.hamp.vid.domain.LiveVideo
@@ -630,12 +631,22 @@ fun PlayerScreen(
         posterVisible = !hadMediaLoaded || posterVisible
         isBuffering = true
 
-        val okHttpFactory = OkHttpDataSource.Factory(viewModel.httpClient as okhttp3.Call.Factory)
+        val okHttpFactory = OkHttpDataSource.Factory(viewModel.streamingHttpClient as okhttp3.Call.Factory)
         if (activeSource.headers.isNotEmpty()) {
             okHttpFactory.setDefaultRequestProperties(activeSource.headers)
             activeSource.headers["User-Agent"]?.let { okHttpFactory.setUserAgent(it) }
         }
-        val dataSourceFactory = DefaultDataSource.Factory(context, okHttpFactory)
+        val baseDataSourceFactory = DefaultDataSource.Factory(context, okHttpFactory)
+        val playbackCache = if (MediaPlaybackCache.isCacheableSource(activeSource, state.offlineOnly, isLiveStream)) {
+            withContext(Dispatchers.IO) { MediaPlaybackCache.getCache(context) }
+        } else {
+            null
+        }
+        val dataSourceFactory = MediaPlaybackCache.wrapDataSourceFactory(
+            upstreamFactory = baseDataSourceFactory,
+            videoId = state.videoId,
+            cache = playbackCache
+        )
 
         val artwork = state.thumbnail.takeIf { it.isNotBlank() }?.let { runCatching { it.toUri() }.getOrNull() }
         val metadata = MediaMetadata.Builder()
@@ -690,10 +701,14 @@ fun PlayerScreen(
         val pairedAudioUri = activeSource.audioUri
         val finalSource = if (!pairedAudioUri.isNullOrBlank()) {
             val audioFactory = if (activeSource.audioHeaders.isNotEmpty() && activeSource.audioHeaders != activeSource.headers) {
-                val audioHttp = OkHttpDataSource.Factory(viewModel.httpClient as okhttp3.Call.Factory)
+                val audioHttp = OkHttpDataSource.Factory(viewModel.streamingHttpClient as okhttp3.Call.Factory)
                     .setDefaultRequestProperties(activeSource.audioHeaders)
                 activeSource.audioHeaders["User-Agent"]?.let { audioHttp.setUserAgent(it) }
-                DefaultDataSource.Factory(context, audioHttp)
+                MediaPlaybackCache.wrapDataSourceFactory(
+                    upstreamFactory = DefaultDataSource.Factory(context, audioHttp),
+                    videoId = state.videoId,
+                    cache = playbackCache
+                )
             } else {
                 dataSourceFactory
             }
@@ -745,7 +760,7 @@ fun PlayerScreen(
 
         if (targetHeight != null) {
             val preferAvc = MediaSelection.isRiskyVideoDecoder()
-            val manifestHeights = if (activeSource?.contentType == ContentType.DASH) {
+            val manifestHeights = if (activeSource.contentType == ContentType.DASH) {
                 MediaSelection.dashManifestHeights(activeSource.dashManifestXml).toSet()
             } else {
                 emptySet()
