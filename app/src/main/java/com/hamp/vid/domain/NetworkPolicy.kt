@@ -4,9 +4,11 @@ import android.content.Context
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
+import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
+import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.distinctUntilChanged
 
 data class NetworkPlaybackProfile(
@@ -58,45 +60,60 @@ object NetworkPolicy {
         )
     }
 
+    @OptIn(FlowPreview::class)
     fun observeNetworkProfile(
         context: Context,
-        preferSafeAvc: Boolean = MediaSelection.isRiskyVideoDecoder()
-    ): Flow<NetworkPlaybackProfile> = callbackFlow {
-        val appContext = context.applicationContext
-        val cm = runCatching {
-            appContext.getSystemService(ConnectivityManager::class.java)
-        }.getOrNull()
+        preferSafeAvc: Boolean = MediaSelection.isRiskyVideoDecoder(),
+        debounceMs: Long = 1_500L
+    ): Flow<NetworkPlaybackProfile> {
+        var initialEmitted = false
+        return callbackFlow {
+            val appContext = context.applicationContext
+            val cm = runCatching {
+                appContext.getSystemService(ConnectivityManager::class.java)
+            }.getOrNull()
 
-        trySend(currentProfile(appContext, preferSafeAvc))
-        if (cm == null) {
-            awaitClose {}
-            return@callbackFlow
+            trySend(currentProfile(appContext, preferSafeAvc))
+            if (cm == null) {
+                awaitClose {}
+                return@callbackFlow
+            }
+
+            val callback = object : ConnectivityManager.NetworkCallback() {
+                override fun onAvailable(network: Network) {
+                    trySend(currentProfile(appContext, preferSafeAvc))
+                }
+
+                override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) {
+                    trySend(currentProfile(appContext, preferSafeAvc))
+                }
+
+                override fun onLost(network: Network) {
+                    trySend(currentProfile(appContext, preferSafeAvc))
+                }
+            }
+            val registered = runCatching {
+                cm.registerDefaultNetworkCallback(callback)
+                true
+            }.getOrDefault(false)
+
+            awaitClose {
+                if (registered) {
+                    runCatching { cm.unregisterNetworkCallback(callback) }
+                }
+            }
         }
-
-        val callback = object : ConnectivityManager.NetworkCallback() {
-            override fun onAvailable(network: Network) {
-                trySend(currentProfile(appContext, preferSafeAvc))
+            .distinctUntilChanged()
+            .debounce {
+                if (!initialEmitted) {
+                    initialEmitted = true
+                    0L
+                } else {
+                    debounceMs
+                }
             }
-
-            override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) {
-                trySend(currentProfile(appContext, preferSafeAvc))
-            }
-
-            override fun onLost(network: Network) {
-                trySend(currentProfile(appContext, preferSafeAvc))
-            }
-        }
-        val registered = runCatching {
-            cm.registerDefaultNetworkCallback(callback)
-            true
-        }.getOrDefault(false)
-
-        awaitClose {
-            if (registered) {
-                runCatching { cm.unregisterNetworkCallback(callback) }
-            }
-        }
-    }.distinctUntilChanged()
+            .distinctUntilChanged()
+    }
 
     internal fun resolveProfile(
         hasInternet: Boolean,
@@ -162,12 +179,12 @@ object NetworkPolicy {
             )
         }
 
-        // Unmetered Wi-Fi / Ethernet / VPN over Wi-Fi: seed a moderate initial bitrate so DASH
-        // starts fast without stalling and ramps up automatically if bandwidth holds.
-        val seededBitrate = if (downstreamKbps > 0) {
-            (downstreamKbps.toLong() * 500L).coerceIn(1_200_000L, 4_000_000L)
-        } else {
-            1_800_000L
+        // Unmetered Wi-Fi / Ethernet / VPN over Wi-Fi: quantize seeded bitrate into coarse buckets
+        // so minor Android linkDownstreamBandwidthKbps jitter does not emit endless profile changes.
+        val seededBitrate = when {
+            downstreamKbps >= 8_000 -> 3_000_000L
+            downstreamKbps >= 3_500 -> 2_000_000L
+            else -> 1_800_000L
         }
         return NetworkPlaybackProfile(
             initialMaxVideoHeight = if (preferSafeAvc) 720 else 1080,

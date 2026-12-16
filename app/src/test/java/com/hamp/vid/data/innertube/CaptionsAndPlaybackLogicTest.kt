@@ -217,12 +217,13 @@ class CaptionsAndPlaybackLogicTest {
     }
 
     @Test
-    fun `PlayerViewModel onPlaybackStalled steps down autoMaxHeightCeiling then falls back to progressive while keeping savedPositionMs`() {
+    fun `PlayerViewModel onPlaybackStalled steps down autoMaxHeightCeiling with cooldown then falls back to progressive while keeping savedPositionMs`() {
         val context = androidx.test.core.app.ApplicationProvider.getApplicationContext<android.content.Context>()
         val db = androidx.room.Room.inMemoryDatabaseBuilder(context, com.hamp.vid.data.db.HampVidDatabase::class.java)
             .allowMainThreadQueries()
             .build()
         try {
+            var nowMs = 1_700_000_000_000L
             val innerTube = InnerTubeClient()
             val ytRepo = com.hamp.vid.data.YouTubeRepository(innerTube)
             val libRepo = com.hamp.vid.data.db.LibraryRepository(db.hampVidDao())
@@ -253,7 +254,8 @@ class CaptionsAndPlaybackLogicTest {
                     isMetered = false,
                     isConstrained = false,
                     transportLabel = "wifi"
-                )
+                ),
+                clockMs = { nowMs }
             )
             val future = System.currentTimeMillis() + 600_000L
             val v720 = com.hamp.vid.domain.PlaybackSource(
@@ -332,25 +334,35 @@ class CaptionsAndPlaybackLogicTest {
             assertEquals(com.hamp.vid.domain.ContentType.DASH, vm.uiState.value.activeSource?.contentType)
             assertEquals(720, vm.uiState.value.autoMaxHeightCeiling)
 
+            // Auto stall steps down to 360p without churning audio bitrate
             assertTrue(vm.onPlaybackStalled())
             assertEquals(360, vm.uiState.value.autoMaxHeightCeiling)
-            assertEquals(96_000L, vm.uiState.value.maxAudioBitrateBps)
+            assertEquals(192_000L, vm.uiState.value.maxAudioBitrateBps)
             assertEquals(42_500L, vm.savedPositionMs)
 
-            // Re-selecting Auto restores network profile audio bitrate and initial ceiling
+            // Immediate second stall within cooldown does not cascade immediately
+            assertFalse(vm.onPlaybackStalled())
+            assertEquals(com.hamp.vid.domain.ContentType.DASH, vm.uiState.value.activeSource?.contentType)
+
+            // Re-selecting Auto clears cooldown and restores initial ceiling
             val autoOption = vm.uiState.value.qualityOptions.first { it.isAuto }
             vm.selectQualityOption(autoOption)
             assertEquals(192_000L, vm.uiState.value.maxAudioBitrateBps)
             assertEquals(720, vm.uiState.value.autoMaxHeightCeiling)
 
-            // Step down to 360p when activeTrackHeight (720) lags behind an already-lowered ceiling (480)
+            // Manual lock at 720p survives the first stall warning, then steps down only on repeated stall after cooldown
             vm.onActiveVideoTrackChanged(720)
-            val step1480 = vm.uiState.value.qualityOptions.first { it.targetHeight == 720 }
-            vm.selectQualityOption(step1480)
+            val opt720 = vm.uiState.value.qualityOptions.first { it.targetHeight == 720 }
+            vm.selectQualityOption(opt720)
+            assertFalse(vm.onPlaybackStalled())
+            assertEquals(720, vm.uiState.value.selectedQualityHeight)
+            nowMs += 13_000L
             assertTrue(vm.onPlaybackStalled())
             assertEquals(360, vm.uiState.value.autoMaxHeightCeiling)
             assertEquals(null, vm.uiState.value.selectedQualityHeight)
-            // Simulate activeTrackHeight still lagging at 720p while ceiling is 360p -> next stall falls back to progressive
+
+            // After cooldown, stalling at lowest DASH track falls back to progressive 360p
+            nowMs += 13_000L
             assertTrue(vm.onPlaybackStalled())
             assertEquals(com.hamp.vid.domain.ContentType.PROGRESSIVE, vm.uiState.value.activeSource?.contentType)
             assertEquals("18", vm.uiState.value.activeSource?.formatId)
@@ -462,7 +474,7 @@ class CaptionsAndPlaybackLogicTest {
     }
 
     @Test
-    fun `PlayerViewModel clears unsupported manual selection and restores DASH after network improves following progressive stall fallback`() {
+    fun `PlayerViewModel clears unsupported manual selection and ignores same-transport jitter while restoring DASH on cellular-to-wifi upgrade`() {
         val context = androidx.test.core.app.ApplicationProvider.getApplicationContext<android.content.Context>()
         val db = androidx.room.Room.inMemoryDatabaseBuilder(context, com.hamp.vid.data.db.HampVidDatabase::class.java)
             .allowMainThreadQueries()
@@ -488,6 +500,10 @@ class CaptionsAndPlaybackLogicTest {
                 isMetered = true,
                 isConstrained = true,
                 transportLabel = "cellular"
+            )
+            val cellularJitter = slowCellular.copy(
+                initialMaxVideoHeight = 720,
+                estimatedBitrateBps = 1_200_000L
             )
             val fastWifi = com.hamp.vid.domain.NetworkPlaybackProfile(
                 initialMaxVideoHeight = 1080,
@@ -581,7 +597,7 @@ class CaptionsAndPlaybackLogicTest {
                     liveState = LiveState.VOD
                 )
             )
-            // Selecting 1080p then reporting only 480p supported clears unsupported selectedQualityHeight back to Auto
+            // Selecting 1080p when 1080p was never in availableAdaptiveHeights clears unsupported selection back to Auto
             val opt1080 = vm.uiState.value.qualityOptions.first { it.targetHeight == 1080 }
             vm.selectQualityOption(opt1080)
             assertEquals(1080, vm.uiState.value.selectedQualityHeight)
@@ -590,12 +606,25 @@ class CaptionsAndPlaybackLogicTest {
             assertEquals(480, vm.uiState.value.autoMaxHeightCeiling)
             assertEquals(listOf(480), vm.uiState.value.qualityOptions.drop(1).mapNotNull { it.targetHeight })
 
-            // Stalling at lowest DASH track increments stallRecoveryToken on step-down or switches off DASH to progressive
+            // If 480p WAS known supported, a transient partial track flicker must NOT wipe the user's 480p lock
+            val opt480 = vm.uiState.value.qualityOptions.first { it.targetHeight == 480 }
+            vm.selectQualityOption(opt480)
+            assertEquals(480, vm.uiState.value.selectedQualityHeight)
+            vm.onAvailableVideoTracksChanged(listOf(360))
+            assertEquals(480, vm.uiState.value.selectedQualityHeight)
+
+            // Back to Auto -> stalling at lowest DASH track switches off DASH to progressive 360p
+            val autoOpt = vm.uiState.value.qualityOptions.first { it.isAuto }
+            vm.selectQualityOption(autoOpt)
             val prevToken = vm.uiState.value.stallRecoveryToken
             assertTrue(vm.onPlaybackStalled())
             assertEquals(com.hamp.vid.domain.ContentType.PROGRESSIVE, vm.uiState.value.activeSource?.contentType)
 
-            // Network upgrade back to unmetered Wi-Fi automatically restores DASH
+            // Noisy same-transport cellular linkSpeed fluctuation must NOT yank playback back to DASH
+            vm.updateNetworkProfile(cellularJitter)
+            assertEquals(com.hamp.vid.domain.ContentType.PROGRESSIVE, vm.uiState.value.activeSource?.contentType)
+
+            // Genuine upgrade from metered cellular to unmetered Wi-Fi restores DASH
             vm.updateNetworkProfile(fastWifi)
             assertEquals(com.hamp.vid.domain.ContentType.DASH, vm.uiState.value.activeSource?.contentType)
             assertTrue(vm.uiState.value.autoMaxHeightCeiling!! >= 720)

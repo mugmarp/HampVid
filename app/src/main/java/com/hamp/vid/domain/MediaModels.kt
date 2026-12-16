@@ -174,7 +174,13 @@ object MediaSelection {
             (source.container == null && (mime == "video/mp4" || mime == "audio/mp4"))
     }
 
-    fun isRiskyVideoDecoder(): Boolean {
+    private val cachedRiskyVideoDecoder: Boolean by lazy {
+        computeIsRiskyVideoDecoder()
+    }
+
+    fun isRiskyVideoDecoder(): Boolean = cachedRiskyVideoDecoder
+
+    private fun computeIsRiskyVideoDecoder(): Boolean {
         val fingerprint = listOf(
             android.os.Build.FINGERPRINT,
             android.os.Build.MODEL,
