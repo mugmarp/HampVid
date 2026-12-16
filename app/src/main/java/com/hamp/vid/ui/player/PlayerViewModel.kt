@@ -210,6 +210,7 @@ class PlayerViewModel(
     private var stallLoweredCeiling: Int? = null
     private var stalledOffAdaptive: Boolean = false
     private var pendingManualQualityHeight: Int? = null
+    private var manualCandidatePinActive: Boolean = false
     private var manualQualityLockStallCount: Int = 0
     private var lastStallStepAtMs: Long = Long.MIN_VALUE
     private val triedCandidateIndices = mutableSetOf<Int>()
@@ -239,6 +240,7 @@ class PlayerViewModel(
         stallLoweredCeiling = null
         stalledOffAdaptive = false
         pendingManualQualityHeight = null
+        manualCandidatePinActive = false
         manualQualityLockStallCount = 0
         lastStallStepAtMs = Long.MIN_VALUE
         triedCandidateIndices.clear()
@@ -367,6 +369,10 @@ class PlayerViewModel(
         if (!force && detailsJob?.isActive == true) return
         stallLoweredCeiling = null
         stalledOffAdaptive = false
+        if (force) {
+            pendingManualQualityHeight = null
+        }
+        manualCandidatePinActive = false
         manualQualityLockStallCount = 0
         lastStallStepAtMs = Long.MIN_VALUE
         triedCandidateIndices.clear()
@@ -423,6 +429,7 @@ class PlayerViewModel(
         if (option.isAuto) {
             stallLoweredCeiling = null
             pendingManualQualityHeight = null
+            manualCandidatePinActive = false
         } else {
             pendingManualQualityHeight = option.targetHeight
         }
@@ -434,6 +441,11 @@ class PlayerViewModel(
         val active = state.activeSource
         val stayOnAdaptiveContainer = (active?.contentType == ContentType.DASH || active?.contentType == ContentType.HLS) &&
             option.candidateIndex == state.candidateIndex
+        if (!option.isAuto) {
+            val nextActiveSource = state.allCandidates.getOrNull(option.candidateIndex)
+            val isNextAdaptive = nextActiveSource?.contentType == ContentType.DASH || nextActiveSource?.contentType == ContentType.HLS
+            manualCandidatePinActive = !stayOnAdaptiveContainer && !isNextAdaptive
+        }
         _uiState.update { cur ->
             val nextCandidates = cur.allCandidates
             val nextActive = nextCandidates.getOrNull(option.candidateIndex)
@@ -468,6 +480,7 @@ class PlayerViewModel(
         stallLoweredCeiling = null
         stalledOffAdaptive = false
         pendingManualQualityHeight = null
+        manualCandidatePinActive = false
         manualQualityLockStallCount = 0
         lastStallStepAtMs = Long.MIN_VALUE
         triedCandidateIndices.clear()
@@ -599,6 +612,7 @@ class PlayerViewModel(
         stallLoweredCeiling = null
         stalledOffAdaptive = false
         pendingManualQualityHeight = null
+        manualCandidatePinActive = false
         manualQualityLockStallCount = 0
         lastStallStepAtMs = Long.MIN_VALUE
         triedCandidateIndices.clear()
@@ -628,14 +642,17 @@ class PlayerViewModel(
         val active = state.activeSource ?: return false
         val now = clockMs()
 
-        // Honor explicit user quality selection on the first stall rather than silently wiping it to Auto.
-        val manualHeight = state.selectedQualityHeight
-        if (manualHeight != null && manualQualityLockStallCount == 0) {
+        // Honor explicit user quality selection (adaptive lock or manual fixed candidate) on the
+        // first stall rather than silently wiping it away.
+        val manualHeight = state.selectedQualityHeight ?: if (manualCandidatePinActive) active.height else null
+        val isManualLocked = state.selectedQualityHeight != null || manualCandidatePinActive
+        if (isManualLocked && manualQualityLockStallCount == 0) {
             manualQualityLockStallCount = 1
             lastStallStepAtMs = now
+            val qualityText = manualHeight?.let { "${it}p" } ?: active.qualityLabel.ifBlank { "Selected quality" }
             _uiState.update { cur ->
                 cur.copy(
-                    feedbackMessage = "${manualHeight}p is buffering slowly — tap Quality to switch to Auto"
+                    feedbackMessage = "$qualityText is buffering slowly — tap Quality to switch to Auto"
                 )
             }
             return false
@@ -720,6 +737,7 @@ class PlayerViewModel(
         if (lowerIdx != null) {
             val nextSource = state.allCandidates[lowerIdx]
             lastStallStepAtMs = now
+            manualCandidatePinActive = false
             manualQualityLockStallCount = 0
             pendingManualQualityHeight = null
             if (active.contentType == ContentType.DASH || active.contentType == ContentType.HLS) {
@@ -749,22 +767,37 @@ class PlayerViewModel(
     fun onPlaybackFailed(errorMessage: String?): Boolean {
         val state = _uiState.value
         triedCandidateIndices.add(state.candidateIndex)
-        val failingHeight = state.activeSource?.height ?: Int.MAX_VALUE
+        val failingHeight = state.activeSource?.height
         val nextIndex = state.allCandidates.withIndex()
             .filter { (idx, candidate) ->
-                idx !in triedCandidateIndices &&
-                    (candidate.uri.startsWith("file:///") || MediaSelection.isFreshRemoteSource(candidate))
+                val freshOrLocal = candidate.uri.startsWith("file:///") || MediaSelection.isFreshRemoteSource(candidate)
+                if (idx in triedCandidateIndices || !freshOrLocal) return@filter false
+                if (failingHeight != null && failingHeight <= 480) {
+                    val h = candidate.height
+                    candidate.contentType == ContentType.PROGRESSIVE ||
+                        candidate.contentType == ContentType.HLS ||
+                        (h != null && h <= failingHeight)
+                } else {
+                    true
+                }
             }
             .sortedWith(
                 compareByDescending<IndexedValue<PlaybackSource>> { (_, cand) ->
-                    (cand.height ?: 0) in 1..failingHeight
+                    cand.contentType == ContentType.PROGRESSIVE
                 }
-                    .thenByDescending { (_, cand) -> cand.contentType == ContentType.PROGRESSIVE }
+                    .thenByDescending { (_, cand) ->
+                        cand.contentType == ContentType.HLS
+                    }
+                    .thenByDescending { (_, cand) ->
+                        val maxH = failingHeight ?: Int.MAX_VALUE
+                        (cand.height ?: 0) in 1..maxH
+                    }
                     .thenBy { it.index }
             )
             .firstOrNull()?.index
         if (nextIndex != null) {
             val nextSource = state.allCandidates[nextIndex]
+            manualCandidatePinActive = false
             manualQualityLockStallCount = 0
             lastStallStepAtMs = Long.MIN_VALUE
             _uiState.update { cur ->
@@ -1140,6 +1173,7 @@ class PlayerViewModel(
             }
             stallLoweredCeiling = null
             stalledOffAdaptive = false
+            manualCandidatePinActive = desiredHeight != null && restoredSelectedHeight == null
             manualQualityLockStallCount = 0
             lastStallStepAtMs = Long.MIN_VALUE
             triedCandidateIndices.clear()

@@ -10,6 +10,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flow
 
 data class NetworkPlaybackProfile(
     val initialMaxVideoHeight: Int,
@@ -65,9 +66,9 @@ object NetworkPolicy {
         context: Context,
         preferSafeAvc: Boolean = MediaSelection.isRiskyVideoDecoder(),
         debounceMs: Long = 1_500L
-    ): Flow<NetworkPlaybackProfile> {
+    ): Flow<NetworkPlaybackProfile> = flow {
         var initialEmitted = false
-        return callbackFlow {
+        val upstream = callbackFlow {
             val appContext = context.applicationContext
             val cm = runCatching {
                 appContext.getSystemService(ConnectivityManager::class.java)
@@ -113,6 +114,10 @@ object NetworkPolicy {
                 }
             }
             .distinctUntilChanged()
+
+        upstream.collect { profile ->
+            emit(profile)
+        }
     }
 
     internal fun resolveProfile(

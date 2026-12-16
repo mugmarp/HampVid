@@ -133,6 +133,7 @@ import androidx.media3.exoplayer.dash.manifest.DashManifestParser
 import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.source.MergingMediaSource
+import androidx.media3.exoplayer.trackselection.AdaptiveTrackSelection
 import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
 import androidx.media3.exoplayer.upstream.DefaultBandwidthMeter
 import androidx.media3.session.MediaSession
@@ -231,6 +232,7 @@ fun PlayerScreen(
     var pausedByLifecycle by remember { mutableStateOf(false) }
     var pendingRestorePositionMs by remember { mutableLongStateOf(viewModel.savedPositionMs) }
     var restorePending by remember { mutableStateOf(viewModel.savedPositionMs > 0L) }
+    var tracksGeneration by remember { mutableIntStateOf(0) }
 
     val lifecycleOwner = LocalLifecycleOwner.current
     var isStarted by remember(lifecycleOwner) {
@@ -265,7 +267,13 @@ fun PlayerScreen(
                     )
                 }
             }
-        val trackSelector = DefaultTrackSelector(context).apply {
+        val adaptiveTrackSelectionFactory = AdaptiveTrackSelection.Factory(
+            /* minDurationForQualityIncreaseMs = */ 15_000,
+            /* maxDurationForQualityDecreaseMs = */ 10_000,
+            /* minDurationToRetainAfterDiscardMs = */ 15_000,
+            /* bandwidthFraction = */ 0.70f
+        )
+        val trackSelector = DefaultTrackSelector(context, adaptiveTrackSelectionFactory).apply {
             val initState = viewModel.uiState.value
             val initParams = buildUponParameters()
                 .setMaxAudioBitrate(initState.maxAudioBitrateBps.toInt())
@@ -285,7 +293,7 @@ fun PlayerScreen(
             .setInitialBitrateEstimate(viewModel.uiState.value.initialBitrateEstimateBps)
             .build()
         val loadControl = DefaultLoadControl.Builder()
-            .setBufferDurationsMs(15_000, 50_000, 1_000, 2_500)
+            .setBufferDurationsMs(15_000, 50_000, 2_000, 4_000)
             .setPrioritizeTimeOverSizeThresholds(true)
             .build()
         val player = ExoPlayer.Builder(context, renderersFactory)
@@ -416,6 +424,7 @@ fun PlayerScreen(
                 }
                 viewModel.onAvailableVideoTracksChanged(supportedHeights)
                 viewModel.onActiveVideoTrackChanged(activeHeight)
+                tracksGeneration += 1
             }
 
             override fun onPositionDiscontinuity(
@@ -592,12 +601,20 @@ fun PlayerScreen(
             viewModel.retryDetails(force = false)
             return@LaunchedEffect
         }
-        if (!restorePending && player.mediaItemCount > 0 && player.currentPosition > 500L && !player.isCurrentMediaItemLive) {
-            pendingRestorePositionMs = player.currentPosition
-            restorePending = true
+        val hadMediaLoaded = player.mediaItemCount > 0
+        val isLiveStream = state.details?.liveState == LiveState.LIVE || state.details?.livestream == true
+        val startPositionMs = when {
+            isLiveStream -> 0L
+            restorePending -> pendingRestorePositionMs.coerceAtLeast(0L)
+            hadMediaLoaded && player.currentPosition > 500L -> player.currentPosition.coerceAtLeast(0L)
+            else -> 0L
+        }
+        restorePending = false
+        if (startPositionMs > 0L) {
+            currentPositionMs = startPositionMs
         }
         isScrubbing = false
-        posterVisible = true
+        posterVisible = !hadMediaLoaded || posterVisible
         isBuffering = true
 
         val okHttpFactory = OkHttpDataSource.Factory(viewModel.httpClient as okhttp3.Call.Factory)
@@ -637,7 +654,11 @@ fun PlayerScreen(
                 null
             }
             if (dashSource != null) {
-                player.setMediaSource(dashSource)
+                if (startPositionMs > 0L) {
+                    player.setMediaSource(dashSource, startPositionMs)
+                } else {
+                    player.setMediaSource(dashSource)
+                }
                 player.playWhenReady = shouldAutoPlay
                 player.prepare()
             } else {
@@ -668,21 +689,24 @@ fun PlayerScreen(
         } else {
             videoSource
         }
-        player.setMediaSource(finalSource)
+        if (startPositionMs > 0L) {
+            player.setMediaSource(finalSource, startPositionMs)
+        } else {
+            player.setMediaSource(finalSource)
+        }
         player.playWhenReady = shouldAutoPlay
         player.prepare()
     }
 
-    // Apply seamless DASH/HLS resolution overrides or auto ABR ceiling without resetting ExoPlayer
-    var lastHandledStallToken by remember(exoPlayer) { mutableLongStateOf(state.stallRecoveryToken) }
+    // Apply seamless DASH/HLS resolution overrides or auto ABR ceiling once tracks settle,
+    // without calling seekTo(currentPosition) which flushes already-downloaded buffers.
     LaunchedEffect(
         exoPlayer,
         trackSelector,
         state.selectedQualityHeight,
         state.autoMaxHeightCeiling,
         state.maxAudioBitrateBps,
-        state.availableAdaptiveHeights,
-        state.stallRecoveryToken,
+        tracksGeneration,
         activeSource?.contentType
     ) {
         val player = exoPlayer ?: return@LaunchedEffect
@@ -703,11 +727,24 @@ fun PlayerScreen(
             var matchedGroup: Tracks.Group? = null
             var matchedIndices: List<Int> = emptyList()
             for (grp in videoGroups) {
-                val matching = (0 until grp.length).filter { idx ->
-                    grp.isTrackSupported(idx) && grp.getTrackFormat(idx).height == targetHeight
+                val supported = (0 until grp.length).filter { idx ->
+                    grp.isTrackSupported(idx) && grp.getTrackFormat(idx).height > 0
                 }
-                if (matching.isNotEmpty()) {
-                    val sorted = matching.sortedWith(
+                val exact = supported.filter { idx -> grp.getTrackFormat(idx).height == targetHeight }
+                val candidates = if (exact.isNotEmpty()) {
+                    exact
+                } else if (supported.isNotEmpty()) {
+                    val closestHeight = supported
+                        .map { grp.getTrackFormat(it).height }
+                        .filter { it <= targetHeight }
+                        .maxOrNull()
+                        ?: supported.minOf { grp.getTrackFormat(it).height }
+                    supported.filter { idx -> grp.getTrackFormat(idx).height == closestHeight }
+                } else {
+                    emptyList()
+                }
+                if (candidates.isNotEmpty()) {
+                    val sorted = candidates.sortedWith(
                         compareByDescending<Int> { idx ->
                             preferAvc && grp.getTrackFormat(idx).codecs?.contains("avc", ignoreCase = true) == true
                         }.thenByDescending { idx ->
@@ -731,40 +768,55 @@ fun PlayerScreen(
         } else if (ceiling != null) {
             builder.setMaxVideoSize(Int.MAX_VALUE, ceiling)
         }
-        selector.setParameters(builder.build())
-
-        if (state.stallRecoveryToken > lastHandledStallToken) {
-            lastHandledStallToken = state.stallRecoveryToken
-            if (player.playbackState == Player.STATE_BUFFERING && !player.isCurrentMediaItemLive) {
-                player.seekTo(player.currentPosition.coerceAtLeast(0L))
-            }
+        val newParams = builder.build()
+        if (selector.parameters != newParams) {
+            selector.setParameters(newParams)
         }
     }
 
-    // Buffering stall watchdog: detect slow-trickle sockets where ExoPlayer never fires onPlayerError
-    // and step down adaptive quality ceiling or fall back to progressive 360p/240p.
+    // Progress-aware buffering stall watchdog: only trigger stall handling when BOTH playback
+    // position and bufferedPosition stop advancing, and keep looping so cooldowns never deadlock.
     LaunchedEffect(
         exoPlayer,
         activeSource?.uri,
         activeSource?.contentType,
-        state.autoMaxHeightCeiling,
-        state.selectedQualityHeight,
         isBuffering,
         shouldAutoPlay,
-        posterVisible
+        state.offlineOnly
     ) {
         val player = exoPlayer ?: return@LaunchedEffect
         if (activeSource == null || !isBuffering || !shouldAutoPlay || state.offlineOnly) return@LaunchedEffect
-        val startPos = player.currentPosition.coerceAtLeast(0L)
-        val stallTimeoutMs = if (posterVisible) 8_500L else 14_000L
-        delay(stallTimeoutMs)
-        val nowPos = player.currentPosition.coerceAtLeast(0L)
-        if (isBuffering && shouldAutoPlay && !player.isPlaying && kotlin.math.abs(nowPos - startPos) < 500L) {
-            if (nowPos > 0L && !player.isCurrentMediaItemLive) {
-                pendingRestorePositionMs = nowPos
-                restorePending = true
+        var lastPosMs = player.currentPosition.coerceAtLeast(0L)
+        var lastBufferedMs = player.bufferedPosition.coerceAtLeast(lastPosMs)
+        var stalledIdleMs = 0L
+        val pollIntervalMs = 2_000L
+        while (isActive && isBuffering && shouldAutoPlay) {
+            delay(pollIntervalMs)
+            val curPosMs = player.currentPosition.coerceAtLeast(0L)
+            val curBufMs = player.bufferedPosition.coerceAtLeast(curPosMs)
+            val isAdvancing = player.isPlaying ||
+                curPosMs > lastPosMs + 250L ||
+                curBufMs > lastBufferedMs + 512L
+            if (isAdvancing) {
+                stalledIdleMs = 0L
+                lastPosMs = curPosMs
+                lastBufferedMs = curBufMs
+                continue
             }
-            viewModel.onPlaybackStalled()
+            stalledIdleMs += pollIntervalMs
+            val stallThresholdMs = if (posterVisible) 12_000L else 16_000L
+            if (stalledIdleMs >= stallThresholdMs) {
+                val beforeCandidateIdx = viewModel.uiState.value.candidateIndex
+                val switched = viewModel.onPlaybackStalled()
+                val afterCandidateIdx = viewModel.uiState.value.candidateIndex
+                if (switched && afterCandidateIdx != beforeCandidateIdx && curPosMs > 0L && !player.isCurrentMediaItemLive) {
+                    pendingRestorePositionMs = curPosMs
+                    restorePending = true
+                }
+                stalledIdleMs = 0L
+                lastPosMs = curPosMs
+                lastBufferedMs = curBufMs
+            }
         }
     }
 

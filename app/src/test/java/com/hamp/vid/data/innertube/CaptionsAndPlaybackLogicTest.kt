@@ -633,5 +633,124 @@ class CaptionsAndPlaybackLogicTest {
             db.close()
         }
     }
+
+    @Test
+    fun `PlayerViewModel protects manual non-DASH quality on first stall and never jumps upward on low-res failure`() {
+        val context = androidx.test.core.app.ApplicationProvider.getApplicationContext<android.content.Context>()
+        val db = androidx.room.Room.inMemoryDatabaseBuilder(context, com.hamp.vid.data.db.HampVidDatabase::class.java)
+            .allowMainThreadQueries()
+            .build()
+        try {
+            var nowMs = 1_700_000_000_000L
+            val innerTube = InnerTubeClient()
+            val ytRepo = com.hamp.vid.data.YouTubeRepository(innerTube)
+            val libRepo = com.hamp.vid.data.db.LibraryRepository(db.hampVidDao())
+            val dlRepo = com.hamp.vid.data.download.DownloadRepository(context, ytRepo)
+            val authMgr = com.hamp.vid.data.account.GoogleAuthManager(
+                context,
+                com.hamp.vid.data.account.YouTubeAccountApi(innerTube.httpClient)
+            )
+            val syncRepo = com.hamp.vid.data.account.YouTubeSyncRepository(
+                authMgr,
+                com.hamp.vid.data.account.YouTubeAccountApi(innerTube.httpClient),
+                libRepo
+            )
+            val vm = com.hamp.vid.ui.player.PlayerViewModel(
+                videoId = "bad_id",
+                initialTitle = "Fallback Ordering",
+                initialChannel = "Ch",
+                initialThumbnail = "",
+                localUri = null,
+                youTubeRepository = ytRepo,
+                libraryRepository = libRepo,
+                downloadRepository = dlRepo,
+                youTubeSyncRepository = syncRepo,
+                clockMs = { nowMs }
+            )
+            val future = System.currentTimeMillis() + 600_000L
+            val v1080 = com.hamp.vid.domain.PlaybackSource(
+                uri = "https://cdn.example.com/v1080.mp4",
+                contentType = com.hamp.vid.domain.ContentType.ADAPTIVE_VIDEO,
+                qualityLabel = "1080p",
+                formatId = "137",
+                mimeType = "video/mp4",
+                codecs = listOf("avc1.640028"),
+                container = com.hamp.vid.domain.MediaContainer.MP4,
+                expiresAt = future,
+                bitrate = 2_800_000L,
+                width = 1920,
+                height = 1080
+            )
+            val v360 = v1080.copy(
+                uri = "https://cdn.example.com/v360.mp4",
+                qualityLabel = "360p",
+                formatId = "134",
+                bitrate = 450_000L,
+                width = 640,
+                height = 360
+            )
+            val prog360 = com.hamp.vid.domain.PlaybackSource(
+                uri = "https://cdn.example.com/prog360.mp4",
+                contentType = com.hamp.vid.domain.ContentType.PROGRESSIVE,
+                qualityLabel = "360p",
+                formatId = "18",
+                mimeType = "video/mp4",
+                codecs = listOf("avc1.42001e"),
+                container = com.hamp.vid.domain.MediaContainer.MP4,
+                expiresAt = future,
+                bitrate = 500_000L,
+                width = 640,
+                height = 360
+            )
+            val a128 = com.hamp.vid.domain.PlaybackSource(
+                uri = "https://cdn.example.com/a128.m4a",
+                contentType = com.hamp.vid.domain.ContentType.AUDIO,
+                qualityLabel = "AUDIO",
+                formatId = "140",
+                mimeType = "audio/mp4",
+                codecs = listOf("mp4a.40.2"),
+                container = com.hamp.vid.domain.MediaContainer.MP4,
+                expiresAt = future,
+                bitrate = 128_000L
+            )
+            vm.seedDetailsForTest(
+                com.hamp.vid.domain.LiveVideoDetails(
+                    id = "dQw4w9WgXcQ",
+                    title = "Fallback Ordering",
+                    description = "",
+                    channel = "Ch",
+                    channelId = "UC123",
+                    publishedAt = "",
+                    thumbnail = "",
+                    watchUrl = "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+                    views = "100",
+                    likes = "10",
+                    duration = "3:19",
+                    durationSeconds = 199,
+                    nativePlaybackCandidates = listOf(v1080, v360, prog360, a128),
+                    captionTracks = emptyList(),
+                    livestream = false,
+                    liveState = LiveState.VOD
+                )
+            )
+            // No DASH ranges here -> top candidate is 1080p pairedAdaptive; select 360p manually
+            val opt360 = vm.uiState.value.qualityOptions.first { it.targetHeight == 360 }
+            vm.selectQualityOption(opt360)
+            assertEquals(360, vm.uiState.value.activeSource?.height)
+
+            // 1st stall on manually selected 360p warns rather than jumping immediately
+            assertFalse(vm.onPlaybackStalled())
+            assertEquals(360, vm.uiState.value.activeSource?.height)
+
+            // Hard failures on 360p fall to the other 360p source, then stop rather than jumping up to 1080p
+            assertTrue(vm.onPlaybackFailed("HTTP 403"))
+            assertEquals(360, vm.uiState.value.activeSource?.height)
+            // After trying both 360p sources, onPlaybackFailed does NOT bounce upward to 1080p
+            vm.onPlaybackFailed("HTTP 403")
+            assertTrue((vm.uiState.value.activeSource?.height ?: 0) <= 360)
+        } finally {
+            db.close()
+        }
+    }
 }
 
