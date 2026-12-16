@@ -49,7 +49,6 @@ data class PlayerUiState(
     val playbackError: String? = null,
     val selectedQualityHeight: Int? = null,
     val autoMaxHeightCeiling: Int? = null,
-    val stallRecoveryToken: Long = 0L,
     val activeTrackHeight: Int? = null,
     val availableAdaptiveHeights: List<Int> = emptyList(),
     val maxAudioBitrateBps: Long = 192_000L,
@@ -602,10 +601,21 @@ class PlayerViewModel(
             networkMaxVideoHeight = minOf(720, networkProfile.initialMaxVideoHeight),
             maxAudioBitrateBps = networkProfile.maxAudioBitrateBps
         )
-        val nonDash = reranked.filterNot { it.contentType == ContentType.DASH }
-        val targetList = nonDash.ifEmpty { reranked }
-        val firstReranked = targetList.firstOrNull() ?: return false
-        if (active != null && firstReranked.uri == active.uri && firstReranked.audioUri == active.audioUri) {
+        val firstReranked = reranked.firstOrNull() ?: return false
+        val sameDash = active?.contentType == ContentType.DASH &&
+            firstReranked.contentType == ContentType.DASH &&
+            firstReranked.dashManifestXml == active.dashManifestXml
+        val targetList = if (sameDash) {
+            reranked.filterNot { it.contentType == ContentType.DASH }.ifEmpty { reranked }
+        } else {
+            reranked
+        }
+        val firstCandidate = targetList.firstOrNull() ?: return false
+        if (active != null &&
+            firstCandidate.uri == active.uri &&
+            firstCandidate.audioUri == active.audioUri &&
+            firstCandidate.dashManifestXml == active.dashManifestXml
+        ) {
             return false
         }
         val combined = offlineCandidate + targetList
@@ -704,7 +714,6 @@ class PlayerViewModel(
                     cur.copy(
                         selectedQualityHeight = null,
                         autoMaxHeightCeiling = nextCeil,
-                        stallRecoveryToken = cur.stallRecoveryToken + 1L,
                         feedbackMessage = if (manualHeight != null) {
                             "${manualHeight}p stalled repeatedly — adapting to ${nextCeil}p"
                         } else {
@@ -885,39 +894,54 @@ class PlayerViewModel(
             _uiState.update { it.copy(captionRefreshing = true, captionError = null) }
             runCatching { youTubeRepository.fetchYouTubeVideo(videoId, ResolutionPurpose.PLAYBACK) }
                 .onSuccess { details ->
-                    val refreshedCandidates = MediaSelection.selectPlaybackCandidates(
-                        sources = details.nativePlaybackCandidates,
-                        preferSafeAvc = preferSafeAvc,
-                        durationSeconds = details.durationSeconds,
-                        networkMaxVideoHeight = networkProfile.initialMaxVideoHeight,
-                        maxAudioBitrateBps = networkProfile.maxAudioBitrateBps
-                    )
                     _uiState.update { cur ->
-                        val updatedCandidates = if (refreshedCandidates.isNotEmpty()) {
-                            offlineCandidate + refreshedCandidates
+                        val active = cur.activeSource
+                        val keepActivePlayback = cur.allCandidates.isNotEmpty() &&
+                            active != null &&
+                            (cur.offlineOnly || MediaSelection.isFreshRemoteSource(active))
+                        if (keepActivePlayback) {
+                            cur.copy(
+                                details = details,
+                                title = details.title,
+                                channel = details.channel,
+                                thumbnail = details.thumbnail,
+                                captionTracks = details.captionTracks,
+                                captionRefreshing = false
+                            )
                         } else {
-                            cur.allCandidates
+                            val refreshedCandidates = MediaSelection.selectPlaybackCandidates(
+                                sources = details.nativePlaybackCandidates,
+                                preferSafeAvc = preferSafeAvc,
+                                durationSeconds = details.durationSeconds,
+                                networkMaxVideoHeight = networkProfile.initialMaxVideoHeight,
+                                maxAudioBitrateBps = networkProfile.maxAudioBitrateBps
+                            )
+                            val updatedCandidates = if (refreshedCandidates.isNotEmpty()) {
+                                offlineCandidate + refreshedCandidates
+                            } else {
+                                cur.allCandidates
+                            }
+                            val nextIdx = if (refreshedCandidates.isNotEmpty()) 0 else cur.candidateIndex
+                            val nextActive = updatedCandidates.getOrNull(nextIdx)
+                            cur.copy(
+                                details = details,
+                                title = details.title,
+                                channel = details.channel,
+                                thumbnail = details.thumbnail,
+                                allCandidates = updatedCandidates,
+                                candidateIndex = nextIdx,
+                                selectedQualityHeight = null,
+                                qualityOptions = MediaSelection.buildQualityOptions(
+                                    candidates = updatedCandidates,
+                                    rawSources = details.nativePlaybackCandidates,
+                                    activeSource = nextActive,
+                                    activeTrackHeight = nextActive?.height,
+                                    preferSafeAvc = preferSafeAvc
+                                ),
+                                captionTracks = details.captionTracks,
+                                captionRefreshing = false
+                            )
                         }
-                        val nextIdx = if (refreshedCandidates.isNotEmpty()) 0 else cur.candidateIndex
-                        val nextActive = updatedCandidates.getOrNull(nextIdx)
-                        cur.copy(
-                            details = details,
-                            title = details.title,
-                            channel = details.channel,
-                            thumbnail = details.thumbnail,
-                            allCandidates = updatedCandidates,
-                            candidateIndex = nextIdx,
-                            selectedQualityHeight = null,
-                            qualityOptions = MediaSelection.buildQualityOptions(
-                                candidates = updatedCandidates,
-                                rawSources = details.nativePlaybackCandidates,
-                                activeSource = nextActive,
-                                activeTrackHeight = nextActive?.height,
-                                preferSafeAvc = preferSafeAvc
-                            ),
-                            captionTracks = details.captionTracks,
-                            captionRefreshing = false
-                        )
                     }
                     val selectedId = _uiState.value.selectedCaptionTrackId
                     if (selectedId != null) {

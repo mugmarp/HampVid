@@ -616,7 +616,6 @@ class CaptionsAndPlaybackLogicTest {
             // Back to Auto -> stalling at lowest DASH track switches off DASH to progressive 360p
             val autoOpt = vm.uiState.value.qualityOptions.first { it.isAuto }
             vm.selectQualityOption(autoOpt)
-            val prevToken = vm.uiState.value.stallRecoveryToken
             assertTrue(vm.onPlaybackStalled())
             assertEquals(com.hamp.vid.domain.ContentType.PROGRESSIVE, vm.uiState.value.activeSource?.contentType)
 
@@ -628,7 +627,7 @@ class CaptionsAndPlaybackLogicTest {
             vm.updateNetworkProfile(fastWifi)
             assertEquals(com.hamp.vid.domain.ContentType.DASH, vm.uiState.value.activeSource?.contentType)
             assertTrue(vm.uiState.value.autoMaxHeightCeiling!! >= 720)
-            assertEquals(prevToken, vm.uiState.value.stallRecoveryToken)
+            assertEquals(null, vm.uiState.value.selectedQualityHeight)
         } finally {
             db.close()
         }
@@ -748,6 +747,70 @@ class CaptionsAndPlaybackLogicTest {
             // After trying both 360p sources, onPlaybackFailed does NOT bounce upward to 1080p
             vm.onPlaybackFailed("HTTP 403")
             assertTrue((vm.uiState.value.activeSource?.height ?: 0) <= 360)
+
+            // Re-seeding with VP9 paired source active + AVC DASH available keeps AVC DASH on safe AVC fallback
+            val avcDash720 = v1080.copy(
+                uri = "https://cdn.example.com/avc720.mp4",
+                qualityLabel = "720p",
+                formatId = "136",
+                bitrate = 1_500_000L,
+                width = 1280,
+                height = 720,
+                initRange = "0-740",
+                indexRange = "741-1200",
+                approxDurationMs = 199_000L
+            )
+            val avcDash360 = v360.copy(
+                initRange = "0-740",
+                indexRange = "741-1200",
+                approxDurationMs = 199_000L
+            )
+            val a128Ranges = a128.copy(
+                initRange = "0-630",
+                indexRange = "631-900",
+                approxDurationMs = 199_000L
+            )
+            val vp9Single = com.hamp.vid.domain.PlaybackSource(
+                uri = "https://cdn.example.com/vp9_1080.webm",
+                contentType = com.hamp.vid.domain.ContentType.ADAPTIVE_VIDEO,
+                qualityLabel = "1080p",
+                formatId = "248",
+                mimeType = "video/webm",
+                codecs = listOf("vp9"),
+                container = com.hamp.vid.domain.MediaContainer.WEBM,
+                expiresAt = future,
+                bitrate = 2_400_000L,
+                width = 1920,
+                height = 1080
+            )
+            vm.seedDetailsForTest(
+                com.hamp.vid.domain.LiveVideoDetails(
+                    id = "dQw4w9WgXcQ",
+                    title = "Safe AVC DASH",
+                    description = "",
+                    channel = "Ch",
+                    channelId = "UC123",
+                    publishedAt = "",
+                    thumbnail = "",
+                    watchUrl = "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+                    views = "100",
+                    likes = "10",
+                    duration = "3:19",
+                    durationSeconds = 199,
+                    nativePlaybackCandidates = listOf(avcDash720, avcDash360, a128Ranges, vp9Single, prog360),
+                    captionTracks = emptyList(),
+                    livestream = false,
+                    liveState = LiveState.VOD
+                )
+            )
+            val vp9Idx = vm.uiState.value.allCandidates.indexOfFirst {
+                it.codecs.any { codec -> codec.startsWith("vp9", ignoreCase = true) }
+            }
+            assertTrue(vp9Idx >= 0)
+            vm.selectCandidate(vp9Idx)
+            assertTrue(vm.switchToSafeAvcFallback())
+            assertEquals(com.hamp.vid.domain.ContentType.DASH, vm.uiState.value.activeSource?.contentType)
+            assertTrue((vm.uiState.value.autoMaxHeightCeiling ?: 0) <= 720)
         } finally {
             db.close()
         }

@@ -594,7 +594,14 @@ fun PlayerScreen(
 
     // Load media source whenever activeSource or active exoPlayer instance changes
     val activeSource = state.activeSource
-    LaunchedEffect(exoPlayer, activeSource?.uri, activeSource?.audioUri, activeSource?.contentType) {
+    LaunchedEffect(
+        exoPlayer,
+        activeSource?.uri,
+        activeSource?.audioUri,
+        activeSource?.dashManifestXml,
+        activeSource?.contentType,
+        state.candidateIndex
+    ) {
         val player = exoPlayer ?: return@LaunchedEffect
         if (activeSource == null) return@LaunchedEffect
         if (!state.offlineOnly && !MediaSelection.isFreshRemoteSource(activeSource)) {
@@ -603,13 +610,19 @@ fun PlayerScreen(
         }
         val hadMediaLoaded = player.mediaItemCount > 0
         val isLiveStream = state.details?.liveState == LiveState.LIVE || state.details?.livestream == true
-        val startPositionMs = when {
+        val rawPlayerDuration = player.duration.takeIf { it != C.TIME_UNSET && it > 0L } ?: durationMs
+        val rawStartMs = when {
             isLiveStream -> 0L
             restorePending -> pendingRestorePositionMs.coerceAtLeast(0L)
-            hadMediaLoaded && player.currentPosition > 500L -> player.currentPosition.coerceAtLeast(0L)
+            hadMediaLoaded && player.playbackState != Player.STATE_ENDED && player.currentPosition > 500L ->
+                player.currentPosition.coerceAtLeast(0L)
             else -> 0L
         }
-        restorePending = false
+        val startPositionMs = if (!isLiveStream && rawPlayerDuration > 1_500L && rawStartMs >= rawPlayerDuration - 500L) {
+            (rawPlayerDuration - 1_500L).coerceAtLeast(0L)
+        } else {
+            rawStartMs
+        }
         if (startPositionMs > 0L) {
             currentPositionMs = startPositionMs
         }
@@ -654,6 +667,7 @@ fun PlayerScreen(
                 null
             }
             if (dashSource != null) {
+                restorePending = false
                 if (startPositionMs > 0L) {
                     player.setMediaSource(dashSource, startPositionMs)
                 } else {
@@ -689,6 +703,7 @@ fun PlayerScreen(
         } else {
             videoSource
         }
+        restorePending = false
         if (startPositionMs > 0L) {
             player.setMediaSource(finalSource, startPositionMs)
         } else {
@@ -716,14 +731,25 @@ fun PlayerScreen(
 
         val targetHeight = state.selectedQualityHeight
         val ceiling = state.autoMaxHeightCeiling
+        val videoGroups = player.currentTracks.groups.filter { it.type == C.TRACK_TYPE_VIDEO }
+        val isPortraitVideo = videoGroups.any { grp ->
+            (0 until grp.length).any { idx ->
+                val fmt = grp.getTrackFormat(idx)
+                fmt.width > 0 && fmt.height > fmt.width
+            }
+        }
         val builder = selector.buildUponParameters()
             .clearOverridesOfType(C.TRACK_TYPE_VIDEO)
             .clearVideoSizeConstraints()
             .setMaxAudioBitrate(state.maxAudioBitrateBps.toInt())
 
         if (targetHeight != null) {
-            val videoGroups = player.currentTracks.groups.filter { it.type == C.TRACK_TYPE_VIDEO }
             val preferAvc = MediaSelection.isRiskyVideoDecoder()
+            val manifestHeights = if (activeSource?.contentType == ContentType.DASH) {
+                MediaSelection.dashManifestHeights(activeSource.dashManifestXml).toSet()
+            } else {
+                emptySet()
+            }
             var matchedGroup: Tracks.Group? = null
             var matchedIndices: List<Int> = emptyList()
             for (grp in videoGroups) {
@@ -733,7 +759,7 @@ fun PlayerScreen(
                 val exact = supported.filter { idx -> grp.getTrackFormat(idx).height == targetHeight }
                 val candidates = if (exact.isNotEmpty()) {
                     exact
-                } else if (supported.isNotEmpty()) {
+                } else if (supported.isNotEmpty() && targetHeight !in manifestHeights) {
                     val closestHeight = supported
                         .map { grp.getTrackFormat(it).height }
                         .filter { it <= targetHeight }
@@ -766,7 +792,11 @@ fun PlayerScreen(
                 builder.setMaxVideoSize(Int.MAX_VALUE, targetHeight)
             }
         } else if (ceiling != null) {
-            builder.setMaxVideoSize(Int.MAX_VALUE, ceiling)
+            if (isPortraitVideo) {
+                builder.setMaxVideoSize(ceiling, Int.MAX_VALUE)
+            } else {
+                builder.setMaxVideoSize(Int.MAX_VALUE, ceiling)
+            }
         }
         val newParams = builder.build()
         if (selector.parameters != newParams) {
@@ -774,12 +804,15 @@ fun PlayerScreen(
         }
     }
 
-    // Progress-aware buffering stall watchdog: only trigger stall handling when BOTH playback
-    // position and bufferedPosition stop advancing, and keep looping so cooldowns never deadlock.
+    // Progress-aware buffering stall watchdog: requires meaningful buffer progress (>= 0.75x
+    // real-time) to reset idle time and bounds slow-trickle stalls with an overall buffering cap.
     LaunchedEffect(
         exoPlayer,
         activeSource?.uri,
+        activeSource?.audioUri,
+        activeSource?.dashManifestXml,
         activeSource?.contentType,
+        state.candidateIndex,
         isBuffering,
         shouldAutoPlay,
         state.offlineOnly
@@ -789,23 +822,31 @@ fun PlayerScreen(
         var lastPosMs = player.currentPosition.coerceAtLeast(0L)
         var lastBufferedMs = player.bufferedPosition.coerceAtLeast(lastPosMs)
         var stalledIdleMs = 0L
+        var totalBufferingWaitMs = 0L
         val pollIntervalMs = 2_000L
         while (isActive && isBuffering && shouldAutoPlay) {
             delay(pollIntervalMs)
             val curPosMs = player.currentPosition.coerceAtLeast(0L)
             val curBufMs = player.bufferedPosition.coerceAtLeast(curPosMs)
-            val isAdvancing = player.isPlaying ||
-                curPosMs > lastPosMs + 250L ||
-                curBufMs > lastBufferedMs + 512L
-            if (isAdvancing) {
+            if (player.isPlaying) {
                 stalledIdleMs = 0L
+                totalBufferingWaitMs = 0L
                 lastPosMs = curPosMs
                 lastBufferedMs = curBufMs
                 continue
             }
-            stalledIdleMs += pollIntervalMs
+            totalBufferingWaitMs += pollIntervalMs
+            val meaningfulProgress = curPosMs > lastPosMs + 250L || curBufMs > lastBufferedMs + 1_500L
+            if (meaningfulProgress) {
+                stalledIdleMs = 0L
+                lastPosMs = curPosMs
+                lastBufferedMs = curBufMs
+            } else {
+                stalledIdleMs += pollIntervalMs
+            }
             val stallThresholdMs = if (posterVisible) 12_000L else 16_000L
-            if (stalledIdleMs >= stallThresholdMs) {
+            val trickleCapMs = if (posterVisible) 24_000L else 32_000L
+            if (stalledIdleMs >= stallThresholdMs || totalBufferingWaitMs >= trickleCapMs) {
                 val beforeCandidateIdx = viewModel.uiState.value.candidateIndex
                 val switched = viewModel.onPlaybackStalled()
                 val afterCandidateIdx = viewModel.uiState.value.candidateIndex
@@ -814,6 +855,7 @@ fun PlayerScreen(
                     restorePending = true
                 }
                 stalledIdleMs = 0L
+                totalBufferingWaitMs = 0L
                 lastPosMs = curPosMs
                 lastBufferedMs = curBufMs
             }
@@ -1184,7 +1226,11 @@ fun PlayerScreen(
             val needsReload = !isAdaptiveStay ||
                 (!state.offlineOnly && chosen != null && !MediaSelection.isFreshRemoteSource(chosen))
             if (needsReload) {
-                val pos = exoPlayer?.currentPosition ?: -1L
+                val pos = if (exoPlayer?.playbackState == Player.STATE_ENDED) {
+                    0L
+                } else {
+                    exoPlayer?.currentPosition ?: -1L
+                }
                 if (pos >= 0L) {
                     pendingRestorePositionMs = pos
                     restorePending = true
