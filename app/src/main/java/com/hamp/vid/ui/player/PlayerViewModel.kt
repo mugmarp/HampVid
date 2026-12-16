@@ -586,7 +586,7 @@ class PlayerViewModel(
         return next
     }
 
-    fun switchToSafeAvcFallback(): Boolean {
+    fun switchToSafeAvcFallback(alreadyUsingCompatibilityRenderer: Boolean = false): Boolean {
         val state = _uiState.value
         val active = state.activeSource
         val alreadySafeAvc = active != null &&
@@ -608,17 +608,17 @@ class PlayerViewModel(
         val sameDash = active?.contentType == ContentType.DASH &&
             firstReranked.contentType == ContentType.DASH &&
             firstReranked.dashManifestXml == active.dashManifestXml
-        val targetList = if (sameDash) {
+        val targetList = if (sameDash && alreadyUsingCompatibilityRenderer) {
             reranked.filterNot { it.contentType == ContentType.DASH }.ifEmpty { reranked }
         } else {
             reranked
         }
         val firstCandidate = targetList.firstOrNull() ?: return false
-        if (active != null &&
+        val unchangedSource = active != null &&
             firstCandidate.uri == active.uri &&
             firstCandidate.audioUri == active.audioUri &&
             firstCandidate.dashManifestXml == active.dashManifestXml
-        ) {
+        if (unchangedSource && (alreadyUsingCompatibilityRenderer || firstCandidate.contentType != ContentType.DASH)) {
             return false
         }
         val combined = offlineCandidate + targetList
@@ -676,32 +676,63 @@ class PlayerViewModel(
             return false
         }
 
-        // Adaptive DASH/HLS path: step down through heights actually available in the manifest/tracks
+        // Adaptive DASH/HLS path: step down through supported heights (normalized to short edge for portrait video)
         if (active.contentType == ContentType.DASH || active.contentType == ContentType.HLS) {
             val manifestHeights = if (active.contentType == ContentType.DASH) {
                 MediaSelection.dashManifestHeights(active.dashManifestXml)
             } else {
-                state.availableAdaptiveHeights
+                emptyList()
             }
             val optionHeights = state.qualityOptions
                 .mapNotNull { it.targetHeight }
                 .filter { it > 0 }
                 .distinct()
                 .sortedDescending()
-            val availableHeights = manifestHeights.ifEmpty { optionHeights }
-            val currentCeil = manualHeight
+            val dashExplicitlyHasNoSupportedMatch = active.contentType == ContentType.DASH &&
+                manifestHeights.isNotEmpty() &&
+                state.availableAdaptiveHeights.isNotEmpty() &&
+                manifestHeights.none { it in state.availableAdaptiveHeights }
+            val rawHeights = if (active.contentType == ContentType.DASH && manifestHeights.isNotEmpty()) {
+                if (state.availableAdaptiveHeights.isNotEmpty()) {
+                    manifestHeights.filter { it in state.availableAdaptiveHeights }
+                } else {
+                    manifestHeights
+                }
+            } else {
+                state.availableAdaptiveHeights.ifEmpty { optionHeights }
+            }
+            val rawSources = state.details?.nativePlaybackCandidates.orEmpty()
+            val availableHeights = if (rawSources.isNotEmpty() && rawHeights.isNotEmpty()) {
+                rawHeights.map { h ->
+                    val matched = rawSources.firstOrNull {
+                        it.height == h && it.width != null && it.width > 0
+                    }
+                    MediaSelection.effectiveResolutionTier(matched?.width, h) ?: h
+                }.distinct().sortedDescending()
+            } else {
+                rawHeights
+            }
+            val manualTier = manualHeight?.let { mh ->
+                val matched = rawSources.firstOrNull {
+                    it.height == mh && it.width != null && it.width > 0
+                } ?: active.takeIf { it.height == mh }
+                MediaSelection.effectiveResolutionTier(matched?.width, mh) ?: mh
+            }
+            val currentCeil = manualTier
                 ?: listOfNotNull(state.activeTrackHeight, state.autoMaxHeightCeiling).minOrNull()
                 ?: availableHeights.firstOrNull()
                 ?: 1080
-            val nextCeil = if (availableHeights.isNotEmpty()) {
-                val below = availableHeights.filter { it < currentCeil }
-                if (currentCeil > 480) {
-                    below.firstOrNull { it in 361..480 } ?: below.firstOrNull()
-                } else {
-                    below.firstOrNull()
+            val nextCeil = when {
+                dashExplicitlyHasNoSupportedMatch -> null
+                availableHeights.isNotEmpty() -> {
+                    val below = availableHeights.filter { it < currentCeil }
+                    if (currentCeil > 480) {
+                        below.firstOrNull { it in 361..480 } ?: below.firstOrNull()
+                    } else {
+                        below.firstOrNull()
+                    }
                 }
-            } else {
-                when {
+                else -> when {
                     currentCeil > 480 -> 480
                     currentCeil > 360 -> 360
                     currentCeil > 240 -> 240
@@ -717,8 +748,8 @@ class PlayerViewModel(
                     cur.copy(
                         selectedQualityHeight = null,
                         autoMaxHeightCeiling = nextCeil,
-                        feedbackMessage = if (manualHeight != null) {
-                            "${manualHeight}p stalled repeatedly — adapting to ${nextCeil}p"
+                        feedbackMessage = if (manualTier != null) {
+                            "${manualTier}p stalled repeatedly — adapting to ${nextCeil}p"
                         } else {
                             "Slow connection: adapting quality to ${nextCeil}p"
                         }

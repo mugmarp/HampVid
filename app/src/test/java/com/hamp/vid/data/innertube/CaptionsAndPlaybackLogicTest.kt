@@ -840,6 +840,27 @@ class CaptionsAndPlaybackLogicTest {
         assertTrue(keyA != keyOtherVideo)
         assertTrue(keyA != keyDiffItag)
 
+        // Multi-language dubbed audio tracks differing only by xtags must not collide
+        val audioOrigSpec = androidx.media3.datasource.DataSpec.Builder()
+            .setUri("https://rr1---sn-abc.googlevideo.com/videoplayback?itag=140&lmt=170000&clen=1200000&xtags=acont%3Doriginal")
+            .build()
+        val audioDubSpec = androidx.media3.datasource.DataSpec.Builder()
+            .setUri("https://rr1---sn-abc.googlevideo.com/videoplayback?itag=140&lmt=170000&clen=1200000&xtags=acont%3Ddubbed")
+            .build()
+        assertTrue(
+            com.hamp.vid.data.cache.MediaPlaybackCache.buildCacheKey("vid1", audioOrigSpec) !=
+                com.hamp.vid.data.cache.MediaPlaybackCache.buildCacheKey("vid1", audioDubSpec)
+        )
+
+        // Missing both lmt and clen falls back to full URI key rather than collapsing
+        val metadataLightSpec = androidx.media3.datasource.DataSpec.Builder()
+            .setUri("https://rr1---sn-abc.googlevideo.com/videoplayback?itag=136&expire=111")
+            .build()
+        assertEquals(
+            metadataLightSpec.uri.toString(),
+            com.hamp.vid.data.cache.MediaPlaybackCache.buildCacheKey("vid1", metadataLightSpec)
+        )
+
         val liveSpec = androidx.media3.datasource.DataSpec.Builder()
             .setUri("https://rr1---sn-abc.googlevideo.com/videoplayback/sq/42?itag=136&source=yt_live_broadcast")
             .build()
@@ -864,6 +885,11 @@ class CaptionsAndPlaybackLogicTest {
         assertFalse(com.hamp.vid.data.cache.MediaPlaybackCache.isCacheableSource(hlsSource, offlineOnly = false, isLiveStream = false))
         assertFalse(com.hamp.vid.data.cache.MediaPlaybackCache.isCacheableSource(offlineSource, offlineOnly = false, isLiveStream = false))
         assertFalse(com.hamp.vid.data.cache.MediaPlaybackCache.isCacheableSource(dashSource, offlineOnly = true, isLiveStream = false))
+
+        val context = androidx.test.core.app.ApplicationProvider.getApplicationContext<android.content.Context>()
+        val bm1 = com.hamp.vid.data.cache.MediaPlaybackCache.getBandwidthMeter(context, 2_500_000L)
+        val bm2 = com.hamp.vid.data.cache.MediaPlaybackCache.getBandwidthMeter(context, 500_000L)
+        assertTrue(bm1 === bm2)
     }
 
     @Test
@@ -878,6 +904,133 @@ class CaptionsAndPlaybackLogicTest {
         assertEquals(20_000, stream.readTimeoutMillis)
         assertEquals(0, stream.callTimeoutMillis)
         assertTrue(stream.retryOnConnectionFailure)
+    }
+
+    @Test
+    fun `Portrait videos normalize short-edge tier on step-down and compatibility fallback keeps AVC DASH`() {
+        assertEquals(720, com.hamp.vid.domain.MediaSelection.effectiveResolutionTier(720, 1280))
+        assertEquals(480, com.hamp.vid.domain.MediaSelection.effectiveResolutionTier(854, 480))
+        assertEquals(360, com.hamp.vid.domain.MediaSelection.effectiveResolutionTier(null, 360))
+
+        val context = androidx.test.core.app.ApplicationProvider.getApplicationContext<android.content.Context>()
+        val db = androidx.room.Room.inMemoryDatabaseBuilder(context, com.hamp.vid.data.db.HampVidDatabase::class.java)
+            .allowMainThreadQueries()
+            .build()
+        try {
+            val innerTube = InnerTubeClient()
+            val ytRepo = com.hamp.vid.data.YouTubeRepository(innerTube)
+            val libRepo = com.hamp.vid.data.db.LibraryRepository(db.hampVidDao())
+            val dlRepo = com.hamp.vid.data.download.DownloadRepository(context, ytRepo)
+            val authMgr = com.hamp.vid.data.account.GoogleAuthManager(
+                context,
+                com.hamp.vid.data.account.YouTubeAccountApi(innerTube.httpClient)
+            )
+            val syncRepo = com.hamp.vid.data.account.YouTubeSyncRepository(
+                authMgr,
+                com.hamp.vid.data.account.YouTubeAccountApi(innerTube.httpClient),
+                libRepo
+            )
+            val vm = com.hamp.vid.ui.player.PlayerViewModel(
+                videoId = "bad_id",
+                initialTitle = "Portrait Short",
+                initialChannel = "Ch",
+                initialThumbnail = "",
+                localUri = null,
+                youTubeRepository = ytRepo,
+                libraryRepository = libRepo,
+                downloadRepository = dlRepo,
+                youTubeSyncRepository = syncRepo
+            )
+            val future = System.currentTimeMillis() + 600_000L
+            val portrait720 = com.hamp.vid.domain.PlaybackSource(
+                uri = "https://cdn.example.com/p720.mp4",
+                contentType = com.hamp.vid.domain.ContentType.ADAPTIVE_VIDEO,
+                qualityLabel = "720p",
+                formatId = "136",
+                mimeType = "video/mp4",
+                codecs = listOf("avc1.4d401f"),
+                container = com.hamp.vid.domain.MediaContainer.MP4,
+                expiresAt = future,
+                bitrate = 1_500_000L,
+                width = 720,
+                height = 1280,
+                initRange = "0-740",
+                indexRange = "741-1200",
+                approxDurationMs = 45_000L
+            )
+            val portrait480 = portrait720.copy(
+                uri = "https://cdn.example.com/p480.mp4",
+                qualityLabel = "480p",
+                formatId = "135",
+                bitrate = 750_000L,
+                width = 480,
+                height = 854
+            )
+            val portrait360 = portrait720.copy(
+                uri = "https://cdn.example.com/p360.mp4",
+                qualityLabel = "360p",
+                formatId = "134",
+                bitrate = 400_000L,
+                width = 360,
+                height = 640
+            )
+            val a128 = com.hamp.vid.domain.PlaybackSource(
+                uri = "https://cdn.example.com/a128.m4a",
+                contentType = com.hamp.vid.domain.ContentType.AUDIO,
+                qualityLabel = "AUDIO",
+                formatId = "140",
+                mimeType = "audio/mp4",
+                codecs = listOf("mp4a.40.2"),
+                container = com.hamp.vid.domain.MediaContainer.MP4,
+                expiresAt = future,
+                bitrate = 128_000L,
+                initRange = "0-630",
+                indexRange = "631-900",
+                approxDurationMs = 45_000L
+            )
+            val prog360 = portrait360.copy(
+                uri = "https://cdn.example.com/prog360.mp4",
+                contentType = com.hamp.vid.domain.ContentType.PROGRESSIVE,
+                initRange = null,
+                indexRange = null
+            )
+            vm.seedDetailsForTest(
+                com.hamp.vid.domain.LiveVideoDetails(
+                    id = "dQw4w9WgXcQ",
+                    title = "Portrait Short",
+                    description = "",
+                    channel = "Ch",
+                    channelId = "UC123",
+                    publishedAt = "",
+                    thumbnail = "",
+                    watchUrl = "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+                    views = "100",
+                    likes = "10",
+                    duration = "0:45",
+                    durationSeconds = 45,
+                    nativePlaybackCandidates = listOf(portrait720, portrait480, portrait360, a128, prog360),
+                    captionTracks = emptyList(),
+                    livestream = false,
+                    liveState = LiveState.VOD
+                )
+            )
+            vm.onAvailableVideoTracksChanged(listOf(1280, 854, 640))
+            vm.onActiveVideoTrackChanged(720)
+            assertEquals("Auto · 720p", vm.uiState.value.qualityBadgeLabel)
+
+            // Stall step-down uses normalized short-edge tiers -> 480p instead of raw 640p
+            assertTrue(vm.onPlaybackStalled())
+            assertEquals(480, vm.uiState.value.autoMaxHeightCeiling)
+
+            // First compatibility renderer switch keeps adaptive AVC DASH capped <= 720p; second drops to non-DASH
+            assertTrue(vm.switchToSafeAvcFallback(alreadyUsingCompatibilityRenderer = false))
+            assertEquals(com.hamp.vid.domain.ContentType.DASH, vm.uiState.value.activeSource?.contentType)
+            assertTrue((vm.uiState.value.autoMaxHeightCeiling ?: 0) <= 720)
+            assertTrue(vm.switchToSafeAvcFallback(alreadyUsingCompatibilityRenderer = true))
+            assertTrue(vm.uiState.value.activeSource?.contentType != com.hamp.vid.domain.ContentType.DASH)
+        } finally {
+            db.close()
+        }
     }
 }
 

@@ -135,7 +135,6 @@ import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.source.MergingMediaSource
 import androidx.media3.exoplayer.trackselection.AdaptiveTrackSelection
 import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
-import androidx.media3.exoplayer.upstream.DefaultBandwidthMeter
 import androidx.media3.session.MediaSession
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
@@ -290,11 +289,18 @@ fun PlayerScreen(
                 .build()
             parameters = initParams
         }
-        val bandwidthMeter = DefaultBandwidthMeter.Builder(context)
-            .setInitialBitrateEstimate(viewModel.uiState.value.initialBitrateEstimateBps)
-            .build()
+        val bandwidthMeter = MediaPlaybackCache.getBandwidthMeter(
+            context = context,
+            initialBitrateEstimateBps = viewModel.uiState.value.initialBitrateEstimateBps
+        )
+        val maxBufferMs = if (!state.offlineOnly && viewModel.uiState.value.maxAudioBitrateBps <= 135_000L) {
+            25_000
+        } else {
+            50_000
+        }
         val loadControl = DefaultLoadControl.Builder()
-            .setBufferDurationsMs(15_000, 50_000, 2_000, 4_000)
+            .setBufferDurationsMs(15_000, maxBufferMs, 2_000, 4_000)
+            .setBackBuffer(15_000, /* retainBackBufferFromKeyframe = */ true)
             .setPrioritizeTimeOverSizeThresholds(true)
             .build()
         val player = ExoPlayer.Builder(context, renderersFactory)
@@ -410,14 +416,17 @@ fun PlayerScreen(
 
             override fun onTracksChanged(tracks: Tracks) {
                 val videoGroups = tracks.groups.filter { it.type == C.TRACK_TYPE_VIDEO }
-                val activeHeight = videoGroups
+                val activeFormat = videoGroups
                     .firstOrNull { it.isSelected }
                     ?.let { grp ->
                         (0 until grp.length)
                             .firstOrNull { grp.isTrackSelected(it) }
-                            ?.let { idx -> grp.getTrackFormat(idx).height }
+                            ?.let { idx -> grp.getTrackFormat(idx) }
                     }
-                    ?.takeIf { it > 0 }
+                val activeHeight = MediaSelection.effectiveResolutionTier(
+                    width = activeFormat?.width,
+                    height = activeFormat?.height
+                )
                 val supportedHeights = videoGroups.flatMap { grp ->
                     (0 until grp.length).mapNotNull { idx ->
                         if (grp.isTrackSupported(idx)) grp.getTrackFormat(idx).height.takeIf { it > 0 } else null
@@ -471,7 +480,7 @@ fun PlayerScreen(
                 isPlaying = false
                 isBuffering = false
                 if (!useCompatibilityRenderer && isVideoRendererOrCodecError(error, posterVisible)) {
-                    viewModel.switchToSafeAvcFallback()
+                    viewModel.switchToSafeAvcFallback(alreadyUsingCompatibilityRenderer = false)
                     useCompatibilityRenderer = true
                     return
                 }
@@ -636,17 +645,20 @@ fun PlayerScreen(
             okHttpFactory.setDefaultRequestProperties(activeSource.headers)
             activeSource.headers["User-Agent"]?.let { okHttpFactory.setUserAgent(it) }
         }
-        val baseDataSourceFactory = DefaultDataSource.Factory(context, okHttpFactory)
         val playbackCache = if (MediaPlaybackCache.isCacheableSource(activeSource, state.offlineOnly, isLiveStream)) {
             withContext(Dispatchers.IO) { MediaPlaybackCache.getCache(context) }
         } else {
             null
         }
-        val dataSourceFactory = MediaPlaybackCache.wrapDataSourceFactory(
-            upstreamFactory = baseDataSourceFactory,
-            videoId = state.videoId,
-            cache = playbackCache
-        )
+        val dataSourceFactory = if (playbackCache != null) {
+            MediaPlaybackCache.wrapDataSourceFactory(
+                upstreamFactory = okHttpFactory,
+                videoId = state.videoId,
+                cache = playbackCache
+            )
+        } else {
+            DefaultDataSource.Factory(context, okHttpFactory)
+        }
 
         val artwork = state.thumbnail.takeIf { it.isNotBlank() }?.let { runCatching { it.toUri() }.getOrNull() }
         val metadata = MediaMetadata.Builder()
@@ -704,11 +716,15 @@ fun PlayerScreen(
                 val audioHttp = OkHttpDataSource.Factory(viewModel.streamingHttpClient as okhttp3.Call.Factory)
                     .setDefaultRequestProperties(activeSource.audioHeaders)
                 activeSource.audioHeaders["User-Agent"]?.let { audioHttp.setUserAgent(it) }
-                MediaPlaybackCache.wrapDataSourceFactory(
-                    upstreamFactory = DefaultDataSource.Factory(context, audioHttp),
-                    videoId = state.videoId,
-                    cache = playbackCache
-                )
+                if (playbackCache != null) {
+                    MediaPlaybackCache.wrapDataSourceFactory(
+                        upstreamFactory = audioHttp,
+                        videoId = state.videoId,
+                        cache = playbackCache
+                    )
+                } else {
+                    DefaultDataSource.Factory(context, audioHttp)
+                }
             } else {
                 dataSourceFactory
             }

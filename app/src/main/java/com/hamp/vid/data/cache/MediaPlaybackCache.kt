@@ -11,6 +11,7 @@ import androidx.media3.datasource.cache.CacheDataSource
 import androidx.media3.datasource.cache.CacheKeyFactory
 import androidx.media3.datasource.cache.LeastRecentlyUsedCacheEvictor
 import androidx.media3.datasource.cache.SimpleCache
+import androidx.media3.exoplayer.upstream.DefaultBandwidthMeter
 import com.hamp.vid.domain.ContentType
 import com.hamp.vid.domain.PlaybackSource
 import java.io.File
@@ -22,9 +23,29 @@ object MediaPlaybackCache {
     private const val CACHE_FRAGMENT_BYTES = 2L * 1024L * 1024L
 
     private val lock = Any()
+    private val bandwidthLock = Any()
 
     @Volatile
     private var simpleCache: SimpleCache? = null
+
+    @Volatile
+    private var sharedBandwidthMeter: DefaultBandwidthMeter? = null
+
+    fun getBandwidthMeter(
+        context: Context,
+        initialBitrateEstimateBps: Long
+    ): DefaultBandwidthMeter {
+        sharedBandwidthMeter?.let { return it }
+        return synchronized(bandwidthLock) {
+            sharedBandwidthMeter ?: DefaultBandwidthMeter.Builder(context.applicationContext)
+                .setInitialBitrateEstimate(initialBitrateEstimateBps.coerceAtLeast(100_000L))
+                .setResetOnNetworkTypeChange(true)
+                .build()
+                .also { created ->
+                    sharedBandwidthMeter = created
+                }
+        }
+    }
 
     fun getCache(context: Context): SimpleCache? {
         simpleCache?.let { return it }
@@ -103,7 +124,11 @@ object MediaPlaybackCache {
         if (itag != null && ("googlevideo.com" in host || path.contains("videoplayback", ignoreCase = true))) {
             val lmt = uri.getQueryParameter("lmt").orEmpty()
             val clen = uri.getQueryParameter("clen").orEmpty()
-            return "yt:$videoId:itag=$itag:lmt=$lmt:clen=$clen"
+            if (lmt.isNotEmpty() || clen.isNotEmpty()) {
+                val xtags = uri.getQueryParameter("xtags").orEmpty()
+                val xtagsSuffix = if (xtags.isNotEmpty()) ":xtags=$xtags" else ""
+                return "yt:$videoId:itag=$itag:lmt=$lmt:clen=$clen$xtagsSuffix"
+            }
         }
 
         return CacheKeyFactory.DEFAULT.buildCacheKey(dataSpec)

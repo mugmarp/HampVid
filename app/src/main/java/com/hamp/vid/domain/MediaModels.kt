@@ -168,6 +168,12 @@ object MediaSelection {
         }
     }
 
+    fun effectiveResolutionTier(width: Int?, height: Int?): Int? {
+        val h = height?.takeIf { it > 0 } ?: return null
+        val w = width?.takeIf { it > 0 } ?: return h
+        return minOf(w, h)
+    }
+
     private fun isMp4Container(source: PlaybackSource): Boolean {
         val mime = source.mimeType?.substringBefore(';')?.trim()?.lowercase()
         return source.container == MediaContainer.MP4 ||
