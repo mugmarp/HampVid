@@ -5,31 +5,22 @@ import android.content.Context
 import android.content.ContextWrapper
 import android.content.pm.ActivityInfo
 import android.media.AudioManager
+import android.os.SystemClock
 import android.view.LayoutInflater
 import android.view.ViewGroup
 import android.view.WindowManager
 import android.widget.FrameLayout
 import androidx.activity.compose.BackHandler
 import androidx.annotation.OptIn
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.gestures.detectVerticalDragGestures
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.aspectRatio
-import androidx.compose.foundation.layout.displayCutoutPadding
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -37,43 +28,21 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.FastForward
-import androidx.compose.material.icons.filled.FastRewind
-import androidx.compose.material.icons.filled.KeyboardArrowDown
-import androidx.compose.material.icons.filled.Pause
-import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material.icons.outlined.AspectRatio
-import androidx.compose.material.icons.outlined.BrightnessHigh
-import androidx.compose.material.icons.outlined.Fullscreen
-import androidx.compose.material.icons.outlined.FullscreenExit
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
-import androidx.compose.material3.Text
-import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Immutable
@@ -85,25 +54,16 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.net.toUri
 import androidx.core.view.WindowCompat
@@ -121,6 +81,7 @@ import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.Tracks
+import androidx.media3.common.VideoSize
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.okhttp.OkHttpDataSource
@@ -150,8 +111,8 @@ import com.hamp.vid.domain.PlaybackSource
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlin.math.roundToInt
 
 @OptIn(UnstableApi::class)
 private class PlayerBundle(
@@ -160,22 +121,25 @@ private class PlayerBundle(
 )
 
 @Immutable
-private data class VideoContainerProps(
+internal data class VideoContainerProps(
     val state: PlayerUiState,
     val activeSource: PlaybackSource?,
     val exoPlayer: ExoPlayer?,
     val useCompatibilityRenderer: Boolean,
     val activity: Activity?,
-    val audioManager: AudioManager?,
     val posterVisible: Boolean,
     val showControls: Boolean,
     val isPlaying: Boolean,
     val isBuffering: Boolean,
+    val isSeekable: Boolean,
     val displayedPositionMs: Long,
     val durationMs: Long,
     val brightness: Float,
+    val brightnessOverrideApplied: Boolean,
     val captionText: String,
-    val hudOverlay: Pair<ImageVector, String>?,
+    val verticalGauge: VerticalGaugeHud?,
+    val toastHud: ToastHud?,
+    val seekBurst: SeekBurstState?,
     val onToggleControls: () -> Unit,
     val onBackOrExitFullscreen: () -> Unit,
     val onToggleAspectRatio: () -> Unit,
@@ -189,6 +153,7 @@ private data class VideoContainerProps(
     val onSeekBy: (Long) -> Unit,
     val onScrubChange: (Long) -> Unit,
     val onScrubFinish: () -> Unit,
+    val onDragStartBrightness: () -> Unit,
     val onAdjustBrightness: (Float) -> Unit,
     val onSyncVolumeStart: () -> Unit,
     val onAdjustVolume: (Float) -> Unit
@@ -217,17 +182,19 @@ fun PlayerScreen(
         context.applicationContext.getSystemService(AudioManager::class.java)
     }
     val snackbarHostState = remember { SnackbarHostState() }
-    val scope = rememberCoroutineScope()
 
     var useCompatibilityRenderer by remember(state.videoId) { mutableStateOf(false) }
     var isPlaying by remember { mutableStateOf(false) }
     var isBuffering by remember { mutableStateOf(false) }
     var currentPositionMs by remember { mutableLongStateOf(viewModel.savedPositionMs) }
     var durationMs by remember { mutableLongStateOf(0L) }
+    var videoWidth by remember(state.videoId) { mutableIntStateOf(0) }
+    var videoHeight by remember(state.videoId) { mutableIntStateOf(0) }
     var isScrubbing by remember { mutableStateOf(false) }
     var scrubPositionMs by remember { mutableLongStateOf(0L) }
     var posterVisible by remember { mutableStateOf(true) }
     var showControls by remember { mutableStateOf(true) }
+    var controlsInteractionToken by remember { mutableIntStateOf(0) }
     var shouldAutoPlay by remember { mutableStateOf(viewModel.savedAutoPlay) }
     var pausedByLifecycle by remember { mutableStateOf(false) }
     var pendingRestorePositionMs by remember { mutableLongStateOf(viewModel.savedPositionMs) }
@@ -324,17 +291,30 @@ fun PlayerScreen(
     val currentOfflineOnly by rememberUpdatedState(state.offlineOnly)
     val currentShouldAutoPlay by rememberUpdatedState(shouldAutoPlay)
 
+    var brightnessOverrideApplied by remember(activity) {
+        val current = activity?.window?.attributes?.screenBrightness
+        mutableStateOf(current != null && current >= 0f)
+    }
     var brightness by remember(activity) {
         val current = activity?.window?.attributes?.screenBrightness
-        mutableFloatStateOf(if (current != null && current >= 0f) current.coerceIn(0.05f, 1.0f) else 0.7f)
+        val initial = if (current != null && current >= 0f) {
+            current.coerceIn(PlayerGestureMath.MIN_BRIGHTNESS, PlayerGestureMath.MAX_BRIGHTNESS)
+        } else {
+            readSystemScreenBrightnessFraction(context)
+        }
+        mutableFloatStateOf(initial)
     }
-    var volume by remember(audioManager) {
+    var dragVolumeFraction by remember(audioManager) {
         val maxVol = audioManager?.getStreamMaxVolume(AudioManager.STREAM_MUSIC)?.coerceAtLeast(1) ?: 15
         val curVol = audioManager?.getStreamVolume(AudioManager.STREAM_MUSIC) ?: maxVol
         mutableFloatStateOf((curVol.toFloat() / maxVol.toFloat()).coerceIn(0f, 1f))
     }
-    var hudOverlay by remember { mutableStateOf<Pair<ImageVector, String>?>(null) }
+    var lastAppliedVolumeStep by remember { mutableIntStateOf(-1) }
+    var verticalGauge by remember { mutableStateOf<VerticalGaugeHud?>(null) }
+    var toastHud by remember { mutableStateOf<ToastHud?>(null) }
+    var seekBurst by remember { mutableStateOf<SeekBurstState?>(null) }
     var hudToken by remember { mutableIntStateOf(0) }
+    var gaugeToken by remember { mutableIntStateOf(0) }
     var descriptionExpanded by remember { mutableStateOf(false) }
 
     var showDownloadSheet by remember { mutableStateOf(false) }
@@ -345,12 +325,28 @@ fun PlayerScreen(
     var showPlaylistSheet by remember { mutableStateOf(false) }
     var showNativeDiagnostics by remember { mutableStateOf(false) }
 
-    fun triggerHud(icon: ImageVector, label: String) {
-        val token = ++hudToken
-        hudOverlay = icon to label
-        scope.launch {
-            delay(1100L)
-            if (hudToken == token) hudOverlay = null
+    fun triggerToast(icon: ImageVector, label: String) {
+        toastHud = ToastHud(icon = icon, label = label, token = ++hudToken)
+    }
+
+    LaunchedEffect(toastHud?.token) {
+        if (toastHud != null) {
+            delay(1200L)
+            toastHud = null
+        }
+    }
+
+    LaunchedEffect(verticalGauge?.token) {
+        if (verticalGauge != null) {
+            delay(950L)
+            verticalGauge = null
+        }
+    }
+
+    LaunchedEffect(seekBurst?.token) {
+        if (seekBurst != null) {
+            delay(PlayerGestureMath.DEFAULT_BURST_WINDOW_MS)
+            seekBurst = null
         }
     }
 
@@ -373,12 +369,16 @@ fun PlayerScreen(
         }
     }
 
-    // Sync fullscreen orientation and system bars
-    DisposableEffect(activity, state.isFullscreen) {
+    // Sync fullscreen orientation (respecting portrait 9:16 vs landscape 16:9 videos) and system bars
+    DisposableEffect(activity, state.isFullscreen, videoWidth, videoHeight) {
         val window = activity?.window
         val insetsController = window?.let { WindowCompat.getInsetsController(it, it.decorView) }
         if (state.isFullscreen && activity != null && insetsController != null) {
-            activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+            activity.requestedOrientation = if (PlayerGestureMath.shouldLockPortraitForFullscreen(videoWidth, videoHeight)) {
+                ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
+            } else {
+                ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+            }
             insetsController.systemBarsBehavior =
                 WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
             insetsController.hide(WindowInsetsCompat.Type.systemBars())
@@ -414,6 +414,13 @@ fun PlayerScreen(
                 posterVisible = false
             }
 
+            override fun onVideoSizeChanged(videoSize: VideoSize) {
+                if (videoSize.width > 0 && videoSize.height > 0) {
+                    videoWidth = videoSize.width
+                    videoHeight = videoSize.height
+                }
+            }
+
             override fun onTracksChanged(tracks: Tracks) {
                 val videoGroups = tracks.groups.filter { it.type == C.TRACK_TYPE_VIDEO }
                 val activeFormat = videoGroups
@@ -423,6 +430,10 @@ fun PlayerScreen(
                             .firstOrNull { grp.isTrackSelected(it) }
                             ?.let { idx -> grp.getTrackFormat(idx) }
                     }
+                if (videoWidth <= 0 && activeFormat != null && activeFormat.width > 0 && activeFormat.height > 0) {
+                    videoWidth = activeFormat.width
+                    videoHeight = activeFormat.height
+                }
                 val activeHeight = MediaSelection.effectiveResolutionTier(
                     width = activeFormat?.width,
                     height = activeFormat?.height
@@ -442,13 +453,17 @@ fun PlayerScreen(
                 newPosition: Player.PositionInfo,
                 reason: Int
             ) {
-                if (!currentIsScrubbing) {
+                if (!currentIsScrubbing && seekBurst == null) {
                     currentPositionMs = newPosition.positionMs.coerceAtLeast(0L)
                 }
             }
 
             override fun onPlaybackStateChanged(playbackState: Int) {
                 isBuffering = playbackState == Player.STATE_BUFFERING
+                if (playbackState == Player.STATE_ENDED) {
+                    seekBurst = null
+                    showControls = true
+                }
                 if (playbackState == Player.STATE_READY) {
                     val rawDuration = player.duration
                     durationMs = if (rawDuration != C.TIME_UNSET && rawDuration > 0L) rawDuration else 0L
@@ -463,7 +478,7 @@ fun PlayerScreen(
                         restorePending = false
                     } else {
                         if (restorePending) restorePending = false
-                        if (!currentIsScrubbing) {
+                        if (!currentIsScrubbing && seekBurst == null) {
                             currentPositionMs = player.currentPosition.coerceAtLeast(0L)
                         }
                     }
@@ -900,7 +915,7 @@ fun PlayerScreen(
             val pos = player.currentPosition.coerceAtLeast(0L)
             val rawDur = player.duration
             val dur = if (rawDur != C.TIME_UNSET && rawDur > 0L) rawDur else 0L
-            if (!isScrubbing) {
+            if (!isScrubbing && seekBurst == null) {
                 currentPositionMs = pos
             }
             if (dur > 0L) {
@@ -913,10 +928,17 @@ fun PlayerScreen(
         }
     }
 
-    // Auto-hide controls after 3s while playing and not scrubbing
-    LaunchedEffect(showControls, isPlaying, isScrubbing) {
-        if (showControls && isPlaying && !isScrubbing) {
-            delay(3000L)
+    val anyModalOpen = showDownloadSheet ||
+        showDownloadedOptionsDialog ||
+        showSpeedSheet ||
+        showCaptionsSheet ||
+        showQualitySheet ||
+        showPlaylistSheet
+
+    // Auto-hide controls after 3.2s of inactivity while playing, not scrubbing, and no modal sheet open
+    LaunchedEffect(showControls, isPlaying, isScrubbing, anyModalOpen, controlsInteractionToken) {
+        if (showControls && isPlaying && !isScrubbing && !anyModalOpen) {
+            delay(3200L)
             showControls = false
         }
     }
@@ -944,7 +966,7 @@ fun PlayerScreen(
 
     val subscribeClick = {
         val subbed = viewModel.toggleSubscription()
-        triggerHud(
+        triggerToast(
             Icons.Filled.CheckCircle,
             if (subbed) "Subscribed to ${state.channel}" else "Unsubscribed"
         )
@@ -953,103 +975,165 @@ fun PlayerScreen(
         if (isDownloaded) showDownloadedOptionsDialog = true else showDownloadSheet = true
     }
 
+    val isLiveStream = state.details?.liveState == LiveState.LIVE || state.details?.livestream == true
+    val isSeekable = exoPlayer != null && (!isLiveStream || durationMs > 0L)
+    val isPortraitVideo = PlayerGestureMath.isPortraitVideo(videoWidth, videoHeight)
+
     val videoProps = VideoContainerProps(
         state = state,
         activeSource = activeSource,
         exoPlayer = exoPlayer,
         useCompatibilityRenderer = useCompatibilityRenderer,
         activity = activity,
-        audioManager = audioManager,
         posterVisible = posterVisible,
         showControls = showControls,
         isPlaying = isPlaying,
         isBuffering = isBuffering,
+        isSeekable = isSeekable,
         displayedPositionMs = displayedPositionMs,
         durationMs = durationMs,
         brightness = brightness,
+        brightnessOverrideApplied = brightnessOverrideApplied,
         captionText = captionText,
-        hudOverlay = hudOverlay,
-        onToggleControls = { showControls = !showControls },
+        verticalGauge = verticalGauge,
+        toastHud = toastHud,
+        seekBurst = seekBurst,
+        onToggleControls = {
+            showControls = !showControls
+            if (showControls) controlsInteractionToken++
+        },
         onBackOrExitFullscreen = {
+            controlsInteractionToken++
             if (state.isFullscreen) viewModel.setFullscreen(false) else onBack()
         },
         onToggleAspectRatio = {
+            controlsInteractionToken++
             val nextFill = viewModel.toggleFillScreen()
-            triggerHud(
+            triggerToast(
                 Icons.Outlined.AspectRatio,
                 if (nextFill) "Fill screen" else "Fit to screen"
             )
         },
-        onToggleFullscreen = { viewModel.toggleFullscreen() },
-        onOpenCaptions = { showCaptionsSheet = true },
-        onOpenSpeed = { showSpeedSheet = true },
-        onOpenQuality = { showQualitySheet = true },
+        onToggleFullscreen = {
+            controlsInteractionToken++
+            viewModel.toggleFullscreen()
+        },
+        onOpenCaptions = {
+            controlsInteractionToken++
+            showCaptionsSheet = true
+        },
+        onOpenSpeed = {
+            controlsInteractionToken++
+            showSpeedSheet = true
+        },
+        onOpenQuality = {
+            controlsInteractionToken++
+            showQualitySheet = true
+        },
         onPlayOnline = onPlayOnline,
         onRetryDetails = {
+            controlsInteractionToken++
             shouldAutoPlay = true
             exoPlayer?.playWhenReady = true
             viewModel.retryDetails()
         },
         onPlayPause = {
             val player = exoPlayer ?: return@VideoContainerProps
+            controlsInteractionToken++
             if (player.isPlaying) {
                 shouldAutoPlay = false
                 player.pause()
             } else {
+                if (player.playbackState == Player.STATE_ENDED) {
+                    player.seekTo(0L)
+                    currentPositionMs = 0L
+                }
                 shouldAutoPlay = true
                 player.play()
             }
         },
         onSeekBy = { deltaMs ->
             val player = exoPlayer ?: return@VideoContainerProps
-            val cur = player.currentPosition.coerceAtLeast(0L)
-            val maxDur = player.duration.takeIf { it > 0L } ?: Long.MAX_VALUE
-            val nextPos = (cur + deltaMs).coerceIn(0L, maxDur)
-            player.seekTo(nextPos)
-            currentPositionMs = nextPos
-            if (deltaMs < 0) {
-                triggerHud(Icons.Filled.FastRewind, "-10s")
-            } else {
-                triggerHud(Icons.Filled.FastForward, "+10s")
-            }
+            if (isLiveStream && durationMs <= 0L) return@VideoContainerProps
+            if (showControls) controlsInteractionToken++
+            val maxDur = player.duration.takeIf { it > 0L } ?: durationMs.takeIf { it > 0L } ?: Long.MAX_VALUE
+            val nextBurst = PlayerGestureMath.accumulateSeekBurst(
+                previous = seekBurst,
+                deltaMs = deltaMs,
+                livePlayerPosMs = player.currentPosition.coerceAtLeast(0L),
+                maxDurationMs = maxDur,
+                nowMs = SystemClock.uptimeMillis()
+            )
+            seekBurst = nextBurst
+            currentPositionMs = nextBurst.targetPositionMs
+            player.seekTo(nextBurst.targetPositionMs)
         },
         onScrubChange = { target ->
             isScrubbing = true
             scrubPositionMs = target
         },
         onScrubFinish = {
+            controlsInteractionToken++
             exoPlayer?.seekTo(scrubPositionMs)
             currentPositionMs = scrubPositionMs
             isScrubbing = false
         },
+        onDragStartBrightness = {
+            if (!brightnessOverrideApplied) {
+                val windowCurrent = activity?.window?.attributes?.screenBrightness
+                brightness = if (windowCurrent != null && windowCurrent >= 0f) {
+                    windowCurrent.coerceIn(PlayerGestureMath.MIN_BRIGHTNESS, PlayerGestureMath.MAX_BRIGHTNESS)
+                } else {
+                    readSystemScreenBrightnessFraction(context)
+                }
+            }
+        },
         onAdjustBrightness = { delta ->
-            brightness = (brightness + delta).coerceIn(0.05f, 1.0f)
+            val next = PlayerGestureMath.applyBrightnessDelta(brightness, delta)
+            brightness = next
+            brightnessOverrideApplied = true
             activity?.window?.let { win ->
                 val attrs = win.attributes
-                attrs.screenBrightness = brightness
+                attrs.screenBrightness = next
                 win.attributes = attrs
             }
-            triggerHud(
-                Icons.Outlined.BrightnessHigh,
-                "Brightness: ${Math.round(brightness * 100)}%"
+            val pct = (next * 100f).roundToInt().coerceIn(2, 100)
+            verticalGauge = VerticalGaugeHud(
+                mode = PlayerDragMode.BRIGHTNESS,
+                fraction = next,
+                displayPercent = pct,
+                label = "${pct}%",
+                token = ++gaugeToken
             )
         },
         onSyncVolumeStart = {
             audioManager?.let { am ->
                 val maxVol = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
-                volume = (am.getStreamVolume(AudioManager.STREAM_MUSIC).toFloat() / maxVol.toFloat()).coerceIn(0f, 1f)
+                val curStep = am.getStreamVolume(AudioManager.STREAM_MUSIC).coerceIn(0, maxVol)
+                lastAppliedVolumeStep = curStep
+                dragVolumeFraction = curStep.toFloat() / maxVol.toFloat()
             }
         },
         onAdjustVolume = { delta ->
-            volume = (volume + delta).coerceIn(0f, 1f)
-            audioManager?.let { am ->
-                val maxVol = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
-                val targetVol = Math.round(volume * maxVol).coerceIn(0, maxVol)
-                am.setStreamVolume(AudioManager.STREAM_MUSIC, targetVol, 0)
+            val am = audioManager
+            val maxVol = am?.getStreamMaxVolume(AudioManager.STREAM_MUSIC)?.coerceAtLeast(1) ?: 15
+            val (nextFraction, targetStep) = PlayerGestureMath.stepVolumeFraction(
+                currentFraction = dragVolumeFraction,
+                delta = delta,
+                maxSteps = maxVol
+            )
+            dragVolumeFraction = nextFraction
+            if (am != null && targetStep != lastAppliedVolumeStep) {
+                am.setStreamVolume(AudioManager.STREAM_MUSIC, targetStep, 0)
+                lastAppliedVolumeStep = targetStep
             }
-            triggerHud(
-                Icons.AutoMirrored.Filled.VolumeUp,
-                "Volume: ${Math.round(volume * 100)}%"
+            val pct = PlayerGestureMath.syncedVolumePercent(targetStep, maxVol)
+            verticalGauge = VerticalGaugeHud(
+                mode = PlayerDragMode.VOLUME,
+                fraction = targetStep.toFloat() / maxVol.toFloat(),
+                displayPercent = pct,
+                label = if (targetStep == 0) "Mute" else "${pct}%",
+                token = ++gaugeToken
             )
         }
     )
@@ -1069,6 +1153,7 @@ fun PlayerScreen(
         BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
             val isWideLandscape = !state.isFullscreen && maxWidth >= 600.dp && maxWidth > maxHeight
             val wideMaxHeight = maxHeight
+            val isCompactLandscapeHeight = wideMaxHeight < 480.dp
 
             when {
                 state.isFullscreen -> {
@@ -1089,10 +1174,11 @@ fun PlayerScreen(
                     ) {
                         Column(
                             modifier = Modifier
-                                .weight(1.25f)
+                                .weight(if (isCompactLandscapeHeight) 1.15f else 1.25f)
                                 .fillMaxHeight()
-                                .verticalScroll(rememberScrollState())
                         ) {
+                            // Keep video pinned at top of left pane so scrolling title/actions
+                            // or comments on the right never hides the active video.
                             Box(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -1100,29 +1186,38 @@ fun PlayerScreen(
                                     .statusBarsPadding(),
                                 contentAlignment = Alignment.Center
                             ) {
+                                val videoMaxHeightFraction = if (isCompactLandscapeHeight) 0.64f else 0.68f
+                                val ratio = if (isPortraitVideo) 4f / 5f else 16f / 9f
                                 movableVideoSurface(
                                     Modifier
-                                        .heightIn(max = (wideMaxHeight * 0.72f).coerceAtLeast(180.dp))
-                                        .aspectRatio(16f / 9f, matchHeightConstraintsFirst = true),
+                                        .heightIn(max = (wideMaxHeight * videoMaxHeightFraction).coerceAtLeast(180.dp))
+                                        .aspectRatio(ratio, matchHeightConstraintsFirst = true),
                                     videoProps
                                 )
                             }
-                            VideoInfoBlock(
-                                state = state,
-                                isSubscribed = isSubscribed,
-                                onToggleSubscribe = subscribeClick
-                            )
-                            VideoActionsRow(
-                                state = state,
-                                context = context,
-                                isLiked = isLiked,
-                                isSaved = isSaved,
-                                isDownloaded = isDownloaded,
-                                onToggleLike = { viewModel.toggleLike() },
-                                onToggleSave = { viewModel.toggleSave() },
-                                onOpenPlaylistSheet = { showPlaylistSheet = true },
-                                onOpenDownload = downloadClick
-                            )
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .weight(1f)
+                                    .verticalScroll(rememberScrollState())
+                            ) {
+                                VideoInfoBlock(
+                                    state = state,
+                                    isSubscribed = isSubscribed,
+                                    onToggleSubscribe = subscribeClick
+                                )
+                                VideoActionsRow(
+                                    state = state,
+                                    context = context,
+                                    isLiked = isLiked,
+                                    isSaved = isSaved,
+                                    isDownloaded = isDownloaded,
+                                    onToggleLike = { viewModel.toggleLike() },
+                                    onToggleSave = { viewModel.toggleSave() },
+                                    onOpenPlaylistSheet = { showPlaylistSheet = true },
+                                    onOpenDownload = downloadClick
+                                )
+                            }
                         }
                         LazyColumn(
                             modifier = Modifier
@@ -1166,16 +1261,20 @@ fun PlayerScreen(
                                 .statusBarsPadding(),
                             contentAlignment = Alignment.Center
                         ) {
+                            val compactRatio = PlayerGestureMath.compactContainerAspectRatio(videoWidth, videoHeight)
+                            val maxHeightFraction = if (isPortraitVideo) 0.44f else 0.50f
                             movableVideoSurface(
                                 Modifier
                                     .widthIn(max = 920.dp)
-                                    .heightIn(max = (wideMaxHeight * 0.52f).coerceAtLeast(160.dp))
-                                    .aspectRatio(16f / 9f, matchHeightConstraintsFirst = false),
+                                    .heightIn(max = (wideMaxHeight * maxHeightFraction).coerceAtLeast(180.dp))
+                                    .aspectRatio(compactRatio, matchHeightConstraintsFirst = isPortraitVideo),
                                 videoProps
                             )
                         }
                         Box(
-                            modifier = Modifier.fillMaxSize(),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .weight(1f),
                             contentAlignment = Alignment.TopCenter
                         ) {
                             LazyColumn(
@@ -1241,15 +1340,17 @@ fun PlayerScreen(
         showSpeedSheet = showSpeedSheet,
         onDismissSpeedSheet = { showSpeedSheet = false },
         onSelectSpeed = { selectedSpeed ->
+            controlsInteractionToken++
             viewModel.setPlaybackSpeed(selectedSpeed)
             exoPlayer?.setPlaybackSpeed(selectedSpeed)
-            triggerHud(Icons.Filled.FastForward, "${selectedSpeed}× Speed")
+            triggerToast(Icons.Filled.FastForward, "${selectedSpeed}× Speed")
         },
         showCaptionsSheet = showCaptionsSheet,
         onDismissCaptionsSheet = { showCaptionsSheet = false },
         showQualitySheet = showQualitySheet,
         onDismissQualitySheet = { showQualitySheet = false },
         onSelectQualityOption = { option ->
+            controlsInteractionToken++
             val chosen = state.allCandidates.getOrNull(option.candidateIndex)
             val isAdaptiveStay = (activeSource?.contentType == ContentType.DASH ||
                 activeSource?.contentType == ContentType.HLS) &&
@@ -1268,7 +1369,7 @@ fun PlayerScreen(
                 }
             }
             viewModel.selectQualityOption(option)
-            triggerHud(Icons.Filled.Videocam, option.label)
+            triggerToast(Icons.Filled.Videocam, option.label)
         },
         showPlaylistSheet = showPlaylistSheet,
         onDismissPlaylistSheet = { showPlaylistSheet = false },
@@ -1287,12 +1388,11 @@ private fun PlayerVideoContainer(
     val activeSource = props.activeSource
     val exoPlayer = props.exoPlayer
     val activity = props.activity
-    val audioManager = props.audioManager
-    val controlsCutoutPadding = if (state.isFullscreen) Modifier.displayCutoutPadding() else Modifier
 
     BoxWithConstraints(modifier = modifier) {
         val playerWidthPx = constraints.maxWidth.toFloat().coerceAtLeast(1f)
         val playerHeightPx = constraints.maxHeight.toFloat().coerceAtLeast(1f)
+        val isCompactHeight = maxHeight < 270.dp
         val showNativeVideo = exoPlayer != null && activeSource != null && state.playbackError == null
         if (exoPlayer != null && activeSource != null && state.playbackError == null) {
             androidx.compose.runtime.key(props.useCompatibilityRenderer, exoPlayer) {
@@ -1362,7 +1462,7 @@ private fun PlayerVideoContainer(
         )
 
         // Software brightness overlay fallback when no window is attached
-        if (activity == null && props.brightness < 1.0f) {
+        if (activity == null && props.brightnessOverrideApplied && props.brightness < 1.0f) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -1370,390 +1470,43 @@ private fun PlayerVideoContainer(
             )
         }
 
-        // Gesture overlay (double-tap seek + vertical swipe brightness/volume)
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .pointerInput(playerWidthPx, showNativeVideo) {
-                    detectTapGestures(
-                        onTap = { props.onToggleControls() },
-                        onDoubleTap = { offset ->
-                            if (!showNativeVideo) return@detectTapGestures
-                            if (offset.x < playerWidthPx * 0.4f) {
-                                props.onSeekBy(-10_000L)
-                            } else if (offset.x > playerWidthPx * 0.6f) {
-                                props.onSeekBy(10_000L)
-                            }
-                        }
-                    )
-                }
-                .pointerInput(playerWidthPx, playerHeightPx, activity, audioManager) {
-                    var startX = 0f
-                    detectVerticalDragGestures(
-                        onDragStart = { startOffset ->
-                            startX = startOffset.x
-                            props.onSyncVolumeStart()
-                        },
-                        onVerticalDrag = { _, dragAmount ->
-                            val delta = -dragAmount / playerHeightPx
-                            if (startX < playerWidthPx * 0.45f) {
-                                props.onAdjustBrightness(delta)
-                            } else if (startX > playerWidthPx * 0.55f) {
-                                props.onAdjustVolume(delta)
-                            }
-                        }
-                    )
-                }
+        // Unified edge-safe gesture overlay (tap / cumulative double-tap seek / brightness & volume)
+        PlayerGestureSurface(
+            playerWidthPx = playerWidthPx,
+            playerHeightPx = playerHeightPx,
+            showNativeVideo = showNativeVideo,
+            isSeekable = props.isSeekable,
+            onToggleControls = props.onToggleControls,
+            onSeekBy = props.onSeekBy,
+            onDragStartBrightness = props.onDragStartBrightness,
+            onAdjustBrightness = props.onAdjustBrightness,
+            onSyncVolumeStart = props.onSyncVolumeStart,
+            onAdjustVolume = props.onAdjustVolume
         )
 
-        // WebVTT Caption Overlay
-        if (props.captionText.isNotBlank() && showNativeVideo) {
-            Box(
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .padding(
-                        start = 16.dp,
-                        end = 16.dp,
-                        bottom = if (props.showControls) 64.dp else 18.dp
-                    )
-                    .clip(RoundedCornerShape(4.dp))
-                    .background(Color.Black.copy(alpha = 0.8f))
-                    .padding(horizontal = 8.dp, vertical = 3.dp)
-            ) {
-                Text(
-                    text = props.captionText,
-                    color = Color.White,
-                    fontSize = 15.sp,
-                    textAlign = TextAlign.Center
-                )
-            }
-        }
+        // Directional seek ripple overlay on left/right zones (never overlaps center controls)
+        PlayerSeekRippleOverlay(seekBurst = props.seekBurst)
 
-        // HUD Pill (seek, brightness, volume, speed, quality)
-        AnimatedVisibility(
-            visible = props.hudOverlay != null,
-            enter = fadeIn(),
-            exit = fadeOut(),
-            modifier = Modifier.align(Alignment.Center)
-        ) {
-            props.hudOverlay?.let { (icon, label) ->
-                Row(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(24.dp))
-                        .background(Color.Black.copy(alpha = 0.82f))
-                        .border(1.dp, Color.White.copy(alpha = 0.22f), RoundedCornerShape(24.dp))
-                        .padding(horizontal = 16.dp, vertical = 9.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Icon(imageVector = icon, contentDescription = null, tint = Color.White)
-                    Text(
-                        text = label,
-                        color = Color.White,
-                        style = MaterialTheme.typography.titleSmall
-                    )
-                }
-            }
-        }
+        // Vertical brightness / volume gauges on left/right edges (never overlaps center controls)
+        PlayerVerticalGaugeOverlay(
+            gauge = props.verticalGauge,
+            isCompactHeight = isCompactHeight,
+            isFullscreen = state.isFullscreen
+        )
 
-        // Top Player Bar
-        AnimatedVisibility(
-            visible = props.showControls,
-            enter = fadeIn(),
-            exit = fadeOut(),
-            modifier = Modifier.align(Alignment.TopCenter)
-        ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .then(controlsCutoutPadding)
-                    .padding(horizontal = 6.dp, vertical = 6.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                IconButton(
-                    onClick = props.onBackOrExitFullscreen,
-                    modifier = Modifier.testTag("player_back_button")
-                ) {
-                    Icon(
-                        imageVector = Icons.Filled.KeyboardArrowDown,
-                        contentDescription = if (state.isFullscreen) "Exit fullscreen" else "Close player",
-                        tint = Color.White,
-                        modifier = Modifier.size(28.dp)
-                    )
-                }
-                Column(modifier = Modifier.weight(1f).padding(horizontal = 6.dp)) {
-                    Text(
-                        text = state.title,
-                        color = Color.White,
-                        style = MaterialTheme.typography.titleSmall,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    if (state.channel.isNotBlank()) {
-                        Text(
-                            text = state.channel,
-                            color = Color.White.copy(alpha = 0.72f),
-                            style = MaterialTheme.typography.labelMedium,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                }
+        // Top-center compact toast for speed, quality, aspect ratio, or subscription changes
+        PlayerToastOverlay(
+            toast = props.toastHud,
+            topPadding = if (props.showControls) (if (isCompactHeight) 46.dp else 56.dp) else 14.dp
+        )
 
-                if (showNativeVideo) {
-                    PlayerControlPill(
-                        onClick = props.onToggleAspectRatio,
-                        testTag = "player_aspect_button"
-                    ) {
-                        Icon(
-                            imageVector = Icons.Outlined.AspectRatio,
-                            contentDescription = "Toggle aspect ratio",
-                            tint = if (state.fillScreen) MaterialTheme.colorScheme.primary else Color.White,
-                            modifier = Modifier.size(16.dp)
-                        )
-                    }
-                }
-
-                if (!state.offlineOnly) {
-                    PlayerControlPill(
-                        onClick = props.onOpenCaptions,
-                        testTag = "player_captions_button"
-                    ) {
-                        Text(
-                            text = "CC",
-                            color = if (state.selectedCaptionTrack != null) MaterialTheme.colorScheme.primary else Color.White,
-                            style = MaterialTheme.typography.labelMedium,
-                            fontWeight = FontWeight.Bold
-                        )
-                    }
-                }
-
-                if (showNativeVideo) {
-                    PlayerControlPill(
-                        onClick = props.onOpenSpeed,
-                        testTag = "player_speed_button"
-                    ) {
-                        Text(
-                            text = if (state.playbackSpeed == 1.0f) "1×" else "${state.playbackSpeed}×",
-                            color = Color.White,
-                            style = MaterialTheme.typography.labelMedium,
-                            fontWeight = FontWeight.Bold
-                        )
-                    }
-                }
-
-                if (activeSource != null) {
-                    Box(
-                        modifier = Modifier
-                            .minimumInteractiveComponentSize()
-                            .clip(RoundedCornerShape(8.dp))
-                            .clickable(role = Role.Button, onClick = props.onOpenQuality)
-                            .testTag("player_quality_button"),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(8.dp))
-                                .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.28f))
-                                .border(1.dp, MaterialTheme.colorScheme.primary, RoundedCornerShape(8.dp))
-                                .padding(horizontal = 8.dp, vertical = 4.dp),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text(
-                                text = state.qualityBadgeLabel.ifBlank { activeSource.qualityLabel },
-                                color = Color.White,
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = FontWeight.SemiBold
-                            )
-                        }
-                    }
-                }
-            }
-        }
-
-        // Center Play / Pause / Retry
-        AnimatedVisibility(
-            visible = props.showControls,
-            enter = fadeIn(),
-            exit = fadeOut(),
-            modifier = Modifier.align(Alignment.Center)
-        ) {
-            if (!showNativeVideo) {
-                if (state.detailsLoading) {
-                    Column(
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        CircularProgressIndicator(color = Color.White)
-                        Text(
-                            text = "Loading video…",
-                            color = Color.White,
-                            style = MaterialTheme.typography.titleSmall
-                        )
-                    }
-                } else {
-                    Button(
-                        onClick = {
-                            if (state.offlineOnly) props.onPlayOnline() else props.onRetryDetails()
-                        },
-                        shape = RoundedCornerShape(24.dp),
-                        colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary),
-                        modifier = Modifier.testTag("player_retry_playback_button")
-                    ) {
-                        Icon(imageVector = Icons.Filled.Refresh, contentDescription = null)
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text(if (state.offlineOnly) "Play online" else "Retry playback")
-                    }
-                }
-            } else {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(28.dp)
-                ) {
-                    IconButton(
-                        onClick = { props.onSeekBy(-10_000L) },
-                        modifier = Modifier.testTag("player_rewind_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Filled.FastRewind,
-                            contentDescription = "Rewind 10 seconds",
-                            tint = Color.White,
-                            modifier = Modifier.size(34.dp)
-                        )
-                    }
-
-                    Box(
-                        modifier = Modifier
-                            .size(58.dp)
-                            .clip(CircleShape)
-                            .background(Color.White.copy(alpha = 0.16f))
-                            .border(1.5.dp, Color.White.copy(alpha = 0.35f), CircleShape)
-                            .clickable(role = Role.Button, onClick = props.onPlayPause)
-                            .testTag("player_play_pause_button"),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        if (props.isBuffering) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(28.dp),
-                                strokeWidth = 2.5.dp,
-                                color = Color.White
-                            )
-                        } else {
-                            Icon(
-                                imageVector = if (props.isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
-                                contentDescription = if (props.isPlaying) "Pause" else "Play",
-                                tint = Color.White,
-                                modifier = Modifier.size(34.dp)
-                            )
-                        }
-                    }
-
-                    IconButton(
-                        onClick = { props.onSeekBy(10_000L) },
-                        modifier = Modifier.testTag("player_forward_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Filled.FastForward,
-                            contentDescription = "Forward 10 seconds",
-                            tint = Color.White,
-                            modifier = Modifier.size(34.dp)
-                        )
-                    }
-                }
-            }
-        }
-
-        // Bottom Seek Bar / Live Indicator & Fullscreen Toggle
-        AnimatedVisibility(
-            visible = props.showControls && showNativeVideo,
-            enter = fadeIn(),
-            exit = fadeOut(),
-            modifier = Modifier.align(Alignment.BottomCenter)
-        ) {
-            val isLive = state.details?.liveState == LiveState.LIVE || state.details?.livestream == true
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .then(controlsCutoutPadding)
-                    .padding(horizontal = 10.dp, vertical = 2.dp)
-            ) {
-                if (!isLive || props.durationMs > 0L) {
-                    val sliderMax = props.durationMs.takeIf { it > 0 }?.toFloat() ?: 1f
-                    Slider(
-                        value = props.displayedPositionMs.coerceIn(0L, props.durationMs.coerceAtLeast(1L)).toFloat(),
-                        onValueChange = { newVal -> props.onScrubChange(newVal.toLong()) },
-                        onValueChangeFinished = props.onScrubFinish,
-                        enabled = props.durationMs > 0L,
-                        valueRange = 0f..sliderMax,
-                        colors = SliderDefaults.colors(
-                            thumbColor = MaterialTheme.colorScheme.primary,
-                            activeTrackColor = MaterialTheme.colorScheme.primary,
-                            inactiveTrackColor = Color.White.copy(alpha = 0.28f)
-                        ),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .minimumInteractiveComponentSize()
-                            .testTag("player_seek_slider")
-                    )
-                }
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 4.dp, vertical = 2.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    if (isLive) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(4.dp))
-                                    .background(MaterialTheme.colorScheme.primary)
-                                    .padding(horizontal = 6.dp, vertical = 2.dp)
-                            ) {
-                                Text(
-                                    text = "LIVE",
-                                    color = Color.White,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    fontWeight = FontWeight.Bold
-                                )
-                            }
-                            Text(
-                                text = if (props.durationMs > 0L) formatPlayerTime(props.durationMs) else "Streaming",
-                                color = Color.White.copy(alpha = 0.85f),
-                                style = MaterialTheme.typography.labelMedium
-                            )
-                        }
-                    } else {
-                        Text(
-                            text = "${formatPlayerTime(props.displayedPositionMs)} / ${
-                                if (props.durationMs > 0L) formatPlayerTime(props.durationMs) else state.details?.duration ?: "--:--"
-                            }",
-                            color = Color.White.copy(alpha = 0.85f),
-                            style = MaterialTheme.typography.labelMedium
-                        )
-                    }
-                    IconButton(
-                        onClick = props.onToggleFullscreen,
-                        modifier = Modifier.testTag("player_fullscreen_button")
-                    ) {
-                        Icon(
-                            imageVector = if (state.isFullscreen) {
-                                Icons.Outlined.FullscreenExit
-                            } else {
-                                Icons.Outlined.Fullscreen
-                            },
-                            contentDescription = if (state.isFullscreen) "Exit fullscreen" else "Enter fullscreen",
-                            tint = Color.White,
-                            modifier = Modifier.size(22.dp)
-                        )
-                    }
-                }
-            }
-        }
+        // Non-overlapping captions, buffering indicator, top bar, center transport, and bottom bar
+        PlayerControlsLayer(
+            props = props,
+            showNativeVideo = showNativeVideo,
+            isCompactHeight = isCompactHeight,
+            isSeekable = props.isSeekable
+        )
     }
 }
 

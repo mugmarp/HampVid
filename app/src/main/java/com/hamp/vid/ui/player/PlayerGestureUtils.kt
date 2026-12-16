@@ -1,0 +1,178 @@
+package com.hamp.vid.ui.player
+
+import android.content.Context
+import android.provider.Settings
+import androidx.compose.runtime.Immutable
+import androidx.compose.ui.graphics.vector.ImageVector
+import kotlin.math.abs
+import kotlin.math.roundToInt
+
+enum class PlayerTapZone {
+    LEFT,
+    CENTER,
+    RIGHT
+}
+
+enum class PlayerDragMode {
+    NONE,
+    BRIGHTNESS,
+    VOLUME
+}
+
+enum class SeekBurstSide {
+    BACKWARD,
+    FORWARD
+}
+
+@Immutable
+data class SeekBurstState(
+    val side: SeekBurstSide,
+    val cumulativeDeltaMs: Long,
+    val targetPositionMs: Long,
+    val lastUpdatedMs: Long,
+    val token: Int
+)
+
+@Immutable
+data class VerticalGaugeHud(
+    val mode: PlayerDragMode,
+    val fraction: Float,
+    val displayPercent: Int,
+    val label: String,
+    val token: Int
+)
+
+@Immutable
+data class ToastHud(
+    val icon: ImageVector,
+    val label: String,
+    val token: Int
+)
+
+object PlayerGestureMath {
+    const val DEFAULT_SEEK_STEP_MS = 10_000L
+    const val DEFAULT_BURST_WINDOW_MS = 900L
+    const val DOUBLE_TAP_WINDOW_MS = 230L
+    const val MIN_BRIGHTNESS = 0.02f
+    const val MAX_BRIGHTNESS = 1.0f
+
+    fun resolveTapZone(x: Float, widthPx: Float): PlayerTapZone {
+        if (widthPx <= 0f) return PlayerTapZone.CENTER
+        val ratio = (x / widthPx).coerceIn(0f, 1f)
+        return when {
+            ratio < 0.40f -> PlayerTapZone.LEFT
+            ratio > 0.60f -> PlayerTapZone.RIGHT
+            else -> PlayerTapZone.CENTER
+        }
+    }
+
+    fun resolveDragMode(
+        startX: Float,
+        startY: Float,
+        widthPx: Float,
+        heightPx: Float,
+        edgeGuardPx: Float
+    ): PlayerDragMode {
+        if (widthPx <= 0f || heightPx <= 0f) return PlayerDragMode.NONE
+        val guard = edgeGuardPx.coerceAtLeast(0f)
+        if (startX < guard || startX > widthPx - guard) return PlayerDragMode.NONE
+        if (startY < guard || startY > heightPx - guard) return PlayerDragMode.NONE
+        val xRatio = startX / widthPx
+        return when {
+            xRatio < 0.44f -> PlayerDragMode.BRIGHTNESS
+            xRatio > 0.56f -> PlayerDragMode.VOLUME
+            else -> PlayerDragMode.NONE
+        }
+    }
+
+    fun computeVerticalDelta(dragAmountY: Float, travelRangePx: Float): Float {
+        if (travelRangePx <= 0f) return 0f
+        return (-dragAmountY / travelRangePx).coerceIn(-0.5f, 0.5f)
+    }
+
+    fun normalizeSystemBrightness(rawBrightness0To255: Int): Float {
+        if (rawBrightness0To255 < 0) return 0.5f
+        return (rawBrightness0To255.toFloat() / 255f).coerceIn(0.05f, MAX_BRIGHTNESS)
+    }
+
+    fun applyBrightnessDelta(currentBrightness: Float, delta: Float): Float {
+        return (currentBrightness + delta).coerceIn(MIN_BRIGHTNESS, MAX_BRIGHTNESS)
+    }
+
+    fun stepVolumeFraction(
+        currentFraction: Float,
+        delta: Float,
+        maxSteps: Int
+    ): Pair<Float, Int> {
+        val clampedMax = maxSteps.coerceAtLeast(1)
+        val nextFraction = (currentFraction + delta).coerceIn(0f, 1f)
+        val targetStep = (nextFraction * clampedMax).roundToInt().coerceIn(0, clampedMax)
+        return nextFraction to targetStep
+    }
+
+    fun syncedVolumePercent(step: Int, maxSteps: Int): Int {
+        if (maxSteps <= 0) return 0
+        val clamped = step.coerceIn(0, maxSteps)
+        return ((clamped.toFloat() / maxSteps.toFloat()) * 100f).roundToInt().coerceIn(0, 100)
+    }
+
+    fun accumulateSeekBurst(
+        previous: SeekBurstState?,
+        deltaMs: Long,
+        livePlayerPosMs: Long,
+        maxDurationMs: Long,
+        nowMs: Long,
+        burstWindowMs: Long = DEFAULT_BURST_WINDOW_MS
+    ): SeekBurstState {
+        val sameDirectionWithinWindow = previous != null &&
+            (nowMs - previous.lastUpdatedMs) in 0L..burstWindowMs &&
+            ((deltaMs < 0L && previous.cumulativeDeltaMs < 0L) ||
+                (deltaMs > 0L && previous.cumulativeDeltaMs > 0L))
+
+        val basePos = if (sameDirectionWithinWindow) {
+            previous!!.targetPositionMs
+        } else {
+            livePlayerPosMs.coerceAtLeast(0L)
+        }
+        val cumulative = if (sameDirectionWithinWindow) {
+            previous!!.cumulativeDeltaMs + deltaMs
+        } else {
+            deltaMs
+        }
+        val upperBound = if (maxDurationMs > 0L) maxDurationMs else Long.MAX_VALUE
+        val target = (basePos + deltaMs).coerceIn(0L, upperBound)
+        val side = if (deltaMs < 0L) SeekBurstSide.BACKWARD else SeekBurstSide.FORWARD
+        val nextToken = (previous?.token ?: 0) + 1
+        return SeekBurstState(
+            side = side,
+            cumulativeDeltaMs = cumulative,
+            targetPositionMs = target,
+            lastUpdatedMs = nowMs,
+            token = nextToken
+        )
+    }
+
+    fun formatSeekBurstLabel(deltaMs: Long): String {
+        val secs = abs(deltaMs) / 1000L
+        return if (deltaMs < 0L) "-${secs}s" else "+${secs}s"
+    }
+
+    fun isPortraitVideo(videoWidth: Int, videoHeight: Int): Boolean {
+        return videoWidth > 0 && videoHeight > videoWidth
+    }
+
+    fun compactContainerAspectRatio(videoWidth: Int, videoHeight: Int): Float {
+        return if (isPortraitVideo(videoWidth, videoHeight)) 3f / 4f else 16f / 9f
+    }
+
+    fun shouldLockPortraitForFullscreen(videoWidth: Int, videoHeight: Int): Boolean {
+        return isPortraitVideo(videoWidth, videoHeight)
+    }
+}
+
+internal fun readSystemScreenBrightnessFraction(context: Context): Float {
+    val raw = runCatching {
+        Settings.System.getInt(context.contentResolver, Settings.System.SCREEN_BRIGHTNESS, -1)
+    }.getOrDefault(-1)
+    return PlayerGestureMath.normalizeSystemBrightness(raw)
+}

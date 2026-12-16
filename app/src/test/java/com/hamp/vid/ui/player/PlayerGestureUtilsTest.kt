@@ -1,0 +1,112 @@
+package com.hamp.vid.ui.player
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class PlayerGestureUtilsTest {
+
+    @Test
+    fun `resolveTapZone splits left center and right zones cleanly`() {
+        assertEquals(PlayerTapZone.LEFT, PlayerGestureMath.resolveTapZone(100f, 1000f))
+        assertEquals(PlayerTapZone.CENTER, PlayerGestureMath.resolveTapZone(500f, 1000f))
+        assertEquals(PlayerTapZone.RIGHT, PlayerGestureMath.resolveTapZone(850f, 1000f))
+    }
+
+    @Test
+    fun `resolveDragMode ignores screen edge bezel guards and center deadzone`() {
+        val width = 1000f
+        val height = 500f
+        val guard = 40f
+
+        assertEquals(PlayerDragMode.NONE, PlayerGestureMath.resolveDragMode(15f, 250f, width, height, guard))
+        assertEquals(PlayerDragMode.NONE, PlayerGestureMath.resolveDragMode(985f, 250f, width, height, guard))
+        assertEquals(PlayerDragMode.NONE, PlayerGestureMath.resolveDragMode(200f, 15f, width, height, guard))
+        assertEquals(PlayerDragMode.NONE, PlayerGestureMath.resolveDragMode(500f, 250f, width, height, guard))
+
+        assertEquals(PlayerDragMode.BRIGHTNESS, PlayerGestureMath.resolveDragMode(200f, 250f, width, height, guard))
+        assertEquals(PlayerDragMode.VOLUME, PlayerGestureMath.resolveDragMode(800f, 250f, width, height, guard))
+    }
+
+    @Test
+    fun `brightness normalization and delta clamping stay within safe bounds`() {
+        assertEquals(0.5f, PlayerGestureMath.normalizeSystemBrightness(-1), 0.001f)
+        assertEquals(0.05f, PlayerGestureMath.normalizeSystemBrightness(0), 0.001f)
+        assertEquals(1.0f, PlayerGestureMath.normalizeSystemBrightness(255), 0.001f)
+
+        val dimmed = PlayerGestureMath.applyBrightnessDelta(0.10f, -0.5f)
+        assertEquals(PlayerGestureMath.MIN_BRIGHTNESS, dimmed, 0.001f)
+
+        val maxed = PlayerGestureMath.applyBrightnessDelta(0.90f, 0.4f)
+        assertEquals(PlayerGestureMath.MAX_BRIGHTNESS, maxed, 0.001f)
+    }
+
+    @Test
+    fun `volume stepping keeps accumulator smooth and percent synced with OS integer steps`() {
+        var frac = 0f
+        var step = 0
+        // Small gradual upward deltas across 15 steps should smoothly reach step 1, then step 2
+        repeat(6) {
+            val res = PlayerGestureMath.stepVolumeFraction(frac, 0.02f, maxSteps = 15)
+            frac = res.first
+            step = res.second
+        }
+        assertEquals(0.12f, frac, 0.001f)
+        assertEquals(2, step)
+        assertEquals(13, PlayerGestureMath.syncedVolumePercent(step, 15))
+        assertEquals(0, PlayerGestureMath.syncedVolumePercent(0, 15))
+        assertEquals(100, PlayerGestureMath.syncedVolumePercent(15, 15))
+    }
+
+    @Test
+    fun `accumulateSeekBurst stacks rapid same-direction seeks without stale player position`() {
+        val first = PlayerGestureMath.accumulateSeekBurst(
+            previous = null,
+            deltaMs = 10_000L,
+            livePlayerPosMs = 30_000L,
+            maxDurationMs = 120_000L,
+            nowMs = 1_000L
+        )
+        assertEquals(SeekBurstSide.FORWARD, first.side)
+        assertEquals(10_000L, first.cumulativeDeltaMs)
+        assertEquals(40_000L, first.targetPositionMs)
+        assertEquals("+10s", PlayerGestureMath.formatSeekBurstLabel(first.cumulativeDeltaMs))
+
+        // Rapid 2nd tap while ExoPlayer might still report ~30_000ms
+        val second = PlayerGestureMath.accumulateSeekBurst(
+            previous = first,
+            deltaMs = 10_000L,
+            livePlayerPosMs = 30_200L,
+            maxDurationMs = 120_000L,
+            nowMs = 1_350L
+        )
+        assertEquals(20_000L, second.cumulativeDeltaMs)
+        assertEquals(50_000L, second.targetPositionMs)
+        assertEquals("+20s", PlayerGestureMath.formatSeekBurstLabel(second.cumulativeDeltaMs))
+
+        // Reversing direction resets burst from current player position
+        val reversed = PlayerGestureMath.accumulateSeekBurst(
+            previous = second,
+            deltaMs = -10_000L,
+            livePlayerPosMs = 50_000L,
+            maxDurationMs = 120_000L,
+            nowMs = 1_600L
+        )
+        assertEquals(SeekBurstSide.BACKWARD, reversed.side)
+        assertEquals(-10_000L, reversed.cumulativeDeltaMs)
+        assertEquals(40_000L, reversed.targetPositionMs)
+        assertEquals("-10s", PlayerGestureMath.formatSeekBurstLabel(reversed.cumulativeDeltaMs))
+    }
+
+    @Test
+    fun `portrait vs landscape video helpers lock fullscreen orientation properly`() {
+        assertTrue(PlayerGestureMath.isPortraitVideo(1080, 1920))
+        assertTrue(PlayerGestureMath.shouldLockPortraitForFullscreen(1080, 1920))
+        assertEquals(0.75f, PlayerGestureMath.compactContainerAspectRatio(1080, 1920), 0.001f)
+
+        assertFalse(PlayerGestureMath.isPortraitVideo(1920, 1080))
+        assertFalse(PlayerGestureMath.shouldLockPortraitForFullscreen(1920, 1080))
+        assertEquals(16f / 9f, PlayerGestureMath.compactContainerAspectRatio(1920, 1080), 0.001f)
+    }
+}
