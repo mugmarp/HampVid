@@ -3,6 +3,7 @@ package com.hamp.vid.data.innertube
 import com.hamp.vid.domain.ContentType
 import com.hamp.vid.domain.MediaContainer
 import com.hamp.vid.domain.PlaybackSource
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -16,6 +17,7 @@ import org.mozilla.javascript.Context as RhinoContext
 import org.mozilla.javascript.ContextFactory as RhinoContextFactory
 import java.io.File
 import java.io.IOException
+import java.lang.ref.SoftReference
 import java.net.URLDecoder
 import java.util.LinkedHashMap
 import java.util.UUID
@@ -69,9 +71,10 @@ object CipherDecipherer {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, CipheredPlayerCache>?): Boolean = size > 8
     }
 
-    private val playerJsMutex = Mutex()
-    private val playerJsCache = object : LinkedHashMap<String, String>(4, 0.75f, true) {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, String>?): Boolean = size > 2
+    private val playerIdMutex = Mutex()
+    private val playerJsLocks = ConcurrentHashMap<String, Mutex>()
+    private val playerJsCache = object : LinkedHashMap<String, SoftReference<String>>(4, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, SoftReference<String>>?): Boolean = size > 2
     }
     private val stsCache = ConcurrentHashMap<String, Int>()
     private val STS_VALUE_REGEX = Regex("""(?:signatureTimestamp|sts)\s*:\s*(\d{5,9})""")
@@ -951,6 +954,18 @@ object CipherDecipherer {
     private fun extractStsFromJs(js: String): Int? =
         STS_VALUE_REGEX.find(js)?.groupValues?.get(1)?.toIntOrNull()
 
+    private fun lockForPlayerJs(playerId: String): Mutex =
+        playerJsLocks.getOrPut(playerId) { Mutex() }
+
+    private fun readSoftPlayerJs(playerId: String): String? =
+        synchronized(playerJsCache) { playerJsCache[playerId]?.get() }
+
+    private fun writeSoftPlayerJs(playerId: String, js: String) {
+        synchronized(playerJsCache) {
+            playerJsCache[playerId] = SoftReference(js)
+        }
+    }
+
     private fun writeCachedScript(playerId: String, js: String) {
         val dir = scriptDiskCacheDir ?: return
         val safeId = playerId.replace(Regex("[^a-zA-Z0-9_-]"), "")
@@ -958,10 +973,13 @@ object CipherDecipherer {
         runCatching {
             val file = File(dir, "base_$safeId.js")
             val tmp = File(dir, "base_${safeId}_${UUID.randomUUID()}.tmp")
-            tmp.writeText(js)
-            if (!tmp.renameTo(file)) {
-                file.writeText(js)
-                tmp.delete()
+            try {
+                tmp.writeText(js)
+                if (!tmp.renameTo(file)) {
+                    file.writeText(js)
+                }
+            } finally {
+                if (tmp.exists()) tmp.delete()
             }
             val cached = dir.listFiles { f -> f.isFile && f.name.endsWith(".js") }
                 ?.sortedByDescending { it.lastModified() }
@@ -971,20 +989,21 @@ object CipherDecipherer {
     }
 
     private suspend fun loadPlayerJsText(httpClient: OkHttpClient, playerId: String): String {
-        playerJsMutex.withLock {
-            playerJsCache[playerId]?.let { return it }
+        readSoftPlayerJs(playerId)?.let { return it }
+        return lockForPlayerJs(playerId).withLock {
+            readSoftPlayerJs(playerId)?.let { return@withLock it }
             val diskCached = withContext(Dispatchers.IO) { readCachedScript(playerId) }
             if (diskCached != null) {
-                playerJsCache[playerId] = diskCached
-                return diskCached
+                writeSoftPlayerJs(playerId, diskCached)
+                return@withLock diskCached
             }
             val fetched = fetchText(
                 httpClient,
                 "https://www.youtube.com/s/player/$playerId/player_ias.vflset/en_US/base.js"
             )
-            playerJsCache[playerId] = fetched
+            writeSoftPlayerJs(playerId, fetched)
             withContext(Dispatchers.IO) { writeCachedScript(playerId, fetched) }
-            return fetched
+            fetched
         }
     }
 
@@ -993,7 +1012,9 @@ object CipherDecipherer {
         playerIdHint: String? = null
     ): String? {
         val pid = playerIdHint ?: getOrFetchPlayerId(httpClient, null) ?: return null
-        val js = runCatching { loadPlayerJsText(httpClient, pid) }.getOrNull() ?: return null
+        val js = runCatching { loadPlayerJsText(httpClient, pid) }
+            .onFailure { if (it is CancellationException) throw it }
+            .getOrNull() ?: return null
         return Regex(""""X-Goog-Api-Key"\]="(AIza[0-9A-Za-z_-]{20,})"""")
             .find(js)?.groupValues?.get(1)
     }
@@ -1077,7 +1098,7 @@ object CipherDecipherer {
             withContext(Dispatchers.Default) { extractStsFromJs(js) }?.also { sts ->
                 stsCache[pid] = sts
             }
-        }.getOrNull()
+        }.onFailure { if (it is CancellationException) throw it }.getOrNull()
     }
 
     private fun applySigOps(sig: String, ops: List<SigOperation>): String {
@@ -1238,12 +1259,15 @@ object CipherDecipherer {
             }
         }
         cachedGlobalPlayerId?.let { return it }
-        return runCatching {
-            val text = fetchText(httpClient, "https://www.youtube.com/iframe_api")
-            PLAYER_ID_REGEX.find(text)?.groupValues?.get(1)?.also {
-                cachedGlobalPlayerId = it
-            }
-        }.getOrNull()
+        return playerIdMutex.withLock {
+            cachedGlobalPlayerId?.let { return@withLock it }
+            runCatching {
+                val text = fetchText(httpClient, "https://www.youtube.com/iframe_api")
+                PLAYER_ID_REGEX.find(text)?.groupValues?.get(1)?.also {
+                    cachedGlobalPlayerId = it
+                }
+            }.onFailure { if (it is CancellationException) throw it }.getOrNull()
+        }
     }
 
     suspend fun extractPlaybackCandidates(

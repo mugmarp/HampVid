@@ -14,8 +14,10 @@ import com.hamp.vid.data.download.DownloadRepository
 import com.hamp.vid.domain.ContentType
 import com.hamp.vid.domain.ResolutionPurpose
 import com.hamp.vid.ui.player.PlayerViewModel
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import okhttp3.Interceptor
 import okhttp3.MediaType.Companion.toMediaType
@@ -29,6 +31,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
 import org.junit.Test
@@ -629,6 +632,294 @@ class PlaybackExtractionPipelineTest {
             assertEquals(1, finalState.relatedVideos.size)
             assertEquals("Related Parallel Hit", finalState.relatedVideos.first().title)
             assertTrue(finalState.commentsDisabled)
+        } finally {
+            db.close()
+        }
+    }
+
+    @Test
+    fun `ANDROID_VR does not block behind concurrent warm-up iframe_api and refreshes after TTL expiry`() = runBlocking {
+        val swCount = AtomicInteger(0)
+        val iframeCount = AtomicInteger(0)
+        val iframeEnteredLatch = CountDownLatch(1)
+        val allowIframeLatch = CountDownLatch(1)
+
+        val mockHttp = OkHttpClient.Builder()
+            .addInterceptor(Interceptor { chain ->
+                val req = chain.request()
+                val path = req.url.encodedPath
+                when {
+                    path.endsWith("/sw.js_data") -> {
+                        val n = swCount.incrementAndGet()
+                        mockOkHttpResponse(
+                            req,
+                            200,
+                            """{"INNERTUBE_API_KEY":"AIzaSyDecoupledKey$n${"0".repeat(14)}","visitorData":"CgtDecoupledVisitor$n"}""",
+                            "text/plain"
+                        )
+                    }
+                    path.endsWith("/iframe_api") -> {
+                        iframeCount.incrementAndGet()
+                        iframeEnteredLatch.countDown()
+                        val unblocked = allowIframeLatch.await(2, TimeUnit.SECONDS)
+                        assertTrue("iframe_api should be released after ANDROID_VR player succeeds", unblocked)
+                        mockOkHttpResponse(
+                            req,
+                            200,
+                            """var url="https:\/\/www.youtube.com\/s\/player\/pid_decoupled_v1\/player_ias.vflset\/en_US\/base.js";""",
+                            "application/javascript"
+                        )
+                    }
+                    path.endsWith("/youtubei/v1/player") -> {
+                        // Release iframe_api only once ANDROID_VR player request has actually fired.
+                        allowIframeLatch.countDown()
+                        val playerJson = JSONObject().apply {
+                            put("playabilityStatus", JSONObject().put("status", "OK"))
+                            put("videoDetails", JSONObject().apply {
+                                put("title", "Unblocked VR")
+                                put("author", "Fast Ch")
+                                put("channelId", "UCFAST")
+                                put("lengthSeconds", "45")
+                                put("isLiveContent", false)
+                            })
+                            put("streamingData", JSONObject().apply {
+                                put("expiresInSeconds", "21540")
+                                put("formats", JSONArray().put(JSONObject().apply {
+                                    put("itag", 18)
+                                    put("url", "https://rr1---sn.googlevideo.com/videoplayback?expire=4102444800")
+                                    put("mimeType", """video/mp4; codecs="avc1.42001E, mp4a.40.2"""")
+                                    put("width", 640)
+                                    put("height", 360)
+                                    put("qualityLabel", "360p")
+                                }))
+                            })
+                        }
+                        mockOkHttpResponse(req, 200, playerJson.toString())
+                    }
+                    else -> mockOkHttpResponse(req, 404, "{}")
+                }
+            })
+            .build()
+
+        val client = InnerTubeClient(mockHttp)
+        val warmupJob = launch(Dispatchers.IO) {
+            client.ensureBootstrap(includePlayerId = true)
+        }
+        assertTrue(iframeEnteredLatch.await(2, TimeUnit.SECONDS))
+
+        val details = PlayerExtractor.extractPlayer(client, "dQw4w9WgXcQ", ResolutionPurpose.PLAYBACK, null)
+        assertEquals("Unblocked VR", details.title)
+        warmupJob.join()
+        assertEquals("pid_decoupled_v1", client.cachedBootstrapSnapshot().playerId)
+        assertEquals(1, swCount.get())
+        assertEquals(1, iframeCount.get())
+
+        // Simulate 6h TTL expiry: sw.js_data must refresh even though stale strings are non-blank.
+        client.markBootstrapExpiredForTest()
+        val refreshed = client.ensureBootstrap(includePlayerId = false)
+        assertEquals(2, swCount.get())
+        assertTrue(refreshed.apiKey?.contains("AIzaSyDecoupledKey2") == true)
+    }
+
+    @Test
+    fun `AndroidBotGuardPoTokenProvider cancellation does not trigger 15s failure cooldown`() = runBlocking {
+        val attCount = AtomicInteger(0)
+        val attStartedLatch = CountDownLatch(1)
+        val releaseFirstAttLatch = CountDownLatch(1)
+
+        val mockHttp = OkHttpClient.Builder()
+            .addInterceptor(Interceptor { chain ->
+                val req = chain.request()
+                val path = req.url.encodedPath
+                when {
+                    path.endsWith("/youtubei/v1/att/get") -> {
+                        val callNum = attCount.incrementAndGet()
+                        if (callNum == 1) {
+                            attStartedLatch.countDown()
+                            releaseFirstAttLatch.await(2, TimeUnit.SECONDS)
+                        }
+                        mockOkHttpResponse(req, 404, "{}")
+                    }
+                    else -> mockOkHttpResponse(req, 404, "{}")
+                }
+            })
+            .build()
+
+        val provider = AndroidBotGuardPoTokenProvider(
+            context = ApplicationProvider.getApplicationContext(),
+            httpClient = mockHttp
+        )
+
+        val job = launch(Dispatchers.IO) {
+            provider.getTokens(
+                visitorData = "CgtCancelTestVisitor12",
+                videoId = "dQw4w9WgXcQ",
+                apiKey = "AIzaSyCancelTestKey1234567890123",
+                region = "US"
+            )
+        }
+        assertTrue(attStartedLatch.await(2, TimeUnit.SECONDS))
+        job.cancel()
+        releaseFirstAttLatch.countDown()
+        job.join()
+
+        assertNull("Cancellation must not record a BotGuard error", provider.lastErrorMessage())
+
+        // Second call immediately afterward must actually execute /att/get rather than hitting 15s cooldown.
+        provider.getTokens(
+            visitorData = "CgtCancelTestVisitor12",
+            videoId = "dQw4w9WgXcQ",
+            apiKey = "AIzaSyCancelTestKey1234567890123",
+            region = "US"
+        )
+        assertEquals(2, attCount.get())
+    }
+
+    @Test
+    fun `PlayerViewModel retryDetails retries only failed related slice without wiping loaded comments`() {
+        val allowRecovery = java.util.concurrent.atomic.AtomicBoolean(false)
+        val nextAttempts = AtomicInteger(0)
+        val mockHttp = OkHttpClient.Builder()
+            .addInterceptor(Interceptor { chain ->
+                val req = chain.request()
+                val path = req.url.encodedPath
+                when {
+                    path.endsWith("/sw.js_data") -> mockOkHttpResponse(
+                        req,
+                        200,
+                        """{"INNERTUBE_API_KEY":"AIzaSyRetrySliceKey1234567890123","visitorData":"CgtRetrySliceVisitor12"}""",
+                        "text/plain"
+                    )
+                    path.endsWith("/youtubei/v1/player") -> {
+                        if (!allowRecovery.get()) {
+                            mockOkHttpResponse(req, 500, "{}")
+                        } else {
+                            val playerJson = JSONObject().apply {
+                                put("playabilityStatus", JSONObject().put("status", "OK"))
+                                put("videoDetails", JSONObject().apply {
+                                    put("title", "Recovered Video")
+                                    put("author", "Recovered Ch")
+                                    put("channelId", "UCREC1")
+                                    put("lengthSeconds", "75")
+                                    put("isLiveContent", false)
+                                })
+                                put("streamingData", JSONObject().apply {
+                                    put("expiresInSeconds", "21540")
+                                    put("formats", JSONArray().put(JSONObject().apply {
+                                        put("itag", 18)
+                                        put("url", "https://rr1---sn.googlevideo.com/videoplayback?expire=4102444800")
+                                        put("mimeType", """video/mp4; codecs="avc1.42001E, mp4a.40.2"""")
+                                        put("width", 640)
+                                        put("height", 360)
+                                        put("qualityLabel", "360p")
+                                    }))
+                                })
+                            }
+                            mockOkHttpResponse(req, 200, playerJson.toString())
+                        }
+                    }
+                    path.endsWith("/youtubei/v1/next") -> {
+                        val attempt = nextAttempts.incrementAndGet()
+                        val commentObj = JSONObject().put(
+                            "commentThreadRenderer",
+                            JSONObject().put(
+                                "comment",
+                                JSONObject().put(
+                                    "commentRenderer",
+                                    JSONObject().apply {
+                                        put("commentId", "c_$attempt")
+                                        put("authorText", JSONObject().put("simpleText", "User $attempt"))
+                                        put("contentText", JSONObject().put("simpleText", "Comment $attempt"))
+                                        put("publishedTimeText", JSONObject().put("simpleText", "1h ago"))
+                                    }
+                                )
+                            )
+                        )
+                        val nextJson = JSONObject().apply {
+                            put("contents", JSONObject().put("twoColumnWatchNextResults", JSONObject().apply {
+                                if (allowRecovery.get()) {
+                                    val relatedVideo = JSONObject().apply {
+                                        put("videoId", "relAfter999")
+                                        put("title", JSONObject().put("simpleText", "Recovered Related"))
+                                        put("shortBylineText", JSONObject().put("runs", JSONArray().put(JSONObject().put("text", "Rel Ch"))))
+                                        put("lengthText", JSONObject().put("simpleText", "1:45"))
+                                    }
+                                    put("secondaryResults", JSONObject().put("secondaryResults", JSONObject().put(
+                                        "results",
+                                        JSONArray().put(JSONObject().put("compactVideoRenderer", relatedVideo))
+                                    )))
+                                }
+                                put("results", JSONObject().put("results", JSONObject().put(
+                                    "contents",
+                                    JSONArray().put(JSONObject().put(
+                                        "itemSectionRenderer",
+                                        JSONObject()
+                                            .put("targetId", "comments-section")
+                                            .put("contents", JSONArray().put(commentObj))
+                                    ))
+                                )))
+                            }))
+                        }
+                        mockOkHttpResponse(req, 200, nextJson.toString())
+                    }
+                    else -> mockOkHttpResponse(req, 404, "{}")
+                }
+            })
+            .build()
+
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val db = Room.inMemoryDatabaseBuilder(context, HampVidDatabase::class.java)
+            .allowMainThreadQueries()
+            .build()
+        try {
+            val innerTube = InnerTubeClient(mockHttp)
+            val ytRepo = YouTubeRepository(innerTube)
+            val libRepo = LibraryRepository(db.hampVidDao())
+            val dlRepo = DownloadRepository(context, ytRepo)
+            val authMgr = GoogleAuthManager(context, YouTubeAccountApi(mockHttp))
+            val syncRepo = YouTubeSyncRepository(authMgr, YouTubeAccountApi(mockHttp), libRepo)
+
+            val vm = PlayerViewModel(
+                videoId = "dQw4w9WgXcQ",
+                initialTitle = null,
+                initialChannel = null,
+                initialThumbnail = null,
+                localUri = null,
+                youTubeRepository = ytRepo,
+                libraryRepository = libRepo,
+                downloadRepository = dlRepo,
+                youTubeSyncRepository = syncRepo
+            )
+
+            val deadline1 = System.currentTimeMillis() + 5_000L
+            while (System.currentTimeMillis() < deadline1) {
+                Shadows.shadowOf(Looper.getMainLooper()).idle()
+                val st = vm.uiState.value
+                if (!st.detailsLoading && !st.relatedLoading && !st.commentsLoading) break
+                Thread.sleep(15)
+            }
+
+            // First pass: /player failed, /next loaded comment c_1, related videos failed.
+            val midState = vm.uiState.value
+            assertNotNull(midState.detailsError)
+            assertNotNull(midState.relatedError)
+            assertEquals(listOf("c_1"), midState.comments.map { it.id })
+
+            // Retry details: loads recovered video and related videos while keeping c_1 untouched.
+            allowRecovery.set(true)
+            vm.retryDetails(force = true)
+            val deadline2 = System.currentTimeMillis() + 5_000L
+            while (System.currentTimeMillis() < deadline2) {
+                Shadows.shadowOf(Looper.getMainLooper()).idle()
+                val st = vm.uiState.value
+                if (!st.detailsLoading && !st.relatedLoading) break
+                Thread.sleep(15)
+            }
+
+            val finalState = vm.uiState.value
+            assertEquals("Recovered Video", finalState.title)
+            assertEquals("Recovered Related", finalState.relatedVideos.firstOrNull()?.title)
+            assertEquals(listOf("c_1"), finalState.comments.map { it.id })
         } finally {
             db.close()
         }

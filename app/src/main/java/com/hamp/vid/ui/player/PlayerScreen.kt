@@ -146,9 +146,11 @@ import com.hamp.vid.domain.LiveVideo
 import com.hamp.vid.domain.MediaSelection
 import com.hamp.vid.domain.NetworkPolicy
 import com.hamp.vid.domain.PlaybackSource
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 @OptIn(UnstableApi::class)
 private class PlayerBundle(
@@ -615,18 +617,22 @@ fun PlayerScreen(
         if (activeSource.contentType == ContentType.DASH) {
             val xml = activeSource.dashManifestXml
             val dashSource = if (!xml.isNullOrBlank()) {
-                runCatching {
-                    val manifestUri = "https://www.youtube.com/manifest.mpd".toUri()
-                    val manifest = DashManifestParser().parse(
-                        manifestUri,
-                        xml.byteInputStream()
-                    )
+                val manifestUri = "https://www.youtube.com/manifest.mpd".toUri()
+                val manifest = withContext(Dispatchers.Default) {
+                    runCatching {
+                        DashManifestParser().parse(
+                            manifestUri,
+                            xml.byteInputStream()
+                        )
+                    }.getOrNull()
+                }
+                manifest?.let { parsed ->
                     val dashMediaItem = MediaItem.Builder()
                         .setUri(manifestUri)
                         .setMediaMetadata(metadata)
                         .build()
-                    DashMediaSource.Factory(dataSourceFactory).createMediaSource(manifest, dashMediaItem)
-                }.getOrNull()
+                    DashMediaSource.Factory(dataSourceFactory).createMediaSource(parsed, dashMediaItem)
+                }
             } else {
                 null
             }

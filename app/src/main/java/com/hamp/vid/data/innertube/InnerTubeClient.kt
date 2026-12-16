@@ -72,7 +72,8 @@ class InnerTubeClient(
     )
 
     private val visitorSessions = ConcurrentHashMap<String, VisitorSession>()
-    private val bootstrapMutex = Mutex()
+    private val baseBootstrapMutex = Mutex()
+    private val playerIdMutex = Mutex()
 
     @Volatile
     private var latestVisitorData: String? = null
@@ -85,6 +86,9 @@ class InnerTubeClient(
 
     @Volatile
     private var bootstrapAttemptedAt: Long = 0L
+
+    @Volatile
+    private var playerIdAttemptedAt: Long = 0L
 
     companion object {
         private const val VISITOR_DATA_TTL_MS = 6L * 60L * 60L * 1000L
@@ -99,6 +103,13 @@ class InnerTubeClient(
 
     fun cachedBootstrapSnapshot(): InnerTubeBootstrap = cachedBootstrap
 
+    @androidx.annotation.VisibleForTesting
+    internal fun markBootstrapExpiredForTest() {
+        cachedBootstrap = cachedBootstrap.copy(fetchedAt = 1L)
+        bootstrapAttemptedAt = 0L
+        playerIdAttemptedAt = 0L
+    }
+
     fun currentWebVisitorData(): String? = latestWebVisitorData ?: cachedBootstrap.visitorData
 
     suspend fun invalidateWebSession(region: String = InnerTubeConstants.defaultRegion()) {
@@ -112,7 +123,7 @@ class InnerTubeClient(
                 session.generation++
             }
         }
-        bootstrapMutex.withLock {
+        baseBootstrapMutex.withLock {
             cachedBootstrap = cachedBootstrap.copy(visitorData = null, fetchedAt = 0L)
             bootstrapAttemptedAt = 0L
         }
@@ -188,6 +199,88 @@ class InnerTubeClient(
         }.getOrNull()
     }
 
+    private suspend fun ensureBaseBootstrap(
+        region: String,
+        language: String
+    ): InnerTubeBootstrap = baseBootstrapMutex.withLock {
+        val now = System.currentTimeMillis()
+        val latest = cachedBootstrap
+        val baseValid = now - latest.fetchedAt < VISITOR_DATA_TTL_MS &&
+            !latest.apiKey.isNullOrBlank() &&
+            !latest.visitorData.isNullOrBlank()
+        if (baseValid) {
+            return@withLock latest
+        }
+        if (bootstrapAttemptedAt > 0L && now - bootstrapAttemptedAt < VISITOR_RETRY_MS) {
+            return@withLock latest
+        }
+        bootstrapAttemptedAt = now
+        withContext(Dispatchers.IO) {
+            var updated = latest
+            var swSucceeded = false
+            fetchWebText(
+                "https://www.youtube.com/sw.js_data",
+                language = language,
+                region = region
+            )?.let { sw ->
+                val parsed = parseBootstrapFromText(sw, updated)
+                updated = parsed
+                swSucceeded = !parsed.apiKey.isNullOrBlank() && !parsed.visitorData.isNullOrBlank()
+            }
+            if (!swSucceeded) {
+                fetchWebText(
+                    "https://www.youtube.com/?hl=${language.lowercase()}&gl=${region.uppercase()}",
+                    language = language,
+                    region = region
+                )?.let { html ->
+                    updated = parseBootstrapFromText(html, updated)
+                }
+            }
+            val currentSnap = cachedBootstrap
+            val merged = updated.copy(
+                playerId = updated.playerId ?: currentSnap.playerId,
+                sts = updated.sts ?: currentSnap.sts
+            )
+            if (!merged.visitorData.isNullOrBlank() &&
+                (latestWebVisitorData.isNullOrBlank() || now - latest.fetchedAt >= VISITOR_DATA_TTL_MS)
+            ) {
+                latestWebVisitorData = merged.visitorData
+            }
+            cachedBootstrap = merged
+            merged
+        }
+    }
+
+    private suspend fun ensurePlayerIdBootstrap(
+        region: String,
+        language: String
+    ): String? = playerIdMutex.withLock {
+        val now = System.currentTimeMillis()
+        val current = cachedBootstrap
+        current.playerId?.takeIf { it.isNotBlank() }?.let { return@withLock it }
+        if (playerIdAttemptedAt > 0L && now - playerIdAttemptedAt < VISITOR_RETRY_MS) {
+            return@withLock current.playerId
+        }
+        playerIdAttemptedAt = now
+        withContext(Dispatchers.IO) {
+            val iframeJs = fetchWebText(
+                "https://www.youtube.com/iframe_api",
+                language = language,
+                region = region
+            ) ?: return@withContext cachedBootstrap.playerId
+            val currentSnap = cachedBootstrap
+            val parsed = parseBootstrapFromText(iframeJs, currentSnap)
+            val merged = currentSnap.copy(
+                playerId = parsed.playerId ?: currentSnap.playerId,
+                sts = parsed.sts ?: currentSnap.sts,
+                apiKey = currentSnap.apiKey ?: parsed.apiKey,
+                visitorData = currentSnap.visitorData ?: parsed.visitorData
+            )
+            cachedBootstrap = merged
+            merged.playerId
+        }
+    }
+
     suspend fun ensureBootstrap(
         region: String = InnerTubeConstants.defaultRegion(),
         language: String = InnerTubeConstants.defaultLanguage(),
@@ -201,67 +294,23 @@ class InnerTubeClient(
         if (hasBase && (!includePlayerId || !current.playerId.isNullOrBlank())) {
             return current
         }
-        return bootstrapMutex.withLock {
-            val recheckNow = System.currentTimeMillis()
-            val latest = cachedBootstrap
-            val latestHasBase = recheckNow - latest.fetchedAt < VISITOR_DATA_TTL_MS &&
-                !latest.apiKey.isNullOrBlank() &&
-                !latest.visitorData.isNullOrBlank()
-            if (latestHasBase && (!includePlayerId || !latest.playerId.isNullOrBlank())) {
-                return@withLock latest
-            }
-            val needsOnlyPlayerId = latestHasBase && includePlayerId && latest.playerId.isNullOrBlank()
-            if (!needsOnlyPlayerId && bootstrapAttemptedAt > 0L && recheckNow - bootstrapAttemptedAt < VISITOR_RETRY_MS) {
-                return@withLock latest
-            }
-            if (!needsOnlyPlayerId) {
-                bootstrapAttemptedAt = recheckNow
-            }
-            withContext(Dispatchers.IO) {
-                coroutineScope {
-                    val needBase = latest.apiKey.isNullOrBlank() || latest.visitorData.isNullOrBlank()
-                    val needPid = includePlayerId && latest.playerId.isNullOrBlank()
-                    val swDeferred = if (needBase) {
-                        async {
-                            fetchWebText(
-                                "https://www.youtube.com/sw.js_data",
-                                language = language,
-                                region = region
-                            )
-                        }
-                    } else null
-                    val iframeDeferred = if (needPid) {
-                        async {
-                            fetchWebText(
-                                "https://www.youtube.com/iframe_api",
-                                language = language,
-                                region = region
-                            )
-                        }
-                    } else null
-
-                    var updated = latest
-                    swDeferred?.await()?.let { sw ->
-                        updated = parseBootstrapFromText(sw, updated)
-                    }
-                    if (updated.apiKey.isNullOrBlank() || updated.visitorData.isNullOrBlank()) {
-                        fetchWebText(
-                            "https://www.youtube.com/?hl=${language.lowercase()}&gl=${region.uppercase()}",
-                            language = language,
-                            region = region
-                        )?.let { html ->
-                            updated = parseBootstrapFromText(html, updated)
-                        }
-                    }
-                    iframeDeferred?.await()?.let { iframeJs ->
-                        updated = parseBootstrapFromText(iframeJs, updated)
-                    }
-                    if (!updated.visitorData.isNullOrBlank() && latestWebVisitorData.isNullOrBlank()) {
-                        latestWebVisitorData = updated.visitorData
-                    }
-                    cachedBootstrap = updated
-                    updated
-                }
+        if (!includePlayerId) {
+            return ensureBaseBootstrap(region, language)
+        }
+        if (hasBase) {
+            ensurePlayerIdBootstrap(region, language)
+            return cachedBootstrap
+        }
+        return coroutineScope {
+            val baseDeferred = async { ensureBaseBootstrap(region, language) }
+            val pidDeferred = async { ensurePlayerIdBootstrap(region, language) }
+            val base = baseDeferred.await()
+            val pid = pidDeferred.await()
+            val snap = cachedBootstrap
+            if (!snap.apiKey.isNullOrBlank() && (!pid.isNullOrBlank() || !snap.playerId.isNullOrBlank())) {
+                snap
+            } else {
+                base.copy(playerId = base.playerId ?: pid)
             }
         }
     }

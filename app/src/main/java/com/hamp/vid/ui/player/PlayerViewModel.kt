@@ -352,9 +352,17 @@ class PlayerViewModel(
             loadDetailsInternal()
         }
         val curState = _uiState.value
-        if (curState.relatedVideos.isEmpty() && curState.relatedError != null && watchNextJob?.isActive != true) {
-            watchNextJob = viewModelScope.launch {
-                loadWatchNextInternal()
+        val shouldRetryRelated = curState.relatedVideos.isEmpty() && curState.relatedError != null
+        val shouldRetryComments = curState.comments.isEmpty() && !curState.commentsDisabled && curState.commentsError != null
+        if (watchNextJob?.isActive != true) {
+            when {
+                shouldRetryRelated && shouldRetryComments -> {
+                    watchNextJob = viewModelScope.launch {
+                        loadWatchNextInternal()
+                    }
+                }
+                shouldRetryRelated && relatedJob?.isActive != true -> loadRelated()
+                shouldRetryComments && commentsJob?.isActive != true -> loadComments()
             }
         }
     }
@@ -1044,39 +1052,49 @@ class PlayerViewModel(
 
     private suspend fun loadWatchNextInternal() {
         if (!Regex("^[\\w-]{6,20}$").matches(videoId)) return
-        _uiState.update {
-            it.copy(
-                relatedLoading = true,
-                relatedError = null,
-                commentsLoading = true,
-                commentsError = null
+        _uiState.update { cur ->
+            cur.copy(
+                relatedLoading = cur.relatedVideos.isEmpty(),
+                relatedError = if (cur.relatedVideos.isEmpty()) null else cur.relatedError,
+                commentsLoading = cur.comments.isEmpty() && !cur.commentsDisabled,
+                commentsError = if (cur.comments.isEmpty() && !cur.commentsDisabled) null else cur.commentsError
             )
         }
         runCatching { youTubeRepository.fetchYouTubeWatchNext(videoId) }
             .onSuccess { result ->
                 _uiState.update { cur ->
                     val commentsResp = result.comments
+                    val keepRelated = cur.relatedVideos.isNotEmpty() && result.relatedVideos.isEmpty()
+                    val resolvedRelated = if (keepRelated) cur.relatedVideos else result.relatedVideos
+                    val resolvedRelatedError = if (resolvedRelated.isEmpty()) "Related videos could not be loaded." else null
+
+                    val keepExistingComments = cur.comments.isNotEmpty()
+                    val resolvedComments = if (keepExistingComments) cur.comments else (commentsResp?.items ?: cur.comments)
+                    val resolvedCommentCount = if (keepExistingComments) cur.commentCount else (commentsResp?.commentCount ?: cur.commentCount)
+                    val resolvedCommentsNext = if (keepExistingComments) cur.commentsNextPage else commentsResp?.nextPage
+                    val resolvedCommentsDisabled = if (keepExistingComments) cur.commentsDisabled else (commentsResp?.disabled ?: false)
+                    val resolvedCommentsError = if (keepExistingComments || commentsResp != null) null else result.commentsError
                     cur.copy(
-                        relatedVideos = result.relatedVideos,
+                        relatedVideos = resolvedRelated,
                         relatedLoading = false,
-                        relatedError = if (result.relatedVideos.isEmpty()) "Related videos could not be loaded." else null,
-                        comments = commentsResp?.items ?: cur.comments,
-                        commentCount = commentsResp?.commentCount ?: cur.commentCount,
-                        commentsNextPage = commentsResp?.nextPage,
-                        commentsDisabled = commentsResp?.disabled ?: false,
+                        relatedError = resolvedRelatedError,
+                        comments = resolvedComments,
+                        commentCount = resolvedCommentCount,
+                        commentsNextPage = resolvedCommentsNext,
+                        commentsDisabled = resolvedCommentsDisabled,
                         commentsLoading = false,
-                        commentsError = if (commentsResp == null) result.commentsError else null
+                        commentsError = resolvedCommentsError
                     )
                 }
             }
             .onFailure { err ->
                 val msg = err.message ?: "Related items could not be loaded."
-                _uiState.update {
-                    it.copy(
+                _uiState.update { cur ->
+                    cur.copy(
                         relatedLoading = false,
-                        relatedError = msg,
+                        relatedError = if (cur.relatedVideos.isEmpty()) msg else null,
                         commentsLoading = false,
-                        commentsError = msg
+                        commentsError = if (cur.comments.isEmpty() && !cur.commentsDisabled) msg else null
                     )
                 }
             }

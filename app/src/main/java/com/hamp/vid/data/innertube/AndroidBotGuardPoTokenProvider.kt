@@ -2,6 +2,7 @@ package com.hamp.vid.data.innertube
 
 import android.content.Context
 import android.util.Log
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -386,6 +387,7 @@ class AndroidBotGuardPoTokenProvider(
                     source = "botguard-rhino"
                 )
             }.getOrElse { err ->
+                if (err is CancellationException) throw err
                 lastError = err.message ?: "BotGuard attestation failed."
                 lastFailureAt = System.currentTimeMillis()
                 Log.w(TAG, "BotGuard PO token generation failed: $lastError")
@@ -997,7 +999,9 @@ class AndroidBotGuardPoTokenProvider(
         }.getOrNull()
         if (attChallenge != null) return@withContext attChallenge
 
-        val waaChallenge = runCatching { fetchChallengeViaWaaCreate(apiKey) }.getOrNull()
+        val waaChallenge = runCatching { fetchChallengeViaWaaCreate(apiKey) }
+            .onFailure { if (it is CancellationException) throw it }
+            .getOrNull()
         if (waaChallenge != null) return@withContext waaChallenge
 
         throw IllegalStateException("Could not acquire BotGuard challenge from /att/get or Waa/Create.")
@@ -1225,7 +1229,9 @@ class AndroidBotGuardPoTokenProvider(
                 }
             }
             result.getOrNull()?.let { return@withContext it }
-            lastErr = result.exceptionOrNull()
+            val err = result.exceptionOrNull()
+            if (err is CancellationException) throw err
+            lastErr = err
         }
         throw (lastErr ?: IllegalStateException("All GenerateIT endpoints failed."))
     }
