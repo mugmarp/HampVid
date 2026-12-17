@@ -56,8 +56,9 @@ internal object PlayerPipMath {
         pipSupported: Boolean,
         hasActivePlayer: Boolean,
         hasActiveSource: Boolean,
+        hasVideoTrack: Boolean = true,
         hasPlaybackError: Boolean
-    ): Boolean = pipSupported && hasActivePlayer && hasActiveSource && !hasPlaybackError
+    ): Boolean = pipSupported && hasActivePlayer && hasActiveSource && hasVideoTrack && !hasPlaybackError
 
     fun canAutoEnterPip(
         pipSupported: Boolean,
@@ -65,6 +66,7 @@ internal object PlayerPipMath {
         isPlaying: Boolean,
         hasActivePlayer: Boolean,
         hasActiveSource: Boolean,
+        hasVideoTrack: Boolean = true,
         hasPlaybackError: Boolean,
         anyModalOpen: Boolean
     ): Boolean = pipSupported &&
@@ -72,6 +74,7 @@ internal object PlayerPipMath {
         isPlaying &&
         hasActivePlayer &&
         hasActiveSource &&
+        hasVideoTrack &&
         !hasPlaybackError &&
         !anyModalOpen
 }

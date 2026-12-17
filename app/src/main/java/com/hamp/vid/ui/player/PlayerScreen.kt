@@ -10,6 +10,7 @@ import android.content.pm.ActivityInfo
 import android.graphics.Rect
 import android.media.AudioManager
 import android.os.Build
+import android.os.PowerManager
 import android.os.SystemClock
 import android.view.LayoutInflater
 import android.view.ViewGroup
@@ -107,8 +108,8 @@ import com.hamp.vid.domain.NetworkPolicy
 import com.hamp.vid.domain.PlaybackSource
 import com.hamp.vid.playback.HampVidPlaybackHost
 import com.hamp.vid.playback.HampVidPlaybackService
+import com.hamp.vid.playback.isLikelyAudioOnlyUri
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.isActive
 import kotlin.math.roundToInt
 
 @Immutable
@@ -190,26 +191,21 @@ fun PlayerScreen(
     val audioManager = remember(context) {
         context.applicationContext.getSystemService(AudioManager::class.java)
     }
+    val powerManager = remember(context) {
+        context.applicationContext.getSystemService(PowerManager::class.java)
+    }
     val snackbarHostState = remember { SnackbarHostState() }
 
     val lifecycleOwner = LocalLifecycleOwner.current
-    var isStarted by remember(lifecycleOwner) {
-        mutableStateOf(lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED))
-    }
     var serviceSessionActive by remember { mutableStateOf(true) }
     var attachVideoSurface by remember { mutableStateOf(true) }
     var pipDismissedPendingStop by remember { mutableStateOf(false) }
 
-    // Acquire or reattach the shared ExoPlayer engine hosted with HampVidPlaybackService
-    var exoPlayer by remember(viewModel, isStarted) {
-        mutableStateOf(
-            if (isStarted) HampVidPlaybackHost.bindViewModel(context, viewModel) else HampVidPlaybackHost.exoPlayer
-        )
-    }
-    LaunchedEffect(runtime.useCompatibilityRenderer, isStarted) {
-        if (isStarted) {
-            exoPlayer = HampVidPlaybackHost.bindViewModel(context, viewModel)
-        }
+    // Observe the single shared ExoPlayer owned by HampVidPlaybackHost
+    val exoPlayer by HampVidPlaybackHost.playerFlow.collectAsStateWithLifecycle()
+
+    LaunchedEffect(viewModel) {
+        HampVidPlaybackHost.bindViewModel(context, viewModel)
     }
 
     // Bind MediaController to HampVidPlaybackService so Media3 manages foreground notification automatically
@@ -406,10 +402,12 @@ fun PlayerScreen(
     val isLiveStream = state.details?.liveState == LiveState.LIVE || state.details?.livestream == true
     val isSeekable = exoPlayer != null && (!isLiveStream || runtime.durationMs > 0L)
 
+    val hasVideoTrack = runtime.hasVideoTrack && !isLikelyAudioOnlyUri(state.localUri)
     val canEnterPipManually = PlayerPipMath.canEnterPipManually(
         pipSupported = pipSupported,
         hasActivePlayer = exoPlayer != null,
         hasActiveSource = activeSource != null,
+        hasVideoTrack = hasVideoTrack,
         hasPlaybackError = state.playbackError != null
     )
     val canAutoEnterPip = PlayerPipMath.canAutoEnterPip(
@@ -418,6 +416,7 @@ fun PlayerScreen(
         isPlaying = runtime.isPlaying,
         hasActivePlayer = exoPlayer != null,
         hasActiveSource = activeSource != null,
+        hasVideoTrack = hasVideoTrack,
         hasPlaybackError = state.playbackError != null,
         anyModalOpen = anyModalOpen
     )
@@ -564,8 +563,7 @@ fun PlayerScreen(
                     if (!currentOfflineOnly && src != null && !MediaSelection.isFreshRemoteSource(src)) {
                         viewModel.retryDetails(force = false)
                     }
-                    exoPlayer = HampVidPlaybackHost.bindViewModel(context, viewModel)
-                    isStarted = true
+                    HampVidPlaybackHost.bindViewModel(context, viewModel)
                 }
                 Lifecycle.Event.ON_RESUME -> {
                     HampVidPlaybackHost.isUiInForeground = true
@@ -609,7 +607,8 @@ fun PlayerScreen(
                 Lifecycle.Event.ON_STOP -> {
                     HampVidPlaybackHost.isUiInForeground = false
                     val player = HampVidPlaybackHost.exoPlayer
-                    val dismissedFromPip = currentPipDismissedPendingStop
+                    val isScreenInteractive = powerManager?.isInteractive != false
+                    val dismissedFromPip = currentPipDismissedPendingStop && isScreenInteractive
                     val activePlayback = player != null && (player.isPlaying || player.playWhenReady)
                     val stayAliveInBackground = !dismissedFromPip && currentBackgroundEnabled && activePlayback
 
@@ -621,9 +620,7 @@ fun PlayerScreen(
                         pipDismissedPendingStop = false
                         attachVideoSurface = false
                         serviceSessionActive = false
-                        HampVidPlaybackHost.pauseAndSuspendForStop()
-                        exoPlayer = null
-                        isStarted = false
+                        HampVidPlaybackHost.pauseAndSuspendForStop(forceAutoPlayOff = dismissedFromPip)
                         runCatching {
                             context.stopService(Intent(context, HampVidPlaybackService::class.java))
                         }
@@ -643,66 +640,6 @@ fun PlayerScreen(
         if (!state.offlineOnly) {
             NetworkPolicy.observeNetworkProfile(context).collect { profile ->
                 viewModel.updateNetworkProfile(profile)
-            }
-        }
-    }
-
-    // Progress-aware buffering stall watchdog: requires meaningful buffer progress (>= 0.75x
-    // real-time) to reset idle time and bounds slow-trickle stalls with an overall buffering cap.
-    LaunchedEffect(
-        exoPlayer,
-        activeSource?.uri,
-        activeSource?.audioUri,
-        activeSource?.dashManifestXml,
-        activeSource?.contentType,
-        state.candidateIndex,
-        runtime.isBuffering,
-        HampVidPlaybackHost.shouldAutoPlay,
-        state.offlineOnly
-    ) {
-        val player = exoPlayer ?: return@LaunchedEffect
-        if (activeSource == null || !runtime.isBuffering || !HampVidPlaybackHost.shouldAutoPlay || state.offlineOnly) {
-            return@LaunchedEffect
-        }
-        var lastPosMs = player.currentPosition.coerceAtLeast(0L)
-        var lastBufferedMs = player.bufferedPosition.coerceAtLeast(lastPosMs)
-        var stalledIdleMs = 0L
-        var totalBufferingWaitMs = 0L
-        val pollIntervalMs = 2_000L
-        while (isActive && runtime.isBuffering && HampVidPlaybackHost.shouldAutoPlay) {
-            delay(pollIntervalMs)
-            val curPosMs = player.currentPosition.coerceAtLeast(0L)
-            val curBufMs = player.bufferedPosition.coerceAtLeast(curPosMs)
-            if (player.isPlaying) {
-                stalledIdleMs = 0L
-                totalBufferingWaitMs = 0L
-                lastPosMs = curPosMs
-                lastBufferedMs = curBufMs
-                continue
-            }
-            totalBufferingWaitMs += pollIntervalMs
-            val meaningfulProgress = curPosMs > lastPosMs + 250L || curBufMs > lastBufferedMs + 1_500L
-            if (meaningfulProgress) {
-                stalledIdleMs = 0L
-                lastPosMs = curPosMs
-                lastBufferedMs = curBufMs
-            } else {
-                stalledIdleMs += pollIntervalMs
-            }
-            val stallThresholdMs = if (runtime.posterVisible) 12_000L else 16_000L
-            val trickleCapMs = if (runtime.posterVisible) 24_000L else 32_000L
-            if (stalledIdleMs >= stallThresholdMs || totalBufferingWaitMs >= trickleCapMs) {
-                val beforeCandidateIdx = viewModel.uiState.value.candidateIndex
-                val switched = viewModel.onPlaybackStalled()
-                val afterCandidateIdx = viewModel.uiState.value.candidateIndex
-                if (switched && afterCandidateIdx != beforeCandidateIdx && curPosMs > 0L && !player.isCurrentMediaItemLive) {
-                    HampVidPlaybackHost.pendingRestorePositionMs = curPosMs
-                    HampVidPlaybackHost.restorePending = true
-                }
-                stalledIdleMs = 0L
-                totalBufferingWaitMs = 0L
-                lastPosMs = curPosMs
-                lastBufferedMs = curBufMs
             }
         }
     }

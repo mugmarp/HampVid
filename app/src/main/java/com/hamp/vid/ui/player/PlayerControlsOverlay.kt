@@ -895,6 +895,9 @@ internal fun BoxScope.PlayerControlsLayer(
             ) {
                 if (isLive) {
                     Row(
+                        modifier = Modifier
+                            .weight(1f)
+                            .padding(end = 6.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
@@ -908,13 +911,18 @@ internal fun BoxScope.PlayerControlsLayer(
                                 text = "LIVE",
                                 color = Color.White,
                                 style = MaterialTheme.typography.labelSmall,
-                                fontWeight = FontWeight.Bold
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                softWrap = false
                             )
                         }
                         Text(
                             text = if (props.durationMs > 0L) formatPlayerTime(props.durationMs) else "Streaming",
                             color = Color.White.copy(alpha = 0.85f),
-                            style = MaterialTheme.typography.labelMedium
+                            style = MaterialTheme.typography.labelMedium,
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                 } else {
@@ -924,7 +932,12 @@ internal fun BoxScope.PlayerControlsLayer(
                         }",
                         color = Color.White.copy(alpha = 0.85f),
                         style = MaterialTheme.typography.labelMedium,
-                        maxLines = 1
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier
+                            .weight(1f)
+                            .padding(end = 6.dp)
                     )
                 }
 
@@ -937,7 +950,9 @@ internal fun BoxScope.PlayerControlsLayer(
                             text = if (state.playbackSpeed == 1.0f) "1×" else "${state.playbackSpeed}×",
                             color = Color.White,
                             style = MaterialTheme.typography.labelMedium,
-                            fontWeight = FontWeight.Bold
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            softWrap = false
                         )
                     }
 
@@ -956,7 +971,8 @@ internal fun BoxScope.PlayerControlsLayer(
                     if (props.pipSupported) {
                         PlayerControlPill(
                             onClick = props.onEnterPip,
-                            testTag = "player_pip_button"
+                            testTag = "player_pip_button",
+                            enabled = props.canEnterPipManually
                         ) {
                             Icon(
                                 imageVector = Icons.Outlined.PictureInPictureAlt,

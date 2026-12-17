@@ -720,6 +720,7 @@ internal fun PlayerModalSheets(
 internal fun PlayerControlPill(
     onClick: () -> Unit,
     testTag: String,
+    enabled: Boolean = true,
     content: @Composable () -> Unit
 ) {
     Box(
@@ -727,7 +728,7 @@ internal fun PlayerControlPill(
             .padding(end = 2.dp)
             .minimumInteractiveComponentSize()
             .clip(RoundedCornerShape(8.dp))
-            .clickable(role = Role.Button, onClick = onClick)
+            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
             .testTag(testTag),
         contentAlignment = Alignment.Center
     ) {

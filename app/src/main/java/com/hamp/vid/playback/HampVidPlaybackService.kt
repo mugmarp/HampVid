@@ -40,6 +40,7 @@ import com.hamp.vid.domain.MediaSelection
 import com.hamp.vid.domain.PlaybackSource
 import com.hamp.vid.ui.player.PlayerUiState
 import com.hamp.vid.ui.player.PlayerViewModel
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -52,6 +53,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.util.IdentityHashMap
 import java.util.concurrent.CopyOnWriteArraySet
 
 @OptIn(UnstableApi::class)
@@ -60,6 +62,7 @@ data class PlayerRuntimeSnapshot(
     val isEnded: Boolean = false,
     val isBuffering: Boolean = false,
     val posterVisible: Boolean = true,
+    val hasVideoTrack: Boolean = true,
     val videoWidth: Int = 0,
     val videoHeight: Int = 0,
     val durationMs: Long = 0L,
@@ -70,23 +73,43 @@ data class PlayerRuntimeSnapshot(
 
 @OptIn(UnstableApi::class)
 class HampVidSessionPlayer(
-    exoPlayer: ExoPlayer,
+    private val delegatePlayer: Player,
     private val canSkipPrevious: () -> Boolean,
     private val canSkipNext: () -> Boolean,
     private val onSkipPrevious: () -> Unit,
     private val onSkipNext: () -> Unit
-) : ForwardingPlayer(exoPlayer) {
+) : ForwardingPlayer(delegatePlayer) {
 
     private val registeredListeners = CopyOnWriteArraySet<Player.Listener>()
+    private val listenerWrappers = IdentityHashMap<Player.Listener, Player.Listener>()
 
     override fun addListener(listener: Player.Listener) {
-        registeredListeners.add(listener)
-        super.addListener(listener)
+        if (registeredListeners.add(listener)) {
+            val wrapped = object : Player.Listener by listener {
+                override fun onEvents(player: Player, events: Player.Events) {
+                    listener.onEvents(this@HampVidSessionPlayer, events)
+                }
+
+                override fun onAvailableCommandsChanged(availableCommands: Player.Commands) {
+                    // Always advertise queue Next/Previous commands instead of raw single-item ExoPlayer commands
+                    listener.onAvailableCommandsChanged(this@HampVidSessionPlayer.availableCommands)
+                }
+            }
+            synchronized(listenerWrappers) {
+                listenerWrappers[listener] = wrapped
+            }
+            delegatePlayer.addListener(wrapped)
+        }
     }
 
     override fun removeListener(listener: Player.Listener) {
         registeredListeners.remove(listener)
-        super.removeListener(listener)
+        val wrapped = synchronized(listenerWrappers) { listenerWrappers.remove(listener) }
+        if (wrapped != null) {
+            delegatePlayer.removeListener(wrapped)
+        } else {
+            delegatePlayer.removeListener(listener)
+        }
     }
 
     fun notifyCommandsChanged() {
@@ -156,6 +179,9 @@ object HampVidPlaybackHost {
     private val _runtimeState = MutableStateFlow(PlayerRuntimeSnapshot())
     val runtimeState: StateFlow<PlayerRuntimeSnapshot> = _runtimeState.asStateFlow()
 
+    private val _playerFlow = MutableStateFlow<ExoPlayer?>(null)
+    val playerFlow: StateFlow<ExoPlayer?> = _playerFlow.asStateFlow()
+
     var exoPlayer: ExoPlayer? = null
         private set
     var trackSelector: DefaultTrackSelector? = null
@@ -170,6 +196,7 @@ object HampVidPlaybackHost {
     private var observerJob: Job? = null
     private var sourceLoadJob: Job? = null
     private var progressTickJob: Job? = null
+    private var stallWatchdogJob: Job? = null
 
     private var useCompatibilityRenderer: Boolean = false
     private var loadedSourceSignature: String? = null
@@ -187,7 +214,6 @@ object HampVidPlaybackHost {
     private var onSessionPlayerUpdated: ((HampVidSessionPlayer) -> Unit)? = null
     private var onSeekBurstInvalidate: (() -> Unit)? = null
     private var onControlsReset: ((Int) -> Unit)? = null
-    private var onTrackReloadNeeded: (() -> Unit)? = null
 
     private var playerListener: Player.Listener? = null
     private var lastCommandFlags: Pair<Boolean, Boolean>? = null
@@ -231,6 +257,7 @@ object HampVidPlaybackHost {
             pausedByLifecycle = false
             _runtimeState.value = PlayerRuntimeSnapshot(
                 positionMs = viewModel.savedPositionMs,
+                hasVideoTrack = !isLikelyAudioOnlyUri(viewModel.uiState.value.localUri),
                 useCompatibilityRenderer = false
             )
         } else if (engineWasAbsent) {
@@ -352,7 +379,7 @@ object HampVidPlaybackHost {
         player.addListener(listener)
 
         val wrapper = HampVidSessionPlayer(
-            exoPlayer = player,
+            delegatePlayer = player,
             canSkipPrevious = { boundViewModel?.uiState?.value?.hasPrevious == true },
             canSkipNext = { boundViewModel?.uiState?.value?.nextQueueItem != null },
             onSkipPrevious = {
@@ -378,6 +405,7 @@ object HampVidPlaybackHost {
         playerListener = listener
         sessionPlayer = wrapper
         loadedSourceSignature = null
+        _playerFlow.value = player
         _runtimeState.update { it.copy(useCompatibilityRenderer = forceCompat) }
         onSessionPlayerUpdated?.invoke(wrapper)
         return player
@@ -388,8 +416,10 @@ object HampVidPlaybackHost {
             _runtimeState.update { it.copy(isPlaying = playing) }
             if (playing) {
                 startProgressLoop()
+                stopStallWatchdog()
             } else {
                 stopProgressLoop()
+                maybeStartStallWatchdog()
             }
         }
 
@@ -397,19 +427,27 @@ object HampVidPlaybackHost {
             if (playWhenReady) {
                 pausedByLifecycle = false
                 shouldAutoPlay = true
-            } else if (!pausedByLifecycle) {
-                shouldAutoPlay = false
+                maybeStartStallWatchdog()
+            } else {
+                if (!pausedByLifecycle) {
+                    shouldAutoPlay = false
+                }
+                stopStallWatchdog()
             }
         }
 
         override fun onRenderedFirstFrame() {
-            _runtimeState.update { it.copy(posterVisible = false) }
+            _runtimeState.update { it.copy(posterVisible = false, hasVideoTrack = true) }
         }
 
         override fun onVideoSizeChanged(videoSize: VideoSize) {
             if (videoSize.width > 0 && videoSize.height > 0) {
                 _runtimeState.update {
-                    it.copy(videoWidth = videoSize.width, videoHeight = videoSize.height)
+                    it.copy(
+                        videoWidth = videoSize.width,
+                        videoHeight = videoSize.height,
+                        hasVideoTrack = true
+                    )
                 }
             }
         }
@@ -417,6 +455,7 @@ object HampVidPlaybackHost {
         override fun onTracksChanged(tracks: Tracks) {
             val vm = boundViewModel ?: return
             val videoGroups = tracks.groups.filter { it.type == C.TRACK_TYPE_VIDEO }
+            val hasAnyVideoTrack = videoGroups.any { grp -> grp.length > 0 }
             val activeFormat = videoGroups
                 .firstOrNull { it.isSelected }
                 ?.let { grp ->
@@ -428,6 +467,12 @@ object HampVidPlaybackHost {
             if (currentSizeMissing && activeFormat != null && activeFormat.width > 0 && activeFormat.height > 0) {
                 _runtimeState.update {
                     it.copy(videoWidth = activeFormat.width, videoHeight = activeFormat.height)
+                }
+            }
+            if (tracks.groups.isNotEmpty()) {
+                val uriAudioOnly = isLikelyAudioOnlyUri(vm.uiState.value.localUri)
+                _runtimeState.update {
+                    it.copy(hasVideoTrack = hasAnyVideoTrack && !uriAudioOnly)
                 }
             }
             val activeHeight = MediaSelection.effectiveResolutionTier(
@@ -457,6 +502,12 @@ object HampVidPlaybackHost {
             val buffering = playbackState == Player.STATE_BUFFERING
             val ended = playbackState == Player.STATE_ENDED
             _runtimeState.update { it.copy(isBuffering = buffering, isEnded = ended) }
+
+            if (buffering) {
+                maybeStartStallWatchdog()
+            } else {
+                stopStallWatchdog()
+            }
 
             if (ended) {
                 onSeekBurstInvalidate?.invoke()
@@ -503,6 +554,7 @@ object HampVidPlaybackHost {
         }
 
         override fun onPlayerError(error: PlaybackException) {
+            stopStallWatchdog()
             val pos = player.currentPosition
             if (pos > 0L && !player.isCurrentMediaItemLive) {
                 pendingRestorePositionMs = pos
@@ -552,6 +604,71 @@ object HampVidPlaybackHost {
         progressTickJob = null
     }
 
+    // Runs inside hostScope so stall recovery also heals frozen streams while in background or PiP
+    private fun maybeStartStallWatchdog() {
+        val player = exoPlayer ?: return
+        val vm = boundViewModel ?: return
+        val state = vm.uiState.value
+        val snap = _runtimeState.value
+        if (state.activeSource == null || !snap.isBuffering || !shouldAutoPlay || state.offlineOnly) {
+            return
+        }
+        if (stallWatchdogJob?.isActive == true) return
+
+        stallWatchdogJob = hostScope.launch {
+            var lastPosMs = player.currentPosition.coerceAtLeast(0L)
+            var lastBufferedMs = player.bufferedPosition.coerceAtLeast(lastPosMs)
+            var stalledIdleMs = 0L
+            var totalBufferingWaitMs = 0L
+            val pollIntervalMs = 2_000L
+
+            while (isActive && _runtimeState.value.isBuffering && shouldAutoPlay && exoPlayer === player) {
+                delay(pollIntervalMs)
+                val curVm = boundViewModel ?: break
+                if (curVm.uiState.value.offlineOnly || curVm.uiState.value.activeSource == null) break
+                val curPosMs = player.currentPosition.coerceAtLeast(0L)
+                val curBufMs = player.bufferedPosition.coerceAtLeast(curPosMs)
+                if (player.isPlaying) {
+                    stalledIdleMs = 0L
+                    totalBufferingWaitMs = 0L
+                    lastPosMs = curPosMs
+                    lastBufferedMs = curBufMs
+                    continue
+                }
+                totalBufferingWaitMs += pollIntervalMs
+                val meaningfulProgress = curPosMs > lastPosMs + 250L || curBufMs > lastBufferedMs + 1_500L
+                if (meaningfulProgress) {
+                    stalledIdleMs = 0L
+                    lastPosMs = curPosMs
+                    lastBufferedMs = curBufMs
+                } else {
+                    stalledIdleMs += pollIntervalMs
+                }
+                val posterStillVisible = _runtimeState.value.posterVisible
+                val stallThresholdMs = if (posterStillVisible) 12_000L else 16_000L
+                val trickleCapMs = if (posterStillVisible) 24_000L else 32_000L
+                if (stalledIdleMs >= stallThresholdMs || totalBufferingWaitMs >= trickleCapMs) {
+                    val beforeCandidateIdx = curVm.uiState.value.candidateIndex
+                    val switched = curVm.onPlaybackStalled()
+                    val afterCandidateIdx = curVm.uiState.value.candidateIndex
+                    if (switched && afterCandidateIdx != beforeCandidateIdx && curPosMs > 0L && !player.isCurrentMediaItemLive) {
+                        pendingRestorePositionMs = curPosMs
+                        restorePending = true
+                    }
+                    stalledIdleMs = 0L
+                    totalBufferingWaitMs = 0L
+                    lastPosMs = curPosMs
+                    lastBufferedMs = curBufMs
+                }
+            }
+        }
+    }
+
+    private fun stopStallWatchdog() {
+        stallWatchdogJob?.cancel()
+        stallWatchdogJob = null
+    }
+
     private fun startStateCollection(appCtx: Context, viewModel: PlayerViewModel) {
         observerJob?.cancel()
         observerJob = hostScope.launch {
@@ -564,6 +681,7 @@ object HampVidPlaybackHost {
                     loadedVideoId = state.videoId
                     loadedSourceSignature = null
                     useCompatibilityRenderer = false
+                    stopStallWatchdog()
                     val snapshotPos = viewModel.savedPositionMs
                     pendingRestorePositionMs = snapshotPos
                     restorePending = snapshotPos > 0L
@@ -573,6 +691,7 @@ object HampVidPlaybackHost {
                         positionMs = snapshotPos,
                         isBuffering = !state.offlineOnly,
                         posterVisible = true,
+                        hasVideoTrack = !isLikelyAudioOnlyUri(state.localUri),
                         useCompatibilityRenderer = false
                     )
                     onControlsReset?.invoke(state.playbackSessionNonce)
@@ -598,6 +717,7 @@ object HampVidPlaybackHost {
                 if (activeSource == null) {
                     if (player.mediaItemCount > 0 || loadedSourceSignature != null) {
                         sourceLoadJob?.cancel()
+                        stopStallWatchdog()
                         player.stop()
                         player.clearMediaItems()
                         loadedSourceSignature = null
@@ -647,139 +767,161 @@ object HampVidPlaybackHost {
 
         sourceLoadJob?.cancel()
         sourceLoadJob = hostScope.launch {
-            val hadMediaLoaded = player.mediaItemCount > 0 && sameVideoReload
-            val isLiveStream = state.details?.liveState == LiveState.LIVE || state.details?.livestream == true
-            val rawPlayerDuration = if (sameVideoReload) {
-                player.duration.takeIf { it != C.TIME_UNSET && it > 0L } ?: _runtimeState.value.durationMs
-            } else {
-                0L
-            }
-            val rawStartMs = when {
-                isLiveStream -> 0L
-                restorePending -> pendingRestorePositionMs.coerceAtLeast(0L)
-                hadMediaLoaded && player.playbackState != Player.STATE_ENDED && player.currentPosition > 500L ->
-                    player.currentPosition.coerceAtLeast(0L)
-                else -> 0L
-            }
-            val startPositionMs = if (!isLiveStream && rawPlayerDuration > 1_500L && rawStartMs >= rawPlayerDuration - 500L) {
-                (rawPlayerDuration - 1_500L).coerceAtLeast(0L)
-            } else {
-                rawStartMs
-            }
-            _runtimeState.update { cur ->
-                cur.copy(
-                    positionMs = if (startPositionMs > 0L) startPositionMs else cur.positionMs,
-                    isEnded = false,
-                    posterVisible = !hadMediaLoaded || cur.posterVisible,
-                    isBuffering = true
-                )
-            }
+            try {
+                val hadMediaLoaded = player.mediaItemCount > 0 && sameVideoReload
+                val isLiveStream = state.details?.liveState == LiveState.LIVE || state.details?.livestream == true
+                val rawPlayerDuration = if (sameVideoReload) {
+                    player.duration.takeIf { it != C.TIME_UNSET && it > 0L } ?: _runtimeState.value.durationMs
+                } else {
+                    0L
+                }
+                val rawStartMs = when {
+                    isLiveStream -> 0L
+                    restorePending -> pendingRestorePositionMs.coerceAtLeast(0L)
+                    hadMediaLoaded && player.playbackState != Player.STATE_ENDED && player.currentPosition > 500L ->
+                        player.currentPosition.coerceAtLeast(0L)
+                    else -> 0L
+                }
+                val startPositionMs = if (!isLiveStream && rawPlayerDuration > 1_500L && rawStartMs >= rawPlayerDuration - 500L) {
+                    (rawPlayerDuration - 1_500L).coerceAtLeast(0L)
+                } else {
+                    rawStartMs
+                }
+                _runtimeState.update { cur ->
+                    cur.copy(
+                        positionMs = if (startPositionMs > 0L) startPositionMs else cur.positionMs,
+                        isEnded = false,
+                        posterVisible = !hadMediaLoaded || cur.posterVisible,
+                        hasVideoTrack = !isLikelyAudioOnlyUri(state.localUri),
+                        isBuffering = true
+                    )
+                }
 
-            val okHttpFactory = OkHttpDataSource.Factory(viewModel.streamingHttpClient as okhttp3.Call.Factory)
-            if (activeSource.headers.isNotEmpty()) {
-                okHttpFactory.setDefaultRequestProperties(activeSource.headers)
-                activeSource.headers["User-Agent"]?.let { okHttpFactory.setUserAgent(it) }
-            }
-            val playbackCache = if (MediaPlaybackCache.isCacheableSource(activeSource, state.offlineOnly, isLiveStream)) {
-                withContext(Dispatchers.IO) { MediaPlaybackCache.getCache(appCtx) }
-            } else {
-                null
-            }
-            val dataSourceFactory = if (playbackCache != null) {
-                MediaPlaybackCache.wrapDataSourceFactory(
-                    upstreamFactory = okHttpFactory,
-                    videoId = state.videoId,
-                    cache = playbackCache
-                )
-            } else {
-                DefaultDataSource.Factory(appCtx, okHttpFactory)
-            }
-
-            val artwork = state.thumbnail.takeIf { it.isNotBlank() }?.let { runCatching { it.toUri() }.getOrNull() }
-            val metadata = MediaMetadata.Builder()
-                .setTitle(state.title)
-                .setArtist(state.channel.ifBlank { "YouTube" })
-                .apply { artwork?.let(::setArtworkUri) }
-                .build()
-
-            if (activeSource.contentType == ContentType.DASH) {
-                val xml = activeSource.dashManifestXml
-                val dashSource = if (!xml.isNullOrBlank()) {
-                    val manifestUri = "https://www.youtube.com/manifest.mpd".toUri()
-                    val manifest = withContext(Dispatchers.Default) {
-                        runCatching {
-                            DashManifestParser().parse(
-                                manifestUri,
-                                xml.byteInputStream()
-                            )
-                        }.getOrNull()
-                    }
-                    manifest?.let { parsed ->
-                        val dashMediaItem = MediaItem.Builder()
-                            .setUri(manifestUri)
-                            .setMediaMetadata(metadata)
-                            .build()
-                        DashMediaSource.Factory(dataSourceFactory).createMediaSource(parsed, dashMediaItem)
-                    }
+                val okHttpFactory = OkHttpDataSource.Factory(viewModel.streamingHttpClient as okhttp3.Call.Factory)
+                if (activeSource.headers.isNotEmpty()) {
+                    okHttpFactory.setDefaultRequestProperties(activeSource.headers)
+                    activeSource.headers["User-Agent"]?.let { okHttpFactory.setUserAgent(it) }
+                }
+                val playbackCache = if (MediaPlaybackCache.isCacheableSource(activeSource, state.offlineOnly, isLiveStream)) {
+                    withContext(Dispatchers.IO) { MediaPlaybackCache.getCache(appCtx) }
                 } else {
                     null
                 }
-                if (exoPlayer !== player) return@launch
-                if (dashSource != null) {
-                    restorePending = false
-                    if (startPositionMs > 0L) {
-                        player.setMediaSource(dashSource, startPositionMs)
-                    } else {
-                        player.setMediaSource(dashSource)
-                    }
-                    player.playWhenReady = shouldAutoPlay
-                    player.prepare()
+                val dataSourceFactory = if (playbackCache != null) {
+                    MediaPlaybackCache.wrapDataSourceFactory(
+                        upstreamFactory = okHttpFactory,
+                        videoId = state.videoId,
+                        cache = playbackCache
+                    )
                 } else {
-                    viewModel.onPlaybackFailed("Adaptive DASH manifest could not be parsed.")
+                    DefaultDataSource.Factory(appCtx, okHttpFactory)
                 }
-                return@launch
-            }
 
-            val videoItem = MediaItem.Builder()
-                .setUri(activeSource.uri)
-                .setMediaMetadata(metadata)
-                .build()
-            val videoSource = DefaultMediaSourceFactory(dataSourceFactory)
-                .createMediaSource(videoItem)
-            val pairedAudioUri = activeSource.audioUri
-            val finalSource = if (!pairedAudioUri.isNullOrBlank()) {
-                val audioFactory = if (activeSource.audioHeaders.isNotEmpty() && activeSource.audioHeaders != activeSource.headers) {
-                    val audioHttp = OkHttpDataSource.Factory(viewModel.streamingHttpClient as okhttp3.Call.Factory)
-                        .setDefaultRequestProperties(activeSource.audioHeaders)
-                    activeSource.audioHeaders["User-Agent"]?.let { audioHttp.setUserAgent(it) }
-                    if (playbackCache != null) {
-                        MediaPlaybackCache.wrapDataSourceFactory(
-                            upstreamFactory = audioHttp,
-                            videoId = state.videoId,
-                            cache = playbackCache
-                        )
+                val artwork = state.thumbnail.takeIf { it.isNotBlank() }?.let { runCatching { it.toUri() }.getOrNull() }
+                val metadata = MediaMetadata.Builder()
+                    .setTitle(state.title)
+                    .setArtist(state.channel.ifBlank { "YouTube" })
+                    .apply { artwork?.let(::setArtworkUri) }
+                    .build()
+
+                if (activeSource.contentType == ContentType.DASH) {
+                    val xml = activeSource.dashManifestXml
+                    val dashSource = if (!xml.isNullOrBlank()) {
+                        val manifestUri = "https://www.youtube.com/manifest.mpd".toUri()
+                        val manifest = withContext(Dispatchers.Default) {
+                            runCatching {
+                                DashManifestParser().parse(
+                                    manifestUri,
+                                    xml.byteInputStream()
+                                )
+                            }.getOrNull()
+                        }
+                        manifest?.let { parsed ->
+                            val dashMediaItem = MediaItem.Builder()
+                                .setUri(manifestUri)
+                                .setMediaMetadata(metadata)
+                                .build()
+                            DashMediaSource.Factory(dataSourceFactory).createMediaSource(parsed, dashMediaItem)
+                        }
                     } else {
-                        DefaultDataSource.Factory(appCtx, audioHttp)
+                        null
                     }
-                } else {
-                    dataSourceFactory
+                    if (exoPlayer !== player) {
+                        if (loadedSourceSignature == sig) loadedSourceSignature = null
+                        return@launch
+                    }
+                    if (dashSource != null) {
+                        restorePending = false
+                        if (startPositionMs > 0L) {
+                            player.setMediaSource(dashSource, startPositionMs)
+                        } else {
+                            player.setMediaSource(dashSource)
+                        }
+                        player.playWhenReady = shouldAutoPlay
+                        player.prepare()
+                        sessionPlayer?.notifyCommandsChanged()
+                    } else {
+                        if (loadedSourceSignature == sig) loadedSourceSignature = null
+                        viewModel.onPlaybackFailed("Adaptive DASH manifest could not be parsed.")
+                    }
+                    return@launch
                 }
-                val audioSource = DefaultMediaSourceFactory(audioFactory)
-                    .createMediaSource(MediaItem.fromUri(pairedAudioUri))
-                MergingMediaSource(true, videoSource, audioSource)
-            } else {
-                videoSource
-            }
 
-            if (exoPlayer !== player) return@launch
-            restorePending = false
-            if (startPositionMs > 0L) {
-                player.setMediaSource(finalSource, startPositionMs)
-            } else {
-                player.setMediaSource(finalSource)
+                val videoItem = MediaItem.Builder()
+                    .setUri(activeSource.uri)
+                    .setMediaMetadata(metadata)
+                    .build()
+                val videoSource = DefaultMediaSourceFactory(dataSourceFactory)
+                    .createMediaSource(videoItem)
+                val pairedAudioUri = activeSource.audioUri
+                val finalSource = if (!pairedAudioUri.isNullOrBlank()) {
+                    val audioFactory = if (activeSource.audioHeaders.isNotEmpty() && activeSource.audioHeaders != activeSource.headers) {
+                        val audioHttp = OkHttpDataSource.Factory(viewModel.streamingHttpClient as okhttp3.Call.Factory)
+                            .setDefaultRequestProperties(activeSource.audioHeaders)
+                        activeSource.audioHeaders["User-Agent"]?.let { audioHttp.setUserAgent(it) }
+                        if (playbackCache != null) {
+                            MediaPlaybackCache.wrapDataSourceFactory(
+                                upstreamFactory = audioHttp,
+                                videoId = state.videoId,
+                                cache = playbackCache
+                            )
+                        } else {
+                            DefaultDataSource.Factory(appCtx, audioHttp)
+                        }
+                    } else {
+                        dataSourceFactory
+                    }
+                    val audioSource = DefaultMediaSourceFactory(audioFactory)
+                        .createMediaSource(MediaItem.fromUri(pairedAudioUri))
+                    MergingMediaSource(true, videoSource, audioSource)
+                } else {
+                    videoSource
+                }
+
+                if (exoPlayer !== player) {
+                    if (loadedSourceSignature == sig) loadedSourceSignature = null
+                    return@launch
+                }
+                restorePending = false
+                if (startPositionMs > 0L) {
+                    player.setMediaSource(finalSource, startPositionMs)
+                } else {
+                    player.setMediaSource(finalSource)
+                }
+                player.playWhenReady = shouldAutoPlay
+                player.prepare()
+                sessionPlayer?.notifyCommandsChanged()
+            } catch (ce: CancellationException) {
+                if (loadedSourceSignature == sig) {
+                    loadedSourceSignature = null
+                }
+                throw ce
+            } catch (t: Throwable) {
+                if (loadedSourceSignature == sig) {
+                    loadedSourceSignature = null
+                }
+                viewModel.onPlaybackFailed(t.localizedMessage ?: "Failed to prepare media source.")
             }
-            player.playWhenReady = shouldAutoPlay
-            player.prepare()
         }
     }
 
@@ -874,17 +1016,25 @@ object HampVidPlaybackHost {
         }
     }
 
-    fun pauseAndSuspendForStop() {
+    fun pauseAndSuspendForStop(forceAutoPlayOff: Boolean = false) {
         val vm = boundViewModel
         val player = exoPlayer
+        if (forceAutoPlayOff) {
+            shouldAutoPlay = false
+        }
         if (vm != null && player != null) {
             vm.savePlaybackSnapshot(
                 positionMs = snapshotCurrentPosition(),
-                autoPlay = shouldAutoPlay
+                autoPlay = if (forceAutoPlayOff) false else shouldAutoPlay
             )
             if (player.isPlaying || player.playWhenReady) {
                 player.pause()
             }
+        } else if (vm != null && forceAutoPlayOff) {
+            vm.savePlaybackSnapshot(
+                positionMs = vm.savedPositionMs,
+                autoPlay = false
+            )
         }
         keepAliveInBackground = false
         pausedByLifecycle = false
@@ -902,6 +1052,7 @@ object HampVidPlaybackHost {
         observerJob = null
         sourceLoadJob?.cancel()
         sourceLoadJob = null
+        stopStallWatchdog()
         stopProgressLoop()
         boundViewModel = null
         boundViewModelId = null
@@ -917,6 +1068,7 @@ object HampVidPlaybackHost {
         observerJob = null
         sourceLoadJob?.cancel()
         sourceLoadJob = null
+        stopStallWatchdog()
         stopProgressLoop()
         boundViewModel = null
         boundViewModelId = null
@@ -926,6 +1078,7 @@ object HampVidPlaybackHost {
     }
 
     private fun releaseEngineOnly() {
+        stopStallWatchdog()
         stopProgressLoop()
         sourceLoadJob?.cancel()
         sourceLoadJob = null
@@ -936,12 +1089,25 @@ object HampVidPlaybackHost {
         }
         player?.release()
         exoPlayer = null
+        _playerFlow.value = null
         trackSelector = null
         playerListener = null
         sessionPlayer = null
         loadedSourceSignature = null
         _runtimeState.update { it.copy(isPlaying = false, isBuffering = false) }
     }
+}
+
+internal fun isLikelyAudioOnlyUri(uri: String?): Boolean {
+    if (uri.isNullOrBlank()) return false
+    val clean = uri.substringBefore('?').substringBefore('#').lowercase()
+    return clean.endsWith(".m4a") ||
+        clean.endsWith(".mp3") ||
+        clean.endsWith(".aac") ||
+        clean.endsWith(".ogg") ||
+        clean.endsWith(".opus") ||
+        clean.endsWith(".flac") ||
+        clean.endsWith(".wav")
 }
 
 @OptIn(UnstableApi::class)
@@ -1010,7 +1176,9 @@ class HampVidPlaybackService : MediaSessionService() {
 
         HampVidPlaybackHost.setSessionPlayerCallback { updatedPlayer ->
             mediaSession?.player = updatedPlayer
+            updatedPlayer.notifyCommandsChanged()
         }
+        sessionPlayer.notifyCommandsChanged()
     }
 
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? = mediaSession

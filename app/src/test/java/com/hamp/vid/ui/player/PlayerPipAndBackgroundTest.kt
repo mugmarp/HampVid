@@ -5,6 +5,8 @@ import android.content.Intent
 import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
+import androidx.media3.common.Player
+import androidx.media3.exoplayer.ExoPlayer
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import com.hamp.vid.MainActivity
@@ -20,6 +22,8 @@ import com.hamp.vid.data.download.DownloadRepository
 import com.hamp.vid.data.innertube.InnerTubeClient
 import com.hamp.vid.playback.HampVidPlaybackHost
 import com.hamp.vid.playback.HampVidPlaybackService
+import com.hamp.vid.playback.HampVidSessionPlayer
+import com.hamp.vid.playback.isLikelyAudioOnlyUri
 import com.hamp.vid.ui.profile.ProfileSettingsViewModel
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -246,5 +250,106 @@ class PlayerPipAndBackgroundTest {
         assertNotNull(service)
         assertNotNull(HampVidPlaybackHost.sessionPlayer)
         serviceController.destroy()
+    }
+
+    @Test
+    fun sessionPlayerAdvertisesAndPropagatesQueueSkipCommands() {
+        val delegate = ExoPlayer.Builder(context).build()
+        try {
+            var hasPrev = false
+            var hasNext = true
+            var skippedPrevCount = 0
+            var skippedNextCount = 0
+
+            val sessionPlayer = HampVidSessionPlayer(
+                delegatePlayer = delegate,
+                canSkipPrevious = { hasPrev },
+                canSkipNext = { hasNext },
+                onSkipPrevious = { skippedPrevCount++ },
+                onSkipNext = { skippedNextCount++ }
+            )
+
+            val receivedCommands = mutableListOf<Player.Commands>()
+            val listener = object : Player.Listener {
+                override fun onAvailableCommandsChanged(availableCommands: Player.Commands) {
+                    receivedCommands.add(availableCommands)
+                }
+            }
+            sessionPlayer.addListener(listener)
+
+            // Initial state: Next is available, Prev is not
+            assertTrue(sessionPlayer.isCommandAvailable(Player.COMMAND_SEEK_TO_NEXT))
+            assertTrue(sessionPlayer.isCommandAvailable(Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM))
+            assertTrue(sessionPlayer.availableCommands.contains(Player.COMMAND_SEEK_TO_NEXT))
+            assertFalse(sessionPlayer.hasPreviousMediaItem())
+            assertTrue(sessionPlayer.hasNextMediaItem())
+
+            sessionPlayer.seekToNext()
+            assertEquals(1, skippedNextCount)
+
+            // Flip queue flags and broadcast command change
+            hasPrev = true
+            hasNext = false
+            sessionPlayer.notifyCommandsChanged()
+
+            assertTrue(receivedCommands.isNotEmpty())
+            val latest = receivedCommands.last()
+            assertFalse(latest.contains(Player.COMMAND_SEEK_TO_NEXT))
+            assertTrue(latest.contains(Player.COMMAND_SEEK_TO_PREVIOUS))
+
+            sessionPlayer.seekToPrevious()
+            assertEquals(1, skippedPrevCount)
+
+            sessionPlayer.removeListener(listener)
+        } finally {
+            delegate.release()
+        }
+    }
+
+    @Test
+    fun audioOnlyTracksStayInBackgroundAudioAndDoNotTriggerPip() {
+        assertTrue(isLikelyAudioOnlyUri("file:///storage/emulated/0/Music/track.m4a"))
+        assertTrue(isLikelyAudioOnlyUri("https://example.com/audio.opus?token=123"))
+        assertTrue(isLikelyAudioOnlyUri("/cache/song.MP3#frag"))
+        assertFalse(isLikelyAudioOnlyUri("file:///cache/video.mp4"))
+        assertFalse(isLikelyAudioOnlyUri(null))
+
+        assertFalse(
+            PlayerPipMath.canAutoEnterPip(
+                pipSupported = true,
+                autoEnterPipEnabled = true,
+                isPlaying = true,
+                hasActivePlayer = true,
+                hasActiveSource = true,
+                hasVideoTrack = false,
+                hasPlaybackError = false,
+                anyModalOpen = false
+            )
+        )
+        assertFalse(
+            PlayerPipMath.canEnterPipManually(
+                pipSupported = true,
+                hasActivePlayer = true,
+                hasActiveSource = true,
+                hasVideoTrack = false,
+                hasPlaybackError = false
+            )
+        )
+        assertTrue(
+            PlayerPipMath.canEnterPipManually(
+                pipSupported = true,
+                hasActivePlayer = true,
+                hasActiveSource = true,
+                hasVideoTrack = true,
+                hasPlaybackError = false
+            )
+        )
+    }
+
+    @Test
+    fun forcedStopClearsAutoPlaySoDismissedPipDoesNotAutoResume() {
+        HampVidPlaybackHost.shouldAutoPlay = true
+        HampVidPlaybackHost.pauseAndSuspendForStop(forceAutoPlayOff = true)
+        assertFalse(HampVidPlaybackHost.shouldAutoPlay)
     }
 }
