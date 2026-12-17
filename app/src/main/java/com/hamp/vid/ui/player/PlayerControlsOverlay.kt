@@ -488,6 +488,7 @@ internal fun BoxScope.PlayerToastOverlay(
 internal fun BoxScope.PlayerControlsLayer(
     props: VideoContainerProps,
     showNativeVideo: Boolean,
+    isCompactWidth: Boolean,
     isCompactHeight: Boolean,
     isSeekable: Boolean
 ) {
@@ -543,9 +544,13 @@ internal fun BoxScope.PlayerControlsLayer(
         )
     }
 
-    // Top Player Bar: Back + Title/Channel + CC + Quality (keeps title readable at all widths)
+    val autoAdvanceSeconds = props.autoAdvanceSecondsLeft
+    val upcomingItem = state.nextQueueItem
+    val showingAutoAdvance = autoAdvanceSeconds != null && upcomingItem != null
+
+    // Top Player Bar: Back + Title/Channel + Queue/Autoplay + CC + Quality (keeps title readable at all widths)
     AnimatedVisibility(
-        visible = props.showControls,
+        visible = props.showControls && !(showingAutoAdvance && isCompactHeight),
         enter = fadeIn(tween(150)),
         exit = fadeOut(tween(180)),
         modifier = Modifier.align(Alignment.TopCenter)
@@ -594,7 +599,8 @@ internal fun BoxScope.PlayerControlsLayer(
                 }
             }
 
-            if (state.queue.size > 1 || state.playlistName != null) {
+            val showQueuePill = state.queue.size > 1 || state.playlistName != null
+            if (showQueuePill) {
                 PlayerControlPill(
                     onClick = props.onOpenQueue,
                     testTag = "player_queue_button"
@@ -620,7 +626,7 @@ internal fun BoxScope.PlayerControlsLayer(
                 }
             }
 
-            if (!state.offlineOnly || state.queue.size > 1) {
+            if ((!state.offlineOnly || state.queue.size > 1) && (!isCompactWidth || !showQueuePill)) {
                 PlayerControlPill(
                     onClick = props.onToggleAutoplayNext,
                     testTag = "player_autoplay_button"
@@ -689,10 +695,6 @@ internal fun BoxScope.PlayerControlsLayer(
             }
         }
     }
-
-    val autoAdvanceSeconds = props.autoAdvanceSecondsLeft
-    val upcomingItem = state.nextQueueItem
-    val showingAutoAdvance = autoAdvanceSeconds != null && upcomingItem != null
 
     // Center Transport / Loading / Retry / Up Next Countdown
     AnimatedVisibility(
@@ -986,10 +988,10 @@ private fun UpNextCountdownOverlayCard(
             .border(1.dp, Color.White.copy(alpha = 0.22f), RoundedCornerShape(16.dp))
             .padding(
                 horizontal = if (isCompactHeight) 12.dp else 16.dp,
-                vertical = if (isCompactHeight) 10.dp else 14.dp
+                vertical = if (isCompactHeight) 8.dp else 14.dp
             )
             .testTag("player_up_next_countdown_card"),
-        verticalArrangement = Arrangement.spacedBy(if (isCompactHeight) 8.dp else 10.dp)
+        verticalArrangement = Arrangement.spacedBy(if (isCompactHeight) 6.dp else 10.dp)
     ) {
         Text(
             text = "Up next in ${secondsLeft}s",
@@ -1003,8 +1005,8 @@ private fun UpNextCountdownOverlayCard(
         ) {
             Box(
                 modifier = Modifier
-                    .width(if (isCompactHeight) 68.dp else 92.dp)
-                    .height(if (isCompactHeight) 38.dp else 52.dp)
+                    .width(if (isCompactHeight) 60.dp else 92.dp)
+                    .height(if (isCompactHeight) 34.dp else 52.dp)
                     .clip(RoundedCornerShape(8.dp))
                     .background(Color.White.copy(alpha = 0.1f)),
                 contentAlignment = Alignment.Center

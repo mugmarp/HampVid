@@ -195,14 +195,14 @@ fun PlayerScreen(
     }
     val snackbarHostState = remember { SnackbarHostState() }
 
-    var useCompatibilityRenderer by remember(state.videoId) { mutableStateOf(false) }
+    var useCompatibilityRenderer by remember(state.videoId, state.playbackSessionNonce) { mutableStateOf(false) }
     var isPlaying by remember { mutableStateOf(false) }
     var isEnded by remember { mutableStateOf(false) }
     var isBuffering by remember { mutableStateOf(false) }
     var currentPositionMs by remember { mutableLongStateOf(viewModel.savedPositionMs) }
     var durationMs by remember { mutableLongStateOf(0L) }
-    var videoWidth by remember(state.videoId) { mutableIntStateOf(0) }
-    var videoHeight by remember(state.videoId) { mutableIntStateOf(0) }
+    var videoWidth by remember(state.videoId, state.playbackSessionNonce) { mutableIntStateOf(0) }
+    var videoHeight by remember(state.videoId, state.playbackSessionNonce) { mutableIntStateOf(0) }
     var isScrubbing by remember { mutableStateOf(false) }
     var scrubPositionMs by remember { mutableLongStateOf(0L) }
     var posterVisible by remember { mutableStateOf(true) }
@@ -338,9 +338,9 @@ fun PlayerScreen(
     var showPlaylistSheet by remember { mutableStateOf(false) }
     var showQueueSheet by remember { mutableStateOf(false) }
     var showNativeDiagnostics by remember { mutableStateOf(false) }
-    var autoAdvanceDismissedForVideo by remember(state.videoId) { mutableStateOf(false) }
-    var autoAdvanceSecondsLeft by remember(state.videoId) { mutableStateOf<Int?>(null) }
-    var loadedVideoId by remember(exoPlayer) { mutableStateOf<String?>(null) }
+    var autoAdvanceDismissedForVideo by remember(state.videoId, state.playbackSessionNonce) { mutableStateOf(false) }
+    var autoAdvanceSecondsLeft by remember(state.videoId, state.playbackSessionNonce) { mutableStateOf<Int?>(null) }
+    var loadedSessionKey by remember(exoPlayer) { mutableStateOf<Pair<String, Int>?>(null) }
 
     fun triggerToast(icon: ImageVector, label: String) {
         toastHud = ToastHud(icon = icon, label = label, token = ++hudToken)
@@ -408,6 +408,7 @@ fun PlayerScreen(
 
     // Manage MediaSession + Player.Listener synchronously with exoPlayer lifecycle so
     // stopping/navigating away releases MediaCodec hardware decoders immediately.
+    val boundSessionNonce = remember(exoPlayer) { state.playbackSessionNonce }
     DisposableEffect(exoPlayer) {
         val player = exoPlayer ?: return@DisposableEffect onDispose {}
         val mediaSession = MediaSession.Builder(context, player)
@@ -522,16 +523,18 @@ fun PlayerScreen(
         }
         player.addListener(listener)
         onDispose {
-            val playerPos = player.currentPosition.coerceAtLeast(0L)
-            val snapshotPos = if (restorePending) {
-                maxOf(pendingRestorePositionMs.coerceAtLeast(0L), playerPos)
-            } else {
-                playerPos
+            if (boundSessionNonce == viewModel.uiState.value.playbackSessionNonce) {
+                val playerPos = player.currentPosition.coerceAtLeast(0L)
+                val snapshotPos = if (restorePending) {
+                    maxOf(pendingRestorePositionMs.coerceAtLeast(0L), playerPos)
+                } else {
+                    playerPos
+                }
+                viewModel.savePlaybackSnapshot(
+                    positionMs = snapshotPos,
+                    autoPlay = currentShouldAutoPlay
+                )
             }
-            viewModel.savePlaybackSnapshot(
-                positionMs = snapshotPos,
-                autoPlay = currentShouldAutoPlay
-            )
             mediaSession.release()
             player.removeListener(listener)
             player.release()
@@ -635,9 +638,14 @@ fun PlayerScreen(
             .build()
     }
 
-    // Reset transient playback UI state cleanly when switching queue/playlist items in-place
-    LaunchedEffect(state.videoId) {
-        currentPositionMs = viewModel.savedPositionMs
+    // Reset transient playback UI state cleanly when switching queue/playlist items or going online
+    LaunchedEffect(state.playbackSessionNonce) {
+        val snapshotPos = viewModel.savedPositionMs
+        currentPositionMs = snapshotPos
+        pendingRestorePositionMs = snapshotPos
+        restorePending = snapshotPos > 0L
+        shouldAutoPlay = viewModel.savedAutoPlay
+        pausedByLifecycle = false
         durationMs = 0L
         isPlaying = false
         isEnded = false
@@ -650,17 +658,22 @@ fun PlayerScreen(
         showCaptionsSheet = false
         autoAdvanceSecondsLeft = null
         controlsInteractionToken++
+    }
+
+    // Immediately stop stale audio when switching to an item whose streams are still resolving
+    LaunchedEffect(exoPlayer, state.playbackSessionNonce, state.activeSource == null) {
         if (exoPlayer != null && state.activeSource == null) {
             exoPlayer.stop()
             exoPlayer.clearMediaItems()
-            loadedVideoId = null
+            loadedSessionKey = null
         }
     }
 
-    // Load media source whenever activeSource, videoId, or active exoPlayer instance changes
+    // Load media source whenever activeSource, playbackSessionNonce, or active exoPlayer instance changes
     val activeSource = state.activeSource
     LaunchedEffect(
         state.videoId,
+        state.playbackSessionNonce,
         exoPlayer,
         activeSource?.uri,
         activeSource?.audioUri,
@@ -674,7 +687,8 @@ fun PlayerScreen(
             viewModel.retryDetails(force = false)
             return@LaunchedEffect
         }
-        val sameVideoReload = loadedVideoId == state.videoId
+        val currentSessionKey = state.videoId to state.playbackSessionNonce
+        val sameVideoReload = loadedSessionKey == currentSessionKey
         val hadMediaLoaded = player.mediaItemCount > 0 && sameVideoReload
         val isLiveStream = state.details?.liveState == LiveState.LIVE || state.details?.livestream == true
         val rawPlayerDuration = if (sameVideoReload) {
@@ -701,7 +715,7 @@ fun PlayerScreen(
         isEnded = false
         posterVisible = !hadMediaLoaded || posterVisible
         isBuffering = true
-        loadedVideoId = state.videoId
+        loadedSessionKey = currentSessionKey
 
         val okHttpFactory = OkHttpDataSource.Factory(viewModel.streamingHttpClient as okhttp3.Call.Factory)
         if (activeSource.headers.isNotEmpty()) {
@@ -999,7 +1013,7 @@ fun PlayerScreen(
         !anyModalOpen &&
         !autoAdvanceDismissedForVideo
 
-    LaunchedEffect(autoAdvanceEligible, state.videoId, state.nextQueueItem?.videoId) {
+    LaunchedEffect(autoAdvanceEligible, state.videoId, state.playbackSessionNonce, state.nextQueueItem?.videoId) {
         if (!autoAdvanceEligible) {
             autoAdvanceSecondsLeft = null
             return@LaunchedEffect
@@ -1115,7 +1129,10 @@ fun PlayerScreen(
         },
         onPlayOnline = {
             controlsInteractionToken++
-            viewModel.playCurrentOnline()
+            shouldAutoPlay = true
+            pendingRestorePositionMs = 0L
+            restorePending = false
+            onPlayOnline()
         },
         onRetryDetails = {
             controlsInteractionToken++
@@ -1142,18 +1159,27 @@ fun PlayerScreen(
         },
         onPrevious = {
             controlsInteractionToken++
+            shouldAutoPlay = true
+            pendingRestorePositionMs = 0L
+            restorePending = false
             if (viewModel.playPrevious()) {
                 autoAdvanceSecondsLeft = null
             }
         },
         onNext = {
             controlsInteractionToken++
+            shouldAutoPlay = true
+            pendingRestorePositionMs = 0L
+            restorePending = false
             if (viewModel.playNext()) {
                 autoAdvanceSecondsLeft = null
             }
         },
         onPlayNextNow = {
             controlsInteractionToken++
+            shouldAutoPlay = true
+            pendingRestorePositionMs = 0L
+            restorePending = false
             autoAdvanceSecondsLeft = null
             viewModel.playNext()
         },
@@ -1364,13 +1390,33 @@ fun PlayerScreen(
                                     exoPlayer?.playWhenReady = true
                                     viewModel.retryDetails()
                                 },
-                                onPlayOnline = { viewModel.playCurrentOnline() },
+                                onPlayOnline = {
+                                    shouldAutoPlay = true
+                                    pendingRestorePositionMs = 0L
+                                    restorePending = false
+                                    onPlayOnline()
+                                },
                                 onRetryComments = { viewModel.retryComments() },
                                 onLoadMoreComments = { viewModel.loadMoreComments() },
                                 onRetryRelated = { viewModel.retryRelated() },
-                                onOpenVideo = { rel -> viewModel.playRelatedVideo(rel) },
-                                onPrevious = { viewModel.playPrevious() },
-                                onNext = { viewModel.playNext() },
+                                onOpenVideo = { rel ->
+                                    shouldAutoPlay = true
+                                    pendingRestorePositionMs = 0L
+                                    restorePending = false
+                                    onOpenVideo(rel)
+                                },
+                                onPrevious = {
+                                    shouldAutoPlay = true
+                                    pendingRestorePositionMs = 0L
+                                    restorePending = false
+                                    viewModel.playPrevious()
+                                },
+                                onNext = {
+                                    shouldAutoPlay = true
+                                    pendingRestorePositionMs = 0L
+                                    restorePending = false
+                                    viewModel.playNext()
+                                },
                                 onOpenQueue = { showQueueSheet = true }
                             )
                         }
@@ -1451,13 +1497,33 @@ fun PlayerScreen(
                                         exoPlayer?.playWhenReady = true
                                         viewModel.retryDetails()
                                     },
-                                    onPlayOnline = { viewModel.playCurrentOnline() },
+                                    onPlayOnline = {
+                                        shouldAutoPlay = true
+                                        pendingRestorePositionMs = 0L
+                                        restorePending = false
+                                        onPlayOnline()
+                                    },
                                     onRetryComments = { viewModel.retryComments() },
                                     onLoadMoreComments = { viewModel.loadMoreComments() },
                                     onRetryRelated = { viewModel.retryRelated() },
-                                    onOpenVideo = { rel -> viewModel.playRelatedVideo(rel) },
-                                    onPrevious = { viewModel.playPrevious() },
-                                    onNext = { viewModel.playNext() },
+                                    onOpenVideo = { rel ->
+                                        shouldAutoPlay = true
+                                        pendingRestorePositionMs = 0L
+                                        restorePending = false
+                                        onOpenVideo(rel)
+                                    },
+                                    onPrevious = {
+                                        shouldAutoPlay = true
+                                        pendingRestorePositionMs = 0L
+                                        restorePending = false
+                                        viewModel.playPrevious()
+                                    },
+                                    onNext = {
+                                        shouldAutoPlay = true
+                                        pendingRestorePositionMs = 0L
+                                        restorePending = false
+                                        viewModel.playNext()
+                                    },
                                     onOpenQueue = { showQueueSheet = true }
                                 )
                             }
@@ -1514,7 +1580,12 @@ fun PlayerScreen(
         onDismissPlaylistSheet = { showPlaylistSheet = false },
         showQueueSheet = showQueueSheet,
         onDismissQueueSheet = { showQueueSheet = false },
-        onSelectQueueIndex = { index -> viewModel.playQueueIndex(index) },
+        onSelectQueueIndex = { index ->
+            shouldAutoPlay = true
+            pendingRestorePositionMs = 0L
+            restorePending = false
+            viewModel.playQueueIndex(index)
+        },
         onRemoveQueueIndex = { index -> viewModel.removeFromQueue(index) },
         onToggleAutoplayNext = { viewModel.toggleAutoplayNext() },
         onToggleLoopQueue = { viewModel.toggleLoopQueue() },
@@ -1537,6 +1608,7 @@ private fun PlayerVideoContainer(
     BoxWithConstraints(modifier = modifier) {
         val playerWidthPx = constraints.maxWidth.toFloat().coerceAtLeast(1f)
         val playerHeightPx = constraints.maxHeight.toFloat().coerceAtLeast(1f)
+        val isCompactWidth = maxWidth < 430.dp
         val isCompactHeight = maxHeight < 270.dp
         val showNativeVideo = exoPlayer != null && activeSource != null && state.playbackError == null
         if (exoPlayer != null && activeSource != null && state.playbackError == null) {
@@ -1650,6 +1722,7 @@ private fun PlayerVideoContainer(
         PlayerControlsLayer(
             props = props,
             showNativeVideo = showNativeVideo,
+            isCompactWidth = isCompactWidth,
             isCompactHeight = isCompactHeight,
             isSeekable = props.isSeekable
         )

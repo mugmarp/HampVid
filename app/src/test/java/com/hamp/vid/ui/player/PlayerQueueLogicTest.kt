@@ -260,9 +260,49 @@ class PlayerQueueLogicTest {
                 likedCollector.cancel()
             }
 
+            val beforeOnlineNonce = vm.uiState.value.playbackSessionNonce
             vm.playCurrentOnline()
             assertFalse(vm.uiState.value.offlineOnly)
             assertNull(vm.uiState.value.localUri)
+            assertTrue(vm.uiState.value.playbackSessionNonce > beforeOnlineNonce)
+        } finally {
+            db.close()
+        }
+    }
+
+    @Test
+    fun `same-videoId format switches bump session nonce and placeholder titles skip history`() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val db = Room.inMemoryDatabaseBuilder(context, HampVidDatabase::class.java)
+            .allowMainThreadQueries()
+            .build()
+        try {
+            val (vm, libRepo) = createHarness(
+                db = db,
+                videoId = "same_id_1",
+                initialTitle = null,
+                localUri = "file:///storage/emulated/0/same_id_1.mp4"
+            )
+            vm.seedQueueForTest(
+                items = listOf(
+                    QueuedVideoItem("same_id_1", "Video same_id_1", "Ch", "", localUri = "file:///storage/emulated/0/same_id_1.mp4"),
+                    QueuedVideoItem("same_id_1", "Video same_id_1_audio", "Ch", "", localUri = "file:///storage/emulated/0/same_id_1.m4a")
+                ),
+                index = 0
+            )
+            val nonce0 = vm.uiState.value.playbackSessionNonce
+            assertTrue(vm.playNext())
+            val nonce1 = vm.uiState.value.playbackSessionNonce
+            assertEquals("same_id_1", vm.uiState.value.videoId)
+            assertEquals("file:///storage/emulated/0/same_id_1.m4a", vm.uiState.value.localUri)
+            assertTrue(nonce1 > nonce0)
+
+            vm.toggleAutoplayNext()
+            assertEquals(nonce1, vm.uiState.value.playbackSessionNonce)
+
+            ShadowLooper.idleMainLooper()
+            val historyEntries = libRepo.history.first()
+            assertTrue(historyEntries.none { it.title.startsWith("Video ") })
         } finally {
             db.close()
         }

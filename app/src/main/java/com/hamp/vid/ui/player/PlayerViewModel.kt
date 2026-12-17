@@ -98,7 +98,8 @@ data class PlayerUiState(
     val queueIndex: Int = 0,
     val autoplayNextEnabled: Boolean = true,
     val loopQueue: Boolean = false,
-    val playedSessionVideoIds: Set<String> = emptySet()
+    val playedSessionVideoIds: Set<String> = emptySet(),
+    val playbackSessionNonce: Int = 0
 ) {
     val activeSource: PlaybackSource? get() = allCandidates.getOrNull(candidateIndex)
     val hasPrevious: Boolean
@@ -396,7 +397,8 @@ class PlayerViewModel(
                 playlistName = playlistName,
                 queue = items,
                 queueIndex = safeIdx,
-                playedSessionVideoIds = cur.playedSessionVideoIds + active.videoId
+                playedSessionVideoIds = cur.playedSessionVideoIds + active.videoId,
+                playbackSessionNonce = cur.playbackSessionNonce + 1
             )
         }
     }
@@ -686,7 +688,8 @@ class PlayerViewModel(
                 commentsDisabled = false,
                 commentsLoadingMore = false,
                 commentsPageError = null,
-                queue = updatedQueue
+                queue = updatedQueue,
+                playbackSessionNonce = stateNow.playbackSessionNonce + 1
             )
         }
         detailsJob = viewModelScope.launch {
@@ -780,11 +783,16 @@ class PlayerViewModel(
                 playlistName = if (clearPlaylist) null else cur.playlistName,
                 queue = nextQueue,
                 queueIndex = nextIndex,
-                playedSessionVideoIds = cur.playedSessionVideoIds + targetId
+                playedSessionVideoIds = cur.playedSessionVideoIds + targetId,
+                playbackSessionNonce = cur.playbackSessionNonce + 1
             )
         }
 
-        if (target.title.isNotBlank() && target.title != "Loading video…") {
+        val hasResolvedTitle = target.title.isNotBlank() &&
+            target.title != "Loading video…" &&
+            target.title != "Offline Video" &&
+            !target.title.startsWith("Video ")
+        if (hasResolvedTitle) {
             viewModelScope.launch {
                 libraryRepository.recordHistory(
                     targetId,
