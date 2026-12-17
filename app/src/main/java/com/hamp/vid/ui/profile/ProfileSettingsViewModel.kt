@@ -36,9 +36,19 @@ class ProfileSettingsViewModel(
 
     val authState: StateFlow<GoogleAuthState> = youTubeSyncRepository.authManager.state
     val autoplayNextEnabled: StateFlow<Boolean> = playbackPreferences.autoplayNext
+    val backgroundPlaybackEnabled: StateFlow<Boolean> = playbackPreferences.backgroundPlayback
+    val autoEnterPipEnabled: StateFlow<Boolean> = playbackPreferences.autoEnterPip
 
     fun setAutoplayNext(enabled: Boolean) {
         playbackPreferences.setAutoplayNext(enabled)
+    }
+
+    fun setBackgroundPlayback(enabled: Boolean) {
+        playbackPreferences.setBackgroundPlayback(enabled)
+    }
+
+    fun setAutoEnterPip(enabled: Boolean) {
+        playbackPreferences.setAutoEnterPip(enabled)
     }
 
     private val _clearAllState = MutableStateFlow<ClearAllDataState>(ClearAllDataState.Idle)

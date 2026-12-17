@@ -54,6 +54,7 @@ import androidx.compose.material.icons.outlined.BrightnessHigh
 import androidx.compose.material.icons.outlined.Fullscreen
 import androidx.compose.material.icons.outlined.FullscreenExit
 import androidx.compose.material.icons.outlined.PauseCircle
+import androidx.compose.material.icons.outlined.PictureInPictureAlt
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -83,6 +84,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -91,6 +93,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
+import com.hamp.vid.R
 import com.hamp.vid.domain.LiveState
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -948,6 +951,20 @@ internal fun BoxScope.PlayerControlsLayer(
                             tint = if (state.fillScreen) MaterialTheme.colorScheme.primary else Color.White,
                             modifier = Modifier.size(16.dp)
                         )
+                    }
+
+                    if (props.pipSupported) {
+                        PlayerControlPill(
+                            onClick = props.onEnterPip,
+                            testTag = "player_pip_button"
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.PictureInPictureAlt,
+                                contentDescription = stringResource(R.string.cd_pip_enter),
+                                tint = if (props.canEnterPipManually) Color.White else Color.White.copy(alpha = 0.4f),
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
                     }
 
                     IconButton(

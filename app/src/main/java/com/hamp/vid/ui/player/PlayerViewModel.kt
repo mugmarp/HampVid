@@ -97,6 +97,8 @@ data class PlayerUiState(
     val queue: List<QueuedVideoItem> = emptyList(),
     val queueIndex: Int = 0,
     val autoplayNextEnabled: Boolean = true,
+    val backgroundPlaybackEnabled: Boolean = true,
+    val autoEnterPipEnabled: Boolean = true,
     val loopQueue: Boolean = false,
     val playedSessionVideoIds: Set<String> = emptySet(),
     val playbackSessionNonce: Int = 0
@@ -260,6 +262,8 @@ class PlayerViewModel(
             queue = listOf(initialQueueItem),
             queueIndex = 0,
             autoplayNextEnabled = playbackPreferences.autoplayNext.value,
+            backgroundPlaybackEnabled = playbackPreferences.backgroundPlayback.value,
+            autoEnterPipEnabled = playbackPreferences.autoEnterPip.value,
             playedSessionVideoIds = setOf(videoId)
         )
     )
@@ -408,6 +412,20 @@ class PlayerViewModel(
             playbackPreferences.autoplayNext.collect { enabled ->
                 _uiState.update { cur ->
                     if (cur.autoplayNextEnabled == enabled) cur else cur.copy(autoplayNextEnabled = enabled)
+                }
+            }
+        }
+        viewModelScope.launch {
+            playbackPreferences.backgroundPlayback.collect { enabled ->
+                _uiState.update { cur ->
+                    if (cur.backgroundPlaybackEnabled == enabled) cur else cur.copy(backgroundPlaybackEnabled = enabled)
+                }
+            }
+        }
+        viewModelScope.launch {
+            playbackPreferences.autoEnterPip.collect { enabled ->
+                _uiState.update { cur ->
+                    if (cur.autoEnterPipEnabled == enabled) cur else cur.copy(autoEnterPipEnabled = enabled)
                 }
             }
         }

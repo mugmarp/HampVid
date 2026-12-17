@@ -3,6 +3,7 @@ package com.hamp.vid.data.cloud
 import android.content.Context
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasScrollAction
+import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
@@ -211,7 +212,12 @@ class CloudSyncAndUiTest {
                     )
                 }
             }
-            composeRule.onNodeWithTag("settings_clear_all_row").performScrollTo().assertIsDisplayed()
+            composeRule.onNode(hasScrollAction()).performScrollToNode(hasTestTag("settings_background_playback_switch"))
+            composeRule.onNodeWithTag("settings_background_playback_switch").assertIsDisplayed()
+            composeRule.onNode(hasScrollAction()).performScrollToNode(hasTestTag("settings_pip_switch"))
+            composeRule.onNodeWithTag("settings_pip_switch").assertIsDisplayed()
+            composeRule.onNode(hasScrollAction()).performScrollToNode(hasTestTag("settings_clear_all_row"))
+            composeRule.onNodeWithTag("settings_clear_all_row").assertIsDisplayed()
             composeRule.onNode(hasScrollAction()).performScrollToNode(hasText("Room SQLite (WAL)"))
             composeRule.onNodeWithText("Room SQLite (WAL)").assertIsDisplayed()
         } finally {

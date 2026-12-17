@@ -28,10 +28,12 @@ import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.outlined.AccountCircle
 import androidx.compose.material.icons.outlined.Code
 import androidx.compose.material.icons.outlined.DeleteOutline
+import androidx.compose.material.icons.outlined.Headphones
 import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.PeopleOutline
 import androidx.compose.material.icons.outlined.PhoneAndroid
+import androidx.compose.material.icons.outlined.PictureInPictureAlt
 import androidx.compose.material.icons.outlined.PlayCircle
 import androidx.compose.material.icons.outlined.Security
 import androidx.compose.material.icons.outlined.Storage
@@ -77,6 +79,8 @@ fun SettingsScreen(
     val history by viewModel.history.collectAsStateWithLifecycle()
     val subscriptions by viewModel.subscriptions.collectAsStateWithLifecycle()
     val autoplayNextEnabled by viewModel.autoplayNextEnabled.collectAsStateWithLifecycle()
+    val backgroundPlaybackEnabled by viewModel.backgroundPlaybackEnabled.collectAsStateWithLifecycle()
+    val autoEnterPipEnabled by viewModel.autoEnterPipEnabled.collectAsStateWithLifecycle()
 
     var confirmClearHistory by remember { mutableStateOf(false) }
     var confirmClearAll by remember { mutableStateOf(false) }
@@ -170,6 +174,24 @@ fun SettingsScreen(
                             checked = autoplayNextEnabled,
                             onCheckedChange = { viewModel.setAutoplayNext(it) },
                             testTag = "settings_autoplay_switch"
+                        )
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant, thickness = 0.5.dp)
+                        SettingsToggleRow(
+                            icon = Icons.Outlined.Headphones,
+                            label = "Background playback",
+                            detail = "Keep playing audio with media notification controls when the screen turns off or you switch apps.",
+                            checked = backgroundPlaybackEnabled,
+                            onCheckedChange = { viewModel.setBackgroundPlayback(it) },
+                            testTag = "settings_background_playback_switch"
+                        )
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant, thickness = 0.5.dp)
+                        SettingsToggleRow(
+                            icon = Icons.Outlined.PictureInPictureAlt,
+                            label = "Picture-in-Picture",
+                            detail = "Automatically shrink active video into a floating window when leaving the app.",
+                            checked = autoEnterPipEnabled,
+                            onCheckedChange = { viewModel.setAutoEnterPip(it) },
+                            testTag = "settings_pip_switch"
                         )
                     }
                 }

@@ -1,15 +1,21 @@
 package com.hamp.vid.ui.player
 
 import android.app.Activity
+import android.app.PictureInPictureParams
+import android.content.ComponentName
 import android.content.Context
 import android.content.ContextWrapper
+import android.content.Intent
 import android.content.pm.ActivityInfo
+import android.graphics.Rect
 import android.media.AudioManager
+import android.os.Build
 import android.os.SystemClock
 import android.view.LayoutInflater
 import android.view.ViewGroup
 import android.view.WindowManager
 import android.widget.FrameLayout
+import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.annotation.OptIn
 import androidx.compose.foundation.background
@@ -34,6 +40,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CheckCircle
@@ -46,6 +53,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Immutable
@@ -61,14 +69,20 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.toAndroidRectF
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
-import androidx.core.net.toUri
+import androidx.core.graphics.toRect
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
@@ -76,52 +90,26 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import androidx.media3.common.AudioAttributes
-import androidx.media3.common.C
-import androidx.media3.common.MediaItem
-import androidx.media3.common.MediaMetadata
-import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
-import androidx.media3.common.TrackSelectionOverride
-import androidx.media3.common.Tracks
-import androidx.media3.common.VideoSize
 import androidx.media3.common.util.UnstableApi
-import androidx.media3.datasource.DefaultDataSource
-import androidx.media3.datasource.okhttp.OkHttpDataSource
-import androidx.media3.exoplayer.DefaultLoadControl
-import androidx.media3.exoplayer.DefaultRenderersFactory
-import androidx.media3.exoplayer.ExoPlaybackException
 import androidx.media3.exoplayer.ExoPlayer
-import androidx.media3.exoplayer.dash.DashMediaSource
-import androidx.media3.exoplayer.dash.manifest.DashManifestParser
-import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
-import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
-import androidx.media3.exoplayer.source.MergingMediaSource
-import androidx.media3.exoplayer.trackselection.AdaptiveTrackSelection
-import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
-import androidx.media3.session.MediaSession
+import androidx.media3.session.MediaController
+import androidx.media3.session.SessionToken
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import coil.compose.AsyncImage
 import com.hamp.vid.R
-import com.hamp.vid.data.cache.MediaPlaybackCache
 import com.hamp.vid.domain.ContentType
 import com.hamp.vid.domain.LiveState
 import com.hamp.vid.domain.LiveVideo
 import com.hamp.vid.domain.MediaSelection
 import com.hamp.vid.domain.NetworkPolicy
 import com.hamp.vid.domain.PlaybackSource
-import kotlinx.coroutines.Dispatchers
+import com.hamp.vid.playback.HampVidPlaybackHost
+import com.hamp.vid.playback.HampVidPlaybackService
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
-import kotlinx.coroutines.withContext
 import kotlin.math.roundToInt
-
-@OptIn(UnstableApi::class)
-private class PlayerBundle(
-    val player: ExoPlayer,
-    val trackSelector: DefaultTrackSelector
-)
 
 @Immutable
 internal data class VideoContainerProps(
@@ -131,6 +119,10 @@ internal data class VideoContainerProps(
     val useCompatibilityRenderer: Boolean,
     val activity: Activity?,
     val isWideLandscape: Boolean = false,
+    val isInPipMode: Boolean = false,
+    val pipSupported: Boolean = false,
+    val canEnterPipManually: Boolean = false,
+    val attachVideoSurface: Boolean = true,
     val posterVisible: Boolean,
     val showControls: Boolean,
     val isPlaying: Boolean,
@@ -149,6 +141,8 @@ internal data class VideoContainerProps(
     val onToggleControls: () -> Unit,
     val onBackOrExitFullscreen: () -> Unit,
     val onToggleAspectRatio: () -> Unit,
+    val onEnterPip: () -> Unit = {},
+    val onVideoBoundsChanged: (Rect) -> Unit = {},
     val onToggleFullscreen: () -> Unit,
     val onOpenCaptions: () -> Unit,
     val onOpenSpeed: () -> Unit,
@@ -182,6 +176,7 @@ fun PlayerScreen(
     modifier: Modifier = Modifier
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
+    val runtime by HampVidPlaybackHost.runtimeState.collectAsStateWithLifecycle()
     val isLiked by viewModel.isLiked.collectAsStateWithLifecycle()
     val isSaved by viewModel.isSaved.collectAsStateWithLifecycle()
     val playlists by viewModel.playlists.collectAsStateWithLifecycle()
@@ -190,119 +185,70 @@ fun PlayerScreen(
 
     val context = LocalContext.current
     val activity = remember(context) { context.findActivity() }
+    val componentActivity = activity as? ComponentActivity
+    val pipSupported = remember(context) { context.isPipSupported() }
     val audioManager = remember(context) {
         context.applicationContext.getSystemService(AudioManager::class.java)
     }
     val snackbarHostState = remember { SnackbarHostState() }
 
-    var useCompatibilityRenderer by remember(state.videoId, state.playbackSessionNonce) { mutableStateOf(false) }
-    var isPlaying by remember { mutableStateOf(false) }
-    var isEnded by remember { mutableStateOf(false) }
-    var isBuffering by remember { mutableStateOf(false) }
-    var currentPositionMs by remember { mutableLongStateOf(viewModel.savedPositionMs) }
-    var durationMs by remember { mutableLongStateOf(0L) }
-    var videoWidth by remember(state.videoId, state.playbackSessionNonce) { mutableIntStateOf(0) }
-    var videoHeight by remember(state.videoId, state.playbackSessionNonce) { mutableIntStateOf(0) }
-    var isScrubbing by remember { mutableStateOf(false) }
-    var scrubPositionMs by remember { mutableLongStateOf(0L) }
-    var posterVisible by remember { mutableStateOf(true) }
-    var showControls by remember { mutableStateOf(true) }
-    var controlsInteractionToken by remember { mutableIntStateOf(0) }
-    var shouldAutoPlay by remember { mutableStateOf(viewModel.savedAutoPlay) }
-    var pausedByLifecycle by remember { mutableStateOf(false) }
-    var pendingRestorePositionMs by remember { mutableLongStateOf(viewModel.savedPositionMs) }
-    var restorePending by remember { mutableStateOf(viewModel.savedPositionMs > 0L) }
-    var tracksGeneration by remember { mutableIntStateOf(0) }
-
     val lifecycleOwner = LocalLifecycleOwner.current
     var isStarted by remember(lifecycleOwner) {
         mutableStateOf(lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED))
     }
+    var serviceSessionActive by remember { mutableStateOf(true) }
+    var attachVideoSurface by remember { mutableStateOf(true) }
+    var pipDismissedPendingStop by remember { mutableStateOf(false) }
 
-    val playerBundle = remember(context, useCompatibilityRenderer, isStarted) {
-        if (!isStarted) return@remember null
-        val audioAttributes = AudioAttributes.Builder()
-            .setUsage(C.USAGE_MEDIA)
-            .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
-            .build()
-        val renderersFactory = DefaultRenderersFactory(context)
-            .setEnableDecoderFallback(true)
-            .apply {
-                if (useCompatibilityRenderer) {
-                    setMediaCodecSelector(
-                        MediaCodecSelector { mimeType, requiresSecureDecoder, requiresTunnelingDecoder ->
-                            val infos = MediaCodecSelector.DEFAULT.getDecoderInfos(
-                                mimeType,
-                                requiresSecureDecoder,
-                                requiresTunnelingDecoder
-                            )
-                            if (mimeType.startsWith("video/")) {
-                                val software = infos.filter { it.softwareOnly }
-                                val others = infos.filterNot { it.softwareOnly }
-                                software + others
-                            } else {
-                                infos
-                            }
-                        }
-                    )
-                }
-            }
-        val adaptiveTrackSelectionFactory = AdaptiveTrackSelection.Factory(
-            /* minDurationForQualityIncreaseMs = */ 15_000,
-            /* maxDurationForQualityDecreaseMs = */ 10_000,
-            /* minDurationToRetainAfterDiscardMs = */ 15_000,
-            /* bandwidthFraction = */ 0.70f
+    // Acquire or reattach the shared ExoPlayer engine hosted with HampVidPlaybackService
+    var exoPlayer by remember(viewModel, isStarted) {
+        mutableStateOf(
+            if (isStarted) HampVidPlaybackHost.bindViewModel(context, viewModel) else HampVidPlaybackHost.exoPlayer
         )
-        val trackSelector = DefaultTrackSelector(context, adaptiveTrackSelectionFactory).apply {
-            val initState = viewModel.uiState.value
-            val initParams = buildUponParameters()
-                .setMaxAudioBitrate(initState.maxAudioBitrateBps.toInt())
-                .apply {
-                    val selectedH = initState.selectedQualityHeight
-                    val ceilH = initState.autoMaxHeightCeiling
-                    if (selectedH != null) {
-                        setMaxVideoSize(Int.MAX_VALUE, selectedH)
-                    } else if (ceilH != null) {
-                        setMaxVideoSize(Int.MAX_VALUE, ceilH)
+    }
+    LaunchedEffect(runtime.useCompatibilityRenderer, isStarted) {
+        if (isStarted) {
+            exoPlayer = HampVidPlaybackHost.bindViewModel(context, viewModel)
+        }
+    }
+
+    // Bind MediaController to HampVidPlaybackService so Media3 manages foreground notification automatically
+    DisposableEffect(context, serviceSessionActive) {
+        if (!serviceSessionActive) return@DisposableEffect onDispose {}
+        val sessionToken = SessionToken(context, ComponentName(context, HampVidPlaybackService::class.java))
+        val future = MediaController.Builder(context, sessionToken).buildAsync()
+        onDispose {
+            runCatching { MediaController.releaseFuture(future) }
+        }
+    }
+
+    // Release shared engine & service only when user truly leaves PlayerScreen
+    DisposableEffect(viewModel) {
+        onDispose {
+            HampVidPlaybackHost.clearUiHooks()
+            if (activity?.isChangingConfigurations != true) {
+                if (componentActivity != null && pipSupported && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    runCatching {
+                        componentActivity.setPictureInPictureParams(
+                            PictureInPictureParams.Builder()
+                                .setAutoEnterEnabled(false)
+                                .build()
+                        )
                     }
                 }
-                .build()
-            parameters = initParams
-        }
-        val bandwidthMeter = MediaPlaybackCache.getBandwidthMeter(
-            context = context,
-            initialBitrateEstimateBps = viewModel.uiState.value.initialBitrateEstimateBps
-        )
-        val maxBufferMs = if (!state.offlineOnly && viewModel.uiState.value.maxAudioBitrateBps <= 135_000L) {
-            25_000
-        } else {
-            50_000
-        }
-        val loadControl = DefaultLoadControl.Builder()
-            .setBufferDurationsMs(15_000, maxBufferMs, 2_000, 4_000)
-            .setBackBuffer(15_000, /* retainBackBufferFromKeyframe = */ true)
-            .setPrioritizeTimeOverSizeThresholds(true)
-            .build()
-        val player = ExoPlayer.Builder(context, renderersFactory)
-            .setTrackSelector(trackSelector)
-            .setBandwidthMeter(bandwidthMeter)
-            .setLoadControl(loadControl)
-            .setAudioAttributes(audioAttributes, true)
-            .setHandleAudioBecomingNoisy(true)
-            .build()
-            .apply {
-                playWhenReady = shouldAutoPlay
+                HampVidPlaybackHost.releaseIfOwner(viewModel)
+                runCatching {
+                    context.stopService(Intent(context, HampVidPlaybackService::class.java))
+                }
             }
-        PlayerBundle(player = player, trackSelector = trackSelector)
+        }
     }
-    val exoPlayer = playerBundle?.player
-    val trackSelector = playerBundle?.trackSelector
 
-    val currentPlaybackSpeed by rememberUpdatedState(state.playbackSpeed)
-    val currentIsScrubbing by rememberUpdatedState(isScrubbing)
-    val currentActiveSource by rememberUpdatedState(state.activeSource)
-    val currentOfflineOnly by rememberUpdatedState(state.offlineOnly)
-    val currentShouldAutoPlay by rememberUpdatedState(shouldAutoPlay)
+    var isScrubbing by remember { mutableStateOf(false) }
+    var scrubPositionMs by remember { mutableLongStateOf(0L) }
+    var showControls by remember { mutableStateOf(true) }
+    var controlsInteractionToken by remember { mutableIntStateOf(0) }
+    var videoBoundsHint by remember { mutableStateOf<Rect?>(null) }
 
     var brightnessOverrideApplied by remember(activity) {
         val current = activity?.window?.attributes?.screenBrightness
@@ -340,7 +286,46 @@ fun PlayerScreen(
     var showNativeDiagnostics by remember { mutableStateOf(false) }
     var autoAdvanceDismissedForVideo by remember(state.videoId, state.playbackSessionNonce) { mutableStateOf(false) }
     var autoAdvanceSecondsLeft by remember(state.videoId, state.playbackSessionNonce) { mutableStateOf<Int?>(null) }
-    var loadedSessionKey by remember(exoPlayer) { mutableStateOf<Pair<String, Int>?>(null) }
+
+    val isInPipMode = rememberPipModeState(componentActivity) { entering ->
+        HampVidPlaybackHost.isInPipMode = entering
+        if (entering) {
+            pipDismissedPendingStop = false
+            showControls = false
+            verticalGauge = null
+            seekBurst = null
+            toastHud = null
+        } else {
+            pipDismissedPendingStop = true
+        }
+    }
+
+    LaunchedEffect(isInPipMode) {
+        HampVidPlaybackHost.isInPipMode = isInPipMode
+    }
+
+    DisposableEffect(viewModel) {
+        HampVidPlaybackHost.registerUiHooks(
+            onSeekBurstInvalidate = {
+                seekBurst = null
+                if (!HampVidPlaybackHost.isInPipMode) {
+                    showControls = true
+                }
+            },
+            onControlsReset = {
+                isScrubbing = false
+                seekBurst = null
+                descriptionExpanded = false
+                showQualitySheet = false
+                showCaptionsSheet = false
+                autoAdvanceSecondsLeft = null
+                controlsInteractionToken++
+            }
+        )
+        onDispose {
+            HampVidPlaybackHost.clearUiHooks()
+        }
+    }
 
     fun triggerToast(icon: ImageVector, label: String) {
         toastHud = ToastHud(icon = icon, label = label, token = ++hudToken)
@@ -367,7 +352,7 @@ fun PlayerScreen(
         }
     }
 
-    BackHandler(enabled = state.isFullscreen) {
+    BackHandler(enabled = state.isFullscreen && !isInPipMode) {
         viewModel.setFullscreen(false)
     }
 
@@ -387,11 +372,14 @@ fun PlayerScreen(
     }
 
     // Sync fullscreen orientation (respecting portrait 9:16 vs landscape 16:9 videos) and system bars
-    DisposableEffect(activity, state.isFullscreen, videoWidth, videoHeight) {
+    DisposableEffect(activity, state.isFullscreen, isInPipMode, runtime.videoWidth, runtime.videoHeight) {
+        if (isInPipMode) return@DisposableEffect onDispose {}
         val window = activity?.window
         val insetsController = window?.let { WindowCompat.getInsetsController(it, it.decorView) }
         if (state.isFullscreen && activity != null && insetsController != null) {
-            activity.requestedOrientation = if (PlayerGestureMath.shouldLockPortraitForFullscreen(videoWidth, videoHeight)) {
+            activity.requestedOrientation = if (
+                PlayerGestureMath.shouldLockPortraitForFullscreen(runtime.videoWidth, runtime.videoHeight)
+            ) {
                 ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
             } else {
                 ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
@@ -406,208 +394,240 @@ fun PlayerScreen(
         onDispose {}
     }
 
-    // Manage MediaSession + Player.Listener synchronously with exoPlayer lifecycle so
-    // stopping/navigating away releases MediaCodec hardware decoders immediately.
-    val boundSessionNonce = remember(exoPlayer) { state.playbackSessionNonce }
-    DisposableEffect(exoPlayer) {
-        val player = exoPlayer ?: return@DisposableEffect onDispose {}
-        val mediaSession = MediaSession.Builder(context, player)
-            .setId("hampvid_${System.identityHashCode(player)}_${System.nanoTime()}")
-            .build()
-        val listener = object : Player.Listener {
-            override fun onIsPlayingChanged(playing: Boolean) {
-                isPlaying = playing
-            }
+    val anyModalOpen = showDownloadSheet ||
+        showDownloadedOptionsDialog ||
+        showSpeedSheet ||
+        showCaptionsSheet ||
+        showQualitySheet ||
+        showPlaylistSheet ||
+        showQueueSheet
 
-            override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
-                if (playWhenReady) {
-                    pausedByLifecycle = false
-                    shouldAutoPlay = true
-                } else if (!pausedByLifecycle) {
-                    shouldAutoPlay = false
-                }
-            }
+    val activeSource = state.activeSource
+    val isLiveStream = state.details?.liveState == LiveState.LIVE || state.details?.livestream == true
+    val isSeekable = exoPlayer != null && (!isLiveStream || runtime.durationMs > 0L)
 
-            override fun onRenderedFirstFrame() {
-                posterVisible = false
-            }
+    val canEnterPipManually = PlayerPipMath.canEnterPipManually(
+        pipSupported = pipSupported,
+        hasActivePlayer = exoPlayer != null,
+        hasActiveSource = activeSource != null,
+        hasPlaybackError = state.playbackError != null
+    )
+    val canAutoEnterPip = PlayerPipMath.canAutoEnterPip(
+        pipSupported = pipSupported,
+        autoEnterPipEnabled = state.autoEnterPipEnabled,
+        isPlaying = runtime.isPlaying,
+        hasActivePlayer = exoPlayer != null,
+        hasActiveSource = activeSource != null,
+        hasPlaybackError = state.playbackError != null,
+        anyModalOpen = anyModalOpen
+    )
 
-            override fun onVideoSizeChanged(videoSize: VideoSize) {
-                if (videoSize.width > 0 && videoSize.height > 0) {
-                    videoWidth = videoSize.width
-                    videoHeight = videoSize.height
-                }
-            }
+    val currentActiveSource by rememberUpdatedState(activeSource)
+    val currentOfflineOnly by rememberUpdatedState(state.offlineOnly)
+    val currentBackgroundEnabled by rememberUpdatedState(state.backgroundPlaybackEnabled)
+    val currentCanAutoEnterPip by rememberUpdatedState(canAutoEnterPip)
+    val currentIsInPipMode by rememberUpdatedState(isInPipMode)
+    val currentPipDismissedPendingStop by rememberUpdatedState(pipDismissedPendingStop)
 
-            override fun onTracksChanged(tracks: Tracks) {
-                val videoGroups = tracks.groups.filter { it.type == C.TRACK_TYPE_VIDEO }
-                val activeFormat = videoGroups
-                    .firstOrNull { it.isSelected }
-                    ?.let { grp ->
-                        (0 until grp.length)
-                            .firstOrNull { grp.isTrackSelected(it) }
-                            ?.let { idx -> grp.getTrackFormat(idx) }
-                    }
-                if (videoWidth <= 0 && activeFormat != null && activeFormat.width > 0 && activeFormat.height > 0) {
-                    videoWidth = activeFormat.width
-                    videoHeight = activeFormat.height
-                }
-                val activeHeight = MediaSelection.effectiveResolutionTier(
-                    width = activeFormat?.width,
-                    height = activeFormat?.height
-                )
-                val supportedHeights = videoGroups.flatMap { grp ->
-                    (0 until grp.length).mapNotNull { idx ->
-                        if (grp.isTrackSupported(idx)) grp.getTrackFormat(idx).height.takeIf { it > 0 } else null
-                    }
-                }
-                viewModel.onAvailableVideoTracksChanged(supportedHeights)
-                viewModel.onActiveVideoTrackChanged(activeHeight)
-                tracksGeneration += 1
-            }
+    val currentPipParams = remember(
+        context,
+        runtime.videoWidth,
+        runtime.videoHeight,
+        videoBoundsHint,
+        canAutoEnterPip,
+        runtime.isPlaying,
+        state.hasAnyAdjacentTrack,
+        state.hasPrevious,
+        state.nextQueueItem,
+        isSeekable
+    ) {
+        buildPipParams(
+            context = context,
+            videoWidth = runtime.videoWidth,
+            videoHeight = runtime.videoHeight,
+            sourceRectHint = videoBoundsHint,
+            autoEnterEnabled = canAutoEnterPip,
+            isPlaying = runtime.isPlaying,
+            hasQueueNavigation = state.hasAnyAdjacentTrack,
+            hasPrevious = state.hasPrevious,
+            hasNext = state.nextQueueItem != null,
+            isSeekable = isSeekable
+        )
+    }
+    val updatedPipParams by rememberUpdatedState(currentPipParams)
 
-            override fun onPositionDiscontinuity(
-                oldPosition: Player.PositionInfo,
-                newPosition: Player.PositionInfo,
-                reason: Int
-            ) {
-                if (!currentIsScrubbing && seekBurst == null) {
-                    currentPositionMs = newPosition.positionMs.coerceAtLeast(0L)
-                }
+    // Keep system Picture-in-Picture parameters updated for API 31+ seamless/auto PiP
+    LaunchedEffect(componentActivity, pipSupported, currentPipParams) {
+        if (componentActivity != null && pipSupported) {
+            runCatching {
+                componentActivity.setPictureInPictureParams(currentPipParams)
             }
-
-            override fun onPlaybackStateChanged(playbackState: Int) {
-                isBuffering = playbackState == Player.STATE_BUFFERING
-                isEnded = playbackState == Player.STATE_ENDED
-                if (playbackState == Player.STATE_ENDED) {
-                    seekBurst = null
-                    showControls = true
-                }
-                if (playbackState == Player.STATE_READY) {
-                    val rawDuration = player.duration
-                    durationMs = if (rawDuration != C.TIME_UNSET && rawDuration > 0L) rawDuration else 0L
-                    if (restorePending && !player.isCurrentMediaItemLive) {
-                        val target = if (durationMs > 0) {
-                            pendingRestorePositionMs.coerceIn(0L, (durationMs - 100L).coerceAtLeast(0L))
-                        } else {
-                            pendingRestorePositionMs
-                        }
-                        player.seekTo(target)
-                        currentPositionMs = target
-                        restorePending = false
-                    } else {
-                        if (restorePending) restorePending = false
-                        if (!currentIsScrubbing && seekBurst == null) {
-                            currentPositionMs = player.currentPosition.coerceAtLeast(0L)
-                        }
-                    }
-                    player.setPlaybackSpeed(currentPlaybackSpeed)
-                }
-            }
-
-            override fun onPlayerError(error: PlaybackException) {
-                val pos = player.currentPosition
-                if (pos > 0L && !player.isCurrentMediaItemLive) {
-                    pendingRestorePositionMs = pos
-                    restorePending = true
-                }
-                isPlaying = false
-                isBuffering = false
-                if (!useCompatibilityRenderer && isVideoRendererOrCodecError(error, posterVisible)) {
-                    viewModel.switchToSafeAvcFallback(alreadyUsingCompatibilityRenderer = false)
-                    useCompatibilityRenderer = true
-                    return
-                }
-                viewModel.onPlaybackFailed(error.localizedMessage ?: error.errorCodeName)
-            }
-        }
-        player.addListener(listener)
-        onDispose {
-            if (boundSessionNonce == viewModel.uiState.value.playbackSessionNonce) {
-                val playerPos = player.currentPosition.coerceAtLeast(0L)
-                val snapshotPos = if (restorePending) {
-                    maxOf(pendingRestorePositionMs.coerceAtLeast(0L), playerPos)
-                } else {
-                    playerPos
-                }
-                viewModel.savePlaybackSnapshot(
-                    positionMs = snapshotPos,
-                    autoPlay = currentShouldAutoPlay
-                )
-            }
-            mediaSession.release()
-            player.removeListener(listener)
-            player.release()
         }
     }
 
-    // Lifecycle observer: release ExoPlayer & MediaCodec decoders on ON_STOP (e.g. when pushing
-    // another PlayerRoute on the backstack) and cleanly restore/refresh when returning on ON_START.
-    DisposableEffect(lifecycleOwner, exoPlayer) {
+    // Pre-Android 12 (API 26..30) auto-PiP on user leave hint
+    DisposableEffect(componentActivity, pipSupported) {
+        if (componentActivity == null || !pipSupported || Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            return@DisposableEffect onDispose {}
+        }
+        val leaveListener = Runnable {
+            if (currentCanAutoEnterPip && !componentActivity.isInPictureInPictureMode) {
+                runCatching {
+                    componentActivity.enterPictureInPictureMode(updatedPipParams)
+                }
+            }
+        }
+        componentActivity.addOnUserLeaveHintListener(leaveListener)
+        onDispose {
+            componentActivity.removeOnUserLeaveHintListener(leaveListener)
+        }
+    }
+
+    val performPlayPause = {
+        val player = exoPlayer
+        if (player != null) {
+            controlsInteractionToken++
+            if (player.isPlaying) {
+                HampVidPlaybackHost.shouldAutoPlay = false
+                player.pause()
+            } else {
+                if (player.playbackState == Player.STATE_ENDED) {
+                    autoAdvanceDismissedForVideo = false
+                    player.seekTo(0L)
+                }
+                HampVidPlaybackHost.shouldAutoPlay = true
+                player.play()
+            }
+        }
+    }
+
+    val performSeekBy = { deltaMs: Long ->
+        val player = exoPlayer
+        if (player != null && (!isLiveStream || runtime.durationMs <= 0L)) {
+            autoAdvanceDismissedForVideo = false
+            if (showControls) controlsInteractionToken++
+            val maxDur = player.duration.takeIf { it > 0L }
+                ?: runtime.durationMs.takeIf { it > 0L }
+                ?: Long.MAX_VALUE
+            val nextBurst = PlayerGestureMath.accumulateSeekBurst(
+                previous = seekBurst,
+                deltaMs = deltaMs,
+                livePlayerPosMs = player.currentPosition.coerceAtLeast(0L),
+                maxDurationMs = maxDur,
+                nowMs = SystemClock.uptimeMillis()
+            )
+            seekBurst = nextBurst
+            player.seekTo(nextBurst.targetPositionMs)
+        }
+    }
+
+    val performNext = {
+        controlsInteractionToken++
+        HampVidPlaybackHost.shouldAutoPlay = true
+        HampVidPlaybackHost.pendingRestorePositionMs = 0L
+        HampVidPlaybackHost.restorePending = false
+        if (viewModel.playNext()) {
+            autoAdvanceSecondsLeft = null
+        }
+    }
+
+    val performPrevious = {
+        controlsInteractionToken++
+        HampVidPlaybackHost.shouldAutoPlay = true
+        HampVidPlaybackHost.pendingRestorePositionMs = 0L
+        HampVidPlaybackHost.restorePending = false
+        if (viewModel.playPrevious()) {
+            autoAdvanceSecondsLeft = null
+        }
+    }
+
+    PipControlBroadcastEffect(
+        enabled = isInPipMode,
+        context = context,
+        onPlayPause = performPlayPause,
+        onNext = { performNext() },
+        onPrevious = { performPrevious() },
+        onRewind = { performSeekBy(-PlayerGestureMath.DEFAULT_SEEK_STEP_MS) },
+        onForward = { performSeekBy(PlayerGestureMath.DEFAULT_SEEK_STEP_MS) }
+    )
+
+    // Lifecycle observer coordinating Foreground, PiP, and Media3 Background Audio Playback
+    DisposableEffect(lifecycleOwner, viewModel) {
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
                 Lifecycle.Event.ON_START -> {
-                    if (!isStarted) {
-                        val restorePos = viewModel.savedPositionMs
-                        pendingRestorePositionMs = restorePos
-                        restorePending = restorePos > 0L
-                        shouldAutoPlay = viewModel.savedAutoPlay
-                        pausedByLifecycle = false
-                        val src = currentActiveSource
-                        if (!currentOfflineOnly && src != null && !MediaSelection.isFreshRemoteSource(src)) {
-                            viewModel.retryDetails(force = false)
-                        }
-                        isStarted = true
+                    HampVidPlaybackHost.isUiInForeground = true
+                    HampVidPlaybackHost.keepAliveInBackground = false
+                    attachVideoSurface = true
+                    serviceSessionActive = true
+                    val src = currentActiveSource
+                    if (!currentOfflineOnly && src != null && !MediaSelection.isFreshRemoteSource(src)) {
+                        viewModel.retryDetails(force = false)
                     }
+                    exoPlayer = HampVidPlaybackHost.bindViewModel(context, viewModel)
+                    isStarted = true
                 }
                 Lifecycle.Event.ON_RESUME -> {
-                    if (pausedByLifecycle) {
-                        pausedByLifecycle = false
-                        exoPlayer?.let { player ->
-                            if (!player.playWhenReady && currentShouldAutoPlay) {
+                    HampVidPlaybackHost.isUiInForeground = true
+                    pipDismissedPendingStop = false
+                    attachVideoSurface = true
+                    if (HampVidPlaybackHost.pausedByLifecycle) {
+                        HampVidPlaybackHost.pausedByLifecycle = false
+                        HampVidPlaybackHost.exoPlayer?.let { player ->
+                            if (!player.playWhenReady && HampVidPlaybackHost.shouldAutoPlay) {
                                 player.play()
                             }
                         }
                     }
                 }
                 Lifecycle.Event.ON_PAUSE -> {
-                    exoPlayer?.let { player ->
-                        val wasAutoPlay = currentShouldAutoPlay || player.playWhenReady
-                        if (wasAutoPlay && player.playWhenReady) {
-                            pausedByLifecycle = true
-                        }
-                        val playerPos = player.currentPosition.coerceAtLeast(0L)
-                        val snapshotPos = if (restorePending) {
-                            maxOf(pendingRestorePositionMs.coerceAtLeast(0L), playerPos)
-                        } else {
-                            playerPos
-                        }
+                    HampVidPlaybackHost.isUiInForeground = false
+                    val player = HampVidPlaybackHost.exoPlayer
+                    val inPipOrTransition = (activity?.isInPictureInPictureMode == true) ||
+                        currentIsInPipMode ||
+                        currentCanAutoEnterPip
+                    val keepAudioOnBackground = currentBackgroundEnabled &&
+                        player != null &&
+                        (player.isPlaying || player.playWhenReady)
+
+                    if (player != null) {
+                        val wasAutoPlay = HampVidPlaybackHost.shouldAutoPlay || player.playWhenReady
                         viewModel.savePlaybackSnapshot(
-                            positionMs = snapshotPos,
+                            positionMs = HampVidPlaybackHost.snapshotCurrentPosition(),
                             autoPlay = wasAutoPlay
                         )
-                        if (player.isPlaying || player.playWhenReady) {
-                            player.pause()
+                        if (!inPipOrTransition && !keepAudioOnBackground) {
+                            if (wasAutoPlay && player.playWhenReady) {
+                                HampVidPlaybackHost.pausedByLifecycle = true
+                            }
+                            if (player.isPlaying || player.playWhenReady) {
+                                player.pause()
+                            }
                         }
                     }
                 }
                 Lifecycle.Event.ON_STOP -> {
-                    exoPlayer?.let { player ->
-                        val playerPos = player.currentPosition.coerceAtLeast(0L)
-                        val snapshotPos = if (restorePending) {
-                            maxOf(pendingRestorePositionMs.coerceAtLeast(0L), playerPos)
-                        } else {
-                            playerPos
+                    HampVidPlaybackHost.isUiInForeground = false
+                    val player = HampVidPlaybackHost.exoPlayer
+                    val dismissedFromPip = currentPipDismissedPendingStop
+                    val activePlayback = player != null && (player.isPlaying || player.playWhenReady)
+                    val stayAliveInBackground = !dismissedFromPip && currentBackgroundEnabled && activePlayback
+
+                    if (stayAliveInBackground) {
+                        HampVidPlaybackHost.keepAliveInBackground = true
+                        attachVideoSurface = false
+                        serviceSessionActive = true
+                    } else {
+                        pipDismissedPendingStop = false
+                        attachVideoSurface = false
+                        serviceSessionActive = false
+                        HampVidPlaybackHost.pauseAndSuspendForStop()
+                        exoPlayer = null
+                        isStarted = false
+                        runCatching {
+                            context.stopService(Intent(context, HampVidPlaybackService::class.java))
                         }
-                        viewModel.savePlaybackSnapshot(
-                            positionMs = snapshotPos,
-                            autoPlay = currentShouldAutoPlay
-                        )
                     }
-                    pausedByLifecycle = false
-                    isPlaying = false
-                    isBuffering = false
-                    isStarted = false
                 }
                 else -> Unit
             }
@@ -627,291 +647,6 @@ fun PlayerScreen(
         }
     }
 
-    // Keep MediaSession metadata updated without interrupting playback
-    LaunchedEffect(exoPlayer, state.title, state.channel, state.thumbnail) {
-        val player = exoPlayer ?: return@LaunchedEffect
-        val artwork = state.thumbnail.takeIf { it.isNotBlank() }?.let { runCatching { it.toUri() }.getOrNull() }
-        player.playlistMetadata = MediaMetadata.Builder()
-            .setTitle(state.title)
-            .setArtist(state.channel.ifBlank { "YouTube" })
-            .apply { artwork?.let(::setArtworkUri) }
-            .build()
-    }
-
-    // Reset transient playback UI state cleanly when switching queue/playlist items or going online
-    LaunchedEffect(state.playbackSessionNonce) {
-        val snapshotPos = viewModel.savedPositionMs
-        currentPositionMs = snapshotPos
-        pendingRestorePositionMs = snapshotPos
-        restorePending = snapshotPos > 0L
-        shouldAutoPlay = viewModel.savedAutoPlay
-        pausedByLifecycle = false
-        durationMs = 0L
-        isPlaying = false
-        isEnded = false
-        isBuffering = !state.offlineOnly
-        posterVisible = true
-        isScrubbing = false
-        seekBurst = null
-        descriptionExpanded = false
-        showQualitySheet = false
-        showCaptionsSheet = false
-        autoAdvanceSecondsLeft = null
-        controlsInteractionToken++
-    }
-
-    // Immediately stop stale audio when switching to an item whose streams are still resolving
-    LaunchedEffect(exoPlayer, state.playbackSessionNonce, state.activeSource == null) {
-        if (exoPlayer != null && state.activeSource == null) {
-            exoPlayer.stop()
-            exoPlayer.clearMediaItems()
-            loadedSessionKey = null
-        }
-    }
-
-    // Load media source whenever activeSource, playbackSessionNonce, or active exoPlayer instance changes
-    val activeSource = state.activeSource
-    LaunchedEffect(
-        state.videoId,
-        state.playbackSessionNonce,
-        exoPlayer,
-        activeSource?.uri,
-        activeSource?.audioUri,
-        activeSource?.dashManifestXml,
-        activeSource?.contentType,
-        state.candidateIndex
-    ) {
-        val player = exoPlayer ?: return@LaunchedEffect
-        if (activeSource == null) return@LaunchedEffect
-        if (!state.offlineOnly && !MediaSelection.isFreshRemoteSource(activeSource)) {
-            viewModel.retryDetails(force = false)
-            return@LaunchedEffect
-        }
-        val currentSessionKey = state.videoId to state.playbackSessionNonce
-        val sameVideoReload = loadedSessionKey == currentSessionKey
-        val hadMediaLoaded = player.mediaItemCount > 0 && sameVideoReload
-        val isLiveStream = state.details?.liveState == LiveState.LIVE || state.details?.livestream == true
-        val rawPlayerDuration = if (sameVideoReload) {
-            player.duration.takeIf { it != C.TIME_UNSET && it > 0L } ?: durationMs
-        } else {
-            0L
-        }
-        val rawStartMs = when {
-            isLiveStream -> 0L
-            restorePending -> pendingRestorePositionMs.coerceAtLeast(0L)
-            hadMediaLoaded && player.playbackState != Player.STATE_ENDED && player.currentPosition > 500L ->
-                player.currentPosition.coerceAtLeast(0L)
-            else -> 0L
-        }
-        val startPositionMs = if (!isLiveStream && rawPlayerDuration > 1_500L && rawStartMs >= rawPlayerDuration - 500L) {
-            (rawPlayerDuration - 1_500L).coerceAtLeast(0L)
-        } else {
-            rawStartMs
-        }
-        if (startPositionMs > 0L) {
-            currentPositionMs = startPositionMs
-        }
-        isScrubbing = false
-        isEnded = false
-        posterVisible = !hadMediaLoaded || posterVisible
-        isBuffering = true
-        loadedSessionKey = currentSessionKey
-
-        val okHttpFactory = OkHttpDataSource.Factory(viewModel.streamingHttpClient as okhttp3.Call.Factory)
-        if (activeSource.headers.isNotEmpty()) {
-            okHttpFactory.setDefaultRequestProperties(activeSource.headers)
-            activeSource.headers["User-Agent"]?.let { okHttpFactory.setUserAgent(it) }
-        }
-        val playbackCache = if (MediaPlaybackCache.isCacheableSource(activeSource, state.offlineOnly, isLiveStream)) {
-            withContext(Dispatchers.IO) { MediaPlaybackCache.getCache(context) }
-        } else {
-            null
-        }
-        val dataSourceFactory = if (playbackCache != null) {
-            MediaPlaybackCache.wrapDataSourceFactory(
-                upstreamFactory = okHttpFactory,
-                videoId = state.videoId,
-                cache = playbackCache
-            )
-        } else {
-            DefaultDataSource.Factory(context, okHttpFactory)
-        }
-
-        val artwork = state.thumbnail.takeIf { it.isNotBlank() }?.let { runCatching { it.toUri() }.getOrNull() }
-        val metadata = MediaMetadata.Builder()
-            .setTitle(state.title)
-            .setArtist(state.channel.ifBlank { "YouTube" })
-            .apply { artwork?.let(::setArtworkUri) }
-            .build()
-
-        if (activeSource.contentType == ContentType.DASH) {
-            val xml = activeSource.dashManifestXml
-            val dashSource = if (!xml.isNullOrBlank()) {
-                val manifestUri = "https://www.youtube.com/manifest.mpd".toUri()
-                val manifest = withContext(Dispatchers.Default) {
-                    runCatching {
-                        DashManifestParser().parse(
-                            manifestUri,
-                            xml.byteInputStream()
-                        )
-                    }.getOrNull()
-                }
-                manifest?.let { parsed ->
-                    val dashMediaItem = MediaItem.Builder()
-                        .setUri(manifestUri)
-                        .setMediaMetadata(metadata)
-                        .build()
-                    DashMediaSource.Factory(dataSourceFactory).createMediaSource(parsed, dashMediaItem)
-                }
-            } else {
-                null
-            }
-            if (dashSource != null) {
-                restorePending = false
-                if (startPositionMs > 0L) {
-                    player.setMediaSource(dashSource, startPositionMs)
-                } else {
-                    player.setMediaSource(dashSource)
-                }
-                player.playWhenReady = shouldAutoPlay
-                player.prepare()
-            } else {
-                viewModel.onPlaybackFailed("Adaptive DASH manifest could not be parsed.")
-            }
-            return@LaunchedEffect
-        }
-
-        val videoItem = MediaItem.Builder()
-            .setUri(activeSource.uri)
-            .setMediaMetadata(metadata)
-            .build()
-        val videoSource = DefaultMediaSourceFactory(dataSourceFactory)
-            .createMediaSource(videoItem)
-        val pairedAudioUri = activeSource.audioUri
-        val finalSource = if (!pairedAudioUri.isNullOrBlank()) {
-            val audioFactory = if (activeSource.audioHeaders.isNotEmpty() && activeSource.audioHeaders != activeSource.headers) {
-                val audioHttp = OkHttpDataSource.Factory(viewModel.streamingHttpClient as okhttp3.Call.Factory)
-                    .setDefaultRequestProperties(activeSource.audioHeaders)
-                activeSource.audioHeaders["User-Agent"]?.let { audioHttp.setUserAgent(it) }
-                if (playbackCache != null) {
-                    MediaPlaybackCache.wrapDataSourceFactory(
-                        upstreamFactory = audioHttp,
-                        videoId = state.videoId,
-                        cache = playbackCache
-                    )
-                } else {
-                    DefaultDataSource.Factory(context, audioHttp)
-                }
-            } else {
-                dataSourceFactory
-            }
-            val audioSource = DefaultMediaSourceFactory(audioFactory)
-                .createMediaSource(MediaItem.fromUri(pairedAudioUri))
-            MergingMediaSource(true, videoSource, audioSource)
-        } else {
-            videoSource
-        }
-        restorePending = false
-        if (startPositionMs > 0L) {
-            player.setMediaSource(finalSource, startPositionMs)
-        } else {
-            player.setMediaSource(finalSource)
-        }
-        player.playWhenReady = shouldAutoPlay
-        player.prepare()
-    }
-
-    // Apply seamless DASH/HLS resolution overrides or auto ABR ceiling once tracks settle,
-    // without calling seekTo(currentPosition) which flushes already-downloaded buffers.
-    LaunchedEffect(
-        exoPlayer,
-        trackSelector,
-        state.selectedQualityHeight,
-        state.autoMaxHeightCeiling,
-        state.maxAudioBitrateBps,
-        tracksGeneration,
-        activeSource?.contentType
-    ) {
-        val player = exoPlayer ?: return@LaunchedEffect
-        val selector = trackSelector ?: return@LaunchedEffect
-        val isAdaptive = activeSource?.contentType == ContentType.DASH || activeSource?.contentType == ContentType.HLS
-        if (!isAdaptive) return@LaunchedEffect
-
-        val targetHeight = state.selectedQualityHeight
-        val ceiling = state.autoMaxHeightCeiling
-        val videoGroups = player.currentTracks.groups.filter { it.type == C.TRACK_TYPE_VIDEO }
-        val isPortraitVideo = videoGroups.any { grp ->
-            (0 until grp.length).any { idx ->
-                val fmt = grp.getTrackFormat(idx)
-                fmt.width > 0 && fmt.height > fmt.width
-            }
-        }
-        val builder = selector.buildUponParameters()
-            .clearOverridesOfType(C.TRACK_TYPE_VIDEO)
-            .clearVideoSizeConstraints()
-            .setMaxAudioBitrate(state.maxAudioBitrateBps.toInt())
-
-        if (targetHeight != null) {
-            val preferAvc = MediaSelection.isRiskyVideoDecoder()
-            val manifestHeights = if (activeSource.contentType == ContentType.DASH) {
-                MediaSelection.dashManifestHeights(activeSource.dashManifestXml).toSet()
-            } else {
-                emptySet()
-            }
-            var matchedGroup: Tracks.Group? = null
-            var matchedIndices: List<Int> = emptyList()
-            for (grp in videoGroups) {
-                val supported = (0 until grp.length).filter { idx ->
-                    grp.isTrackSupported(idx) && grp.getTrackFormat(idx).height > 0
-                }
-                val exact = supported.filter { idx -> grp.getTrackFormat(idx).height == targetHeight }
-                val candidates = if (exact.isNotEmpty()) {
-                    exact
-                } else if (supported.isNotEmpty() && targetHeight !in manifestHeights) {
-                    val closestHeight = supported
-                        .map { grp.getTrackFormat(it).height }
-                        .filter { it <= targetHeight }
-                        .maxOrNull()
-                        ?: supported.minOf { grp.getTrackFormat(it).height }
-                    supported.filter { idx -> grp.getTrackFormat(idx).height == closestHeight }
-                } else {
-                    emptyList()
-                }
-                if (candidates.isNotEmpty()) {
-                    val sorted = candidates.sortedWith(
-                        compareByDescending<Int> { idx ->
-                            preferAvc && grp.getTrackFormat(idx).codecs?.contains("avc", ignoreCase = true) == true
-                        }.thenByDescending { idx ->
-                            grp.getTrackFormat(idx).bitrate
-                        }
-                    )
-                    val chosenMime = grp.getTrackFormat(sorted.first()).sampleMimeType
-                    val sameMimeIndices = sorted.filter { idx ->
-                        chosenMime == null || grp.getTrackFormat(idx).sampleMimeType == chosenMime
-                    }.ifEmpty { listOf(sorted.first()) }
-                    matchedGroup = grp
-                    matchedIndices = sameMimeIndices
-                    break
-                }
-            }
-            if (matchedGroup != null && matchedIndices.isNotEmpty()) {
-                builder.addOverride(TrackSelectionOverride(matchedGroup.mediaTrackGroup, matchedIndices))
-            } else {
-                builder.setMaxVideoSize(Int.MAX_VALUE, targetHeight)
-            }
-        } else if (ceiling != null) {
-            if (isPortraitVideo) {
-                builder.setMaxVideoSize(ceiling, Int.MAX_VALUE)
-            } else {
-                builder.setMaxVideoSize(Int.MAX_VALUE, ceiling)
-            }
-        }
-        val newParams = builder.build()
-        if (selector.parameters != newParams) {
-            selector.setParameters(newParams)
-        }
-    }
-
     // Progress-aware buffering stall watchdog: requires meaningful buffer progress (>= 0.75x
     // real-time) to reset idle time and bounds slow-trickle stalls with an overall buffering cap.
     LaunchedEffect(
@@ -921,18 +656,20 @@ fun PlayerScreen(
         activeSource?.dashManifestXml,
         activeSource?.contentType,
         state.candidateIndex,
-        isBuffering,
-        shouldAutoPlay,
+        runtime.isBuffering,
+        HampVidPlaybackHost.shouldAutoPlay,
         state.offlineOnly
     ) {
         val player = exoPlayer ?: return@LaunchedEffect
-        if (activeSource == null || !isBuffering || !shouldAutoPlay || state.offlineOnly) return@LaunchedEffect
+        if (activeSource == null || !runtime.isBuffering || !HampVidPlaybackHost.shouldAutoPlay || state.offlineOnly) {
+            return@LaunchedEffect
+        }
         var lastPosMs = player.currentPosition.coerceAtLeast(0L)
         var lastBufferedMs = player.bufferedPosition.coerceAtLeast(lastPosMs)
         var stalledIdleMs = 0L
         var totalBufferingWaitMs = 0L
         val pollIntervalMs = 2_000L
-        while (isActive && isBuffering && shouldAutoPlay) {
+        while (isActive && runtime.isBuffering && HampVidPlaybackHost.shouldAutoPlay) {
             delay(pollIntervalMs)
             val curPosMs = player.currentPosition.coerceAtLeast(0L)
             val curBufMs = player.bufferedPosition.coerceAtLeast(curPosMs)
@@ -952,15 +689,15 @@ fun PlayerScreen(
             } else {
                 stalledIdleMs += pollIntervalMs
             }
-            val stallThresholdMs = if (posterVisible) 12_000L else 16_000L
-            val trickleCapMs = if (posterVisible) 24_000L else 32_000L
+            val stallThresholdMs = if (runtime.posterVisible) 12_000L else 16_000L
+            val trickleCapMs = if (runtime.posterVisible) 24_000L else 32_000L
             if (stalledIdleMs >= stallThresholdMs || totalBufferingWaitMs >= trickleCapMs) {
                 val beforeCandidateIdx = viewModel.uiState.value.candidateIndex
                 val switched = viewModel.onPlaybackStalled()
                 val afterCandidateIdx = viewModel.uiState.value.candidateIndex
                 if (switched && afterCandidateIdx != beforeCandidateIdx && curPosMs > 0L && !player.isCurrentMediaItemLive) {
-                    pendingRestorePositionMs = curPosMs
-                    restorePending = true
+                    HampVidPlaybackHost.pendingRestorePositionMs = curPosMs
+                    HampVidPlaybackHost.restorePending = true
                 }
                 stalledIdleMs = 0L
                 totalBufferingWaitMs = 0L
@@ -970,48 +707,21 @@ fun PlayerScreen(
         }
     }
 
-    // Periodic time & caption sync ONLY while actively playing
-    LaunchedEffect(exoPlayer, activeSource?.uri, isPlaying) {
-        val player = exoPlayer ?: return@LaunchedEffect
-        while (isActive && isPlaying) {
-            val pos = player.currentPosition.coerceAtLeast(0L)
-            val rawDur = player.duration
-            val dur = if (rawDur != C.TIME_UNSET && rawDur > 0L) rawDur else 0L
-            if (!isScrubbing && seekBurst == null) {
-                currentPositionMs = pos
-            }
-            if (dur > 0L) {
-                durationMs = dur
-                if (!player.isCurrentMediaItemLive) {
-                    viewModel.recordProgress(pos, dur)
-                }
-            }
-            delay(250L)
-        }
-    }
-
-    val anyModalOpen = showDownloadSheet ||
-        showDownloadedOptionsDialog ||
-        showSpeedSheet ||
-        showCaptionsSheet ||
-        showQualitySheet ||
-        showPlaylistSheet ||
-        showQueueSheet
-
     // Auto-hide controls after 3.2s of inactivity while playing, not scrubbing, and no modal sheet open
-    LaunchedEffect(showControls, isPlaying, isScrubbing, anyModalOpen, controlsInteractionToken) {
-        if (showControls && isPlaying && !isScrubbing && !anyModalOpen) {
+    LaunchedEffect(showControls, runtime.isPlaying, isScrubbing, anyModalOpen, isInPipMode, controlsInteractionToken) {
+        if (showControls && runtime.isPlaying && !isScrubbing && !anyModalOpen && !isInPipMode) {
             delay(3200L)
             showControls = false
         }
     }
 
-    val autoAdvanceEligible = isEnded &&
-        !isPlaying &&
+    val autoAdvanceEligible = runtime.isEnded &&
+        !runtime.isPlaying &&
         state.autoplayNextEnabled &&
         state.nextQueueItem != null &&
         !anyModalOpen &&
-        !autoAdvanceDismissedForVideo
+        !autoAdvanceDismissedForVideo &&
+        !isInPipMode
 
     LaunchedEffect(autoAdvanceEligible, state.videoId, state.playbackSessionNonce, state.nextQueueItem?.videoId) {
         if (!autoAdvanceEligible) {
@@ -1023,6 +733,9 @@ fun PlayerScreen(
             delay(1000L)
         }
         autoAdvanceSecondsLeft = null
+        HampVidPlaybackHost.shouldAutoPlay = true
+        HampVidPlaybackHost.pendingRestorePositionMs = 0L
+        HampVidPlaybackHost.restorePending = false
         viewModel.playNext()
     }
 
@@ -1034,7 +747,11 @@ fun PlayerScreen(
         }
     }
 
-    val displayedPositionMs = if (isScrubbing) scrubPositionMs else currentPositionMs
+    val displayedPositionMs = when {
+        isScrubbing -> scrubPositionMs
+        seekBurst != null -> seekBurst!!.targetPositionMs
+        else -> runtime.positionMs
+    }
     val captionText = remember(displayedPositionMs, state.captionCues, state.selectedCaptionTrackId) {
         viewModel.captionAt(displayedPositionMs / 1000.0)
     }
@@ -1058,24 +775,26 @@ fun PlayerScreen(
         if (isDownloaded) showDownloadedOptionsDialog = true else showDownloadSheet = true
     }
 
-    val isLiveStream = state.details?.liveState == LiveState.LIVE || state.details?.livestream == true
-    val isSeekable = exoPlayer != null && (!isLiveStream || durationMs > 0L)
-    val isPortraitVideo = PlayerGestureMath.isPortraitVideo(videoWidth, videoHeight)
+    val isPortraitVideo = PlayerGestureMath.isPortraitVideo(runtime.videoWidth, runtime.videoHeight)
 
     val videoProps = VideoContainerProps(
         state = state,
         activeSource = activeSource,
         exoPlayer = exoPlayer,
-        useCompatibilityRenderer = useCompatibilityRenderer,
+        useCompatibilityRenderer = runtime.useCompatibilityRenderer,
         activity = activity,
-        posterVisible = posterVisible,
-        showControls = showControls,
-        isPlaying = isPlaying,
-        isEnded = isEnded,
-        isBuffering = isBuffering,
+        isInPipMode = isInPipMode,
+        pipSupported = pipSupported,
+        canEnterPipManually = canEnterPipManually,
+        attachVideoSurface = attachVideoSurface,
+        posterVisible = runtime.posterVisible,
+        showControls = showControls && !isInPipMode,
+        isPlaying = runtime.isPlaying,
+        isEnded = runtime.isEnded,
+        isBuffering = runtime.isBuffering,
         isSeekable = isSeekable,
         displayedPositionMs = displayedPositionMs,
-        durationMs = durationMs,
+        durationMs = runtime.durationMs,
         brightness = brightness,
         brightnessOverrideApplied = brightnessOverrideApplied,
         captionText = captionText,
@@ -1084,8 +803,10 @@ fun PlayerScreen(
         seekBurst = seekBurst,
         autoAdvanceSecondsLeft = autoAdvanceSecondsLeft,
         onToggleControls = {
-            showControls = !showControls
-            if (showControls) controlsInteractionToken++
+            if (!isInPipMode) {
+                showControls = !showControls
+                if (showControls) controlsInteractionToken++
+            }
         },
         onBackOrExitFullscreen = {
             controlsInteractionToken++
@@ -1098,6 +819,19 @@ fun PlayerScreen(
                 Icons.Outlined.AspectRatio,
                 if (nextFill) "Fill screen" else "Fit to screen"
             )
+        },
+        onEnterPip = {
+            if (componentActivity != null && canEnterPipManually) {
+                controlsInteractionToken++
+                runCatching {
+                    componentActivity.enterPictureInPictureMode(currentPipParams)
+                }
+            }
+        },
+        onVideoBoundsChanged = { bounds ->
+            if (bounds.width() > 0 && bounds.height() > 0 && bounds != videoBoundsHint) {
+                videoBoundsHint = bounds
+            }
         },
         onToggleFullscreen = {
             controlsInteractionToken++
@@ -1129,93 +863,35 @@ fun PlayerScreen(
         },
         onPlayOnline = {
             controlsInteractionToken++
-            shouldAutoPlay = true
-            pendingRestorePositionMs = 0L
-            restorePending = false
+            HampVidPlaybackHost.shouldAutoPlay = true
+            HampVidPlaybackHost.pendingRestorePositionMs = 0L
+            HampVidPlaybackHost.restorePending = false
             onPlayOnline()
         },
         onRetryDetails = {
             controlsInteractionToken++
-            shouldAutoPlay = true
+            HampVidPlaybackHost.shouldAutoPlay = true
             exoPlayer?.playWhenReady = true
             viewModel.retryDetails()
         },
-        onPlayPause = {
-            val player = exoPlayer ?: return@VideoContainerProps
-            controlsInteractionToken++
-            if (player.isPlaying) {
-                shouldAutoPlay = false
-                player.pause()
-            } else {
-                if (player.playbackState == Player.STATE_ENDED) {
-                    isEnded = false
-                    autoAdvanceDismissedForVideo = false
-                    player.seekTo(0L)
-                    currentPositionMs = 0L
-                }
-                shouldAutoPlay = true
-                player.play()
-            }
-        },
-        onPrevious = {
-            controlsInteractionToken++
-            shouldAutoPlay = true
-            pendingRestorePositionMs = 0L
-            restorePending = false
-            if (viewModel.playPrevious()) {
-                autoAdvanceSecondsLeft = null
-            }
-        },
-        onNext = {
-            controlsInteractionToken++
-            shouldAutoPlay = true
-            pendingRestorePositionMs = 0L
-            restorePending = false
-            if (viewModel.playNext()) {
-                autoAdvanceSecondsLeft = null
-            }
-        },
-        onPlayNextNow = {
-            controlsInteractionToken++
-            shouldAutoPlay = true
-            pendingRestorePositionMs = 0L
-            restorePending = false
-            autoAdvanceSecondsLeft = null
-            viewModel.playNext()
-        },
+        onPlayPause = { performPlayPause() },
+        onPrevious = { performPrevious() },
+        onNext = { performNext() },
+        onPlayNextNow = { performNext() },
         onCancelAutoAdvance = {
             controlsInteractionToken++
             autoAdvanceDismissedForVideo = true
             autoAdvanceSecondsLeft = null
         },
-        onSeekBy = { deltaMs ->
-            val player = exoPlayer ?: return@VideoContainerProps
-            if (isLiveStream && durationMs <= 0L) return@VideoContainerProps
-            isEnded = false
-            autoAdvanceDismissedForVideo = false
-            if (showControls) controlsInteractionToken++
-            val maxDur = player.duration.takeIf { it > 0L } ?: durationMs.takeIf { it > 0L } ?: Long.MAX_VALUE
-            val nextBurst = PlayerGestureMath.accumulateSeekBurst(
-                previous = seekBurst,
-                deltaMs = deltaMs,
-                livePlayerPosMs = player.currentPosition.coerceAtLeast(0L),
-                maxDurationMs = maxDur,
-                nowMs = SystemClock.uptimeMillis()
-            )
-            seekBurst = nextBurst
-            currentPositionMs = nextBurst.targetPositionMs
-            player.seekTo(nextBurst.targetPositionMs)
-        },
+        onSeekBy = { deltaMs -> performSeekBy(deltaMs) },
         onScrubChange = { target ->
             isScrubbing = true
             scrubPositionMs = target
         },
         onScrubFinish = {
             controlsInteractionToken++
-            isEnded = false
             autoAdvanceDismissedForVideo = false
             exoPlayer?.seekTo(scrubPositionMs)
-            currentPositionMs = scrubPositionMs
             isScrubbing = false
         },
         onDragStartBrightness = {
@@ -1278,11 +954,21 @@ fun PlayerScreen(
         }
     )
 
-    // Preserve AndroidView(PlayerView) surface across fullscreen and rotation transitions
+    // Preserve AndroidView(PlayerView) surface across fullscreen, PiP, and rotation transitions
     val movableVideoSurface = remember {
         movableContentOf<Modifier, VideoContainerProps> { boxMod, props ->
             PlayerVideoContainer(modifier = boxMod, props = props)
         }
+    }
+
+    if (isInPipMode) {
+        movableVideoSurface(
+            Modifier
+                .fillMaxSize()
+                .background(Color.Black),
+            videoProps
+        )
+        return
     }
 
     Scaffold(
@@ -1386,37 +1072,27 @@ fun PlayerScreen(
                                 onToggleDescription = { descriptionExpanded = !descriptionExpanded },
                                 onRetryDetails = { viewModel.retryDetails() },
                                 onRetryStreamError = {
-                                    shouldAutoPlay = true
+                                    HampVidPlaybackHost.shouldAutoPlay = true
                                     exoPlayer?.playWhenReady = true
                                     viewModel.retryDetails()
                                 },
                                 onPlayOnline = {
-                                    shouldAutoPlay = true
-                                    pendingRestorePositionMs = 0L
-                                    restorePending = false
+                                    HampVidPlaybackHost.shouldAutoPlay = true
+                                    HampVidPlaybackHost.pendingRestorePositionMs = 0L
+                                    HampVidPlaybackHost.restorePending = false
                                     onPlayOnline()
                                 },
                                 onRetryComments = { viewModel.retryComments() },
                                 onLoadMoreComments = { viewModel.loadMoreComments() },
                                 onRetryRelated = { viewModel.retryRelated() },
                                 onOpenVideo = { rel ->
-                                    shouldAutoPlay = true
-                                    pendingRestorePositionMs = 0L
-                                    restorePending = false
+                                    HampVidPlaybackHost.shouldAutoPlay = true
+                                    HampVidPlaybackHost.pendingRestorePositionMs = 0L
+                                    HampVidPlaybackHost.restorePending = false
                                     onOpenVideo(rel)
                                 },
-                                onPrevious = {
-                                    shouldAutoPlay = true
-                                    pendingRestorePositionMs = 0L
-                                    restorePending = false
-                                    viewModel.playPrevious()
-                                },
-                                onNext = {
-                                    shouldAutoPlay = true
-                                    pendingRestorePositionMs = 0L
-                                    restorePending = false
-                                    viewModel.playNext()
-                                },
+                                onPrevious = { performPrevious() },
+                                onNext = { performNext() },
                                 onOpenQueue = { showQueueSheet = true }
                             )
                         }
@@ -1493,37 +1169,27 @@ fun PlayerScreen(
                                     onToggleDescription = { descriptionExpanded = !descriptionExpanded },
                                     onRetryDetails = { viewModel.retryDetails() },
                                     onRetryStreamError = {
-                                        shouldAutoPlay = true
+                                        HampVidPlaybackHost.shouldAutoPlay = true
                                         exoPlayer?.playWhenReady = true
                                         viewModel.retryDetails()
                                     },
                                     onPlayOnline = {
-                                        shouldAutoPlay = true
-                                        pendingRestorePositionMs = 0L
-                                        restorePending = false
+                                        HampVidPlaybackHost.shouldAutoPlay = true
+                                        HampVidPlaybackHost.pendingRestorePositionMs = 0L
+                                        HampVidPlaybackHost.restorePending = false
                                         onPlayOnline()
                                     },
                                     onRetryComments = { viewModel.retryComments() },
                                     onLoadMoreComments = { viewModel.loadMoreComments() },
                                     onRetryRelated = { viewModel.retryRelated() },
                                     onOpenVideo = { rel ->
-                                        shouldAutoPlay = true
-                                        pendingRestorePositionMs = 0L
-                                        restorePending = false
+                                        HampVidPlaybackHost.shouldAutoPlay = true
+                                        HampVidPlaybackHost.pendingRestorePositionMs = 0L
+                                        HampVidPlaybackHost.restorePending = false
                                         onOpenVideo(rel)
                                     },
-                                    onPrevious = {
-                                        shouldAutoPlay = true
-                                        pendingRestorePositionMs = 0L
-                                        restorePending = false
-                                        viewModel.playPrevious()
-                                    },
-                                    onNext = {
-                                        shouldAutoPlay = true
-                                        pendingRestorePositionMs = 0L
-                                        restorePending = false
-                                        viewModel.playNext()
-                                    },
+                                    onPrevious = { performPrevious() },
+                                    onNext = { performNext() },
                                     onOpenQueue = { showQueueSheet = true }
                                 )
                             }
@@ -1569,8 +1235,8 @@ fun PlayerScreen(
                     exoPlayer?.currentPosition ?: -1L
                 }
                 if (pos >= 0L) {
-                    pendingRestorePositionMs = pos
-                    restorePending = true
+                    HampVidPlaybackHost.pendingRestorePositionMs = pos
+                    HampVidPlaybackHost.restorePending = true
                 }
             }
             viewModel.selectQualityOption(option)
@@ -1581,9 +1247,9 @@ fun PlayerScreen(
         showQueueSheet = showQueueSheet,
         onDismissQueueSheet = { showQueueSheet = false },
         onSelectQueueIndex = { index ->
-            shouldAutoPlay = true
-            pendingRestorePositionMs = 0L
-            restorePending = false
+            HampVidPlaybackHost.shouldAutoPlay = true
+            HampVidPlaybackHost.pendingRestorePositionMs = 0L
+            HampVidPlaybackHost.restorePending = false
             viewModel.playQueueIndex(index)
         },
         onRemoveQueueIndex = { index -> viewModel.removeFromQueue(index) },
@@ -1603,9 +1269,16 @@ private fun PlayerVideoContainer(
     val state = props.state
     val activeSource = props.activeSource
     val exoPlayer = props.exoPlayer
-    val activity = props.activity
 
-    BoxWithConstraints(modifier = modifier) {
+    val containerModifier = if (!props.isInPipMode) {
+        modifier.onGloballyPositioned { coords ->
+            props.onVideoBoundsChanged(coords.boundsInWindow().toAndroidRectF().toRect())
+        }
+    } else {
+        modifier
+    }
+
+    BoxWithConstraints(modifier = containerModifier) {
         val playerWidthPx = constraints.maxWidth.toFloat().coerceAtLeast(1f)
         val playerHeightPx = constraints.maxHeight.toFloat().coerceAtLeast(1f)
         val isCompactWidth = maxWidth < 430.dp
@@ -1628,7 +1301,7 @@ private fun PlayerVideoContainer(
                         }
                         view.apply {
                             useController = false
-                            player = exoPlayer
+                            player = if (props.attachVideoSurface) exoPlayer else null
                             layoutParams = ViewGroup.LayoutParams(
                                 ViewGroup.LayoutParams.MATCH_PARENT,
                                 ViewGroup.LayoutParams.MATCH_PARENT
@@ -1636,10 +1309,11 @@ private fun PlayerVideoContainer(
                         }
                     },
                     update = { view ->
-                        if (view.player !== exoPlayer) {
-                            view.player = exoPlayer
+                        val targetPlayer = if (props.attachVideoSurface) exoPlayer else null
+                        if (view.player !== targetPlayer) {
+                            view.player = targetPlayer
                         }
-                        view.resizeMode = if (state.fillScreen) {
+                        view.resizeMode = if (state.fillScreen && !props.isInPipMode) {
                             AspectRatioFrameLayout.RESIZE_MODE_ZOOM
                         } else {
                             AspectRatioFrameLayout.RESIZE_MODE_FIT
@@ -1662,6 +1336,27 @@ private fun PlayerVideoContainer(
             )
         }
 
+        if (props.isInPipMode) {
+            if (props.captionText.isNotBlank() && showNativeVideo) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .padding(horizontal = 8.dp, vertical = 6.dp)
+                        .clip(RoundedCornerShape(4.dp))
+                        .background(Color.Black.copy(alpha = 0.78f))
+                        .padding(horizontal = 6.dp, vertical = 2.dp)
+                ) {
+                    Text(
+                        text = props.captionText,
+                        color = Color.White,
+                        fontSize = 11.sp,
+                        textAlign = TextAlign.Center
+                    )
+                }
+            }
+            return@BoxWithConstraints
+        }
+
         // Gradient scrim
         Box(
             modifier = Modifier
@@ -1679,7 +1374,7 @@ private fun PlayerVideoContainer(
         )
 
         // Software brightness overlay fallback when no window is attached
-        if (activity == null && props.brightnessOverrideApplied && props.brightness < 1.0f) {
+        if (props.activity == null && props.brightnessOverrideApplied && props.brightness < 1.0f) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -1733,46 +1428,4 @@ private tailrec fun Context.findActivity(): Activity? = when (this) {
     is Activity -> this
     is ContextWrapper -> baseContext.findActivity()
     else -> null
-}
-
-@OptIn(UnstableApi::class)
-private fun isVideoRendererOrCodecError(
-    error: PlaybackException,
-    beforeFirstFrame: Boolean
-): Boolean {
-    val exoErr = error as? ExoPlaybackException
-    if (exoErr?.type == ExoPlaybackException.TYPE_RENDERER) {
-        val isAudioRenderer = exoErr.rendererName?.contains("Audio", ignoreCase = true) == true ||
-            exoErr.rendererFormat?.sampleMimeType?.startsWith("audio/", ignoreCase = true) == true
-        if (!isAudioRenderer) return true
-    }
-    if (error.errorCode in setOf(
-            PlaybackException.ERROR_CODE_DECODER_INIT_FAILED,
-            PlaybackException.ERROR_CODE_DECODER_QUERY_FAILED,
-            PlaybackException.ERROR_CODE_DECODING_FAILED,
-            PlaybackException.ERROR_CODE_DECODING_FORMAT_EXCEEDS_CAPABILITIES,
-            PlaybackException.ERROR_CODE_DECODING_FORMAT_UNSUPPORTED,
-            PlaybackException.ERROR_CODE_VIDEO_FRAME_PROCESSOR_INIT_FAILED,
-            PlaybackException.ERROR_CODE_VIDEO_FRAME_PROCESSING_FAILED
-        )
-    ) {
-        return true
-    }
-    val msg = generateSequence<Throwable>(error) { it.cause }
-        .mapNotNull { it.message }
-        .joinToString(" ")
-    val hasCodecHints = msg.contains("MediaCodec", ignoreCase = true) ||
-        msg.contains("VideoRenderer", ignoreCase = true) ||
-        msg.contains("OMX", ignoreCase = true) ||
-        msg.contains("decoder", ignoreCase = true) ||
-        msg.contains("codec", ignoreCase = true) ||
-        msg.contains("surface", ignoreCase = true) ||
-        msg.contains("egl", ignoreCase = true)
-    if (hasCodecHints) return true
-    if (beforeFirstFrame && (error.errorCode == PlaybackException.ERROR_CODE_TIMEOUT ||
-            error.errorCode == PlaybackException.ERROR_CODE_UNSPECIFIED)
-    ) {
-        return true
-    }
-    return false
 }
