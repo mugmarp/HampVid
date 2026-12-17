@@ -38,22 +38,29 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.VolumeDown
 import androidx.compose.material.icons.automirrored.filled.VolumeOff
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
+import androidx.compose.material.icons.automirrored.outlined.PlaylistPlay
 import androidx.compose.material.icons.filled.FastForward
 import androidx.compose.material.icons.filled.FastRewind
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.PlayCircle
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Replay
+import androidx.compose.material.icons.filled.SkipNext
+import androidx.compose.material.icons.filled.SkipPrevious
 import androidx.compose.material.icons.outlined.AspectRatio
 import androidx.compose.material.icons.outlined.BrightnessHigh
 import androidx.compose.material.icons.outlined.Fullscreen
 import androidx.compose.material.icons.outlined.FullscreenExit
+import androidx.compose.material.icons.outlined.PauseCircle
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
@@ -72,6 +79,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
@@ -82,6 +90,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import coil.compose.AsyncImage
 import com.hamp.vid.domain.LiveState
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -585,6 +594,58 @@ internal fun BoxScope.PlayerControlsLayer(
                 }
             }
 
+            if (state.queue.size > 1 || state.playlistName != null) {
+                PlayerControlPill(
+                    onClick = props.onOpenQueue,
+                    testTag = "player_queue_button"
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(3.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Outlined.PlaylistPlay,
+                            contentDescription = "Open playback queue",
+                            tint = Color.White,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Text(
+                            text = "${state.queueIndex + 1}/${state.queue.size}",
+                            color = Color.White,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1
+                        )
+                    }
+                }
+            }
+
+            if (!state.offlineOnly || state.queue.size > 1) {
+                PlayerControlPill(
+                    onClick = props.onToggleAutoplayNext,
+                    testTag = "player_autoplay_button"
+                ) {
+                    Icon(
+                        imageVector = if (state.autoplayNextEnabled) {
+                            Icons.Filled.PlayCircle
+                        } else {
+                            Icons.Outlined.PauseCircle
+                        },
+                        contentDescription = if (state.autoplayNextEnabled) {
+                            "Autoplay next on"
+                        } else {
+                            "Autoplay next off"
+                        },
+                        tint = if (state.autoplayNextEnabled) {
+                            MaterialTheme.colorScheme.primary
+                        } else {
+                            Color.White.copy(alpha = 0.7f)
+                        },
+                        modifier = Modifier.size(16.dp)
+                    )
+                }
+            }
+
             if (!state.offlineOnly) {
                 PlayerControlPill(
                     onClick = props.onOpenCaptions,
@@ -629,14 +690,26 @@ internal fun BoxScope.PlayerControlsLayer(
         }
     }
 
-    // Center Transport / Loading / Retry
+    val autoAdvanceSeconds = props.autoAdvanceSecondsLeft
+    val upcomingItem = state.nextQueueItem
+    val showingAutoAdvance = autoAdvanceSeconds != null && upcomingItem != null
+
+    // Center Transport / Loading / Retry / Up Next Countdown
     AnimatedVisibility(
-        visible = props.showControls,
+        visible = props.showControls || showingAutoAdvance,
         enter = fadeIn(tween(150)),
         exit = fadeOut(tween(180)),
         modifier = Modifier.align(Alignment.Center)
     ) {
-        if (!showNativeVideo) {
+        if (showingAutoAdvance && upcomingItem != null && autoAdvanceSeconds != null) {
+            UpNextCountdownOverlayCard(
+                nextItem = upcomingItem,
+                secondsLeft = autoAdvanceSeconds,
+                isCompactHeight = isCompactHeight,
+                onPlayNow = props.onPlayNextNow,
+                onCancel = props.onCancelAutoAdvance
+            )
+        } else if (!showNativeVideo) {
             if (state.detailsLoading) {
                 Column(
                     horizontalAlignment = Alignment.CenterHorizontally,
@@ -664,15 +737,37 @@ internal fun BoxScope.PlayerControlsLayer(
                 }
             }
         } else {
-            val centerButtonSize = if (isCompactHeight) 48.dp else 58.dp
-            val centerIconSize = if (isCompactHeight) 28.dp else 34.dp
-            val seekIconSize = if (isCompactHeight) 28.dp else 34.dp
-            val centerSpacing = if (isCompactHeight) 18.dp else 28.dp
+            val hasAdjacent = state.hasAnyAdjacentTrack
+            val centerButtonSize = if (isCompactHeight) 48.dp else 56.dp
+            val centerIconSize = if (isCompactHeight) 26.dp else 32.dp
+            val seekIconSize = if (isCompactHeight) 24.dp else 30.dp
+            val skipIconSize = if (isCompactHeight) 24.dp else 28.dp
+            val centerSpacing = when {
+                hasAdjacent && isCompactHeight -> 4.dp
+                hasAdjacent -> 10.dp
+                isCompactHeight -> 18.dp
+                else -> 28.dp
+            }
 
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(centerSpacing)
             ) {
+                if (hasAdjacent) {
+                    IconButton(
+                        onClick = props.onPrevious,
+                        enabled = state.hasPrevious,
+                        modifier = Modifier.testTag("player_previous_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.SkipPrevious,
+                            contentDescription = "Previous video",
+                            tint = if (state.hasPrevious) Color.White else Color.White.copy(alpha = 0.35f),
+                            modifier = Modifier.size(skipIconSize)
+                        )
+                    }
+                }
+
                 IconButton(
                     onClick = { props.onSeekBy(-PlayerGestureMath.DEFAULT_SEEK_STEP_MS) },
                     enabled = isSeekable,
@@ -704,8 +799,16 @@ internal fun BoxScope.PlayerControlsLayer(
                         )
                     } else {
                         Icon(
-                            imageVector = if (props.isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
-                            contentDescription = if (props.isPlaying) "Pause" else "Play",
+                            imageVector = when {
+                                props.isPlaying -> Icons.Filled.Pause
+                                props.isEnded -> Icons.Filled.Replay
+                                else -> Icons.Filled.PlayArrow
+                            },
+                            contentDescription = when {
+                                props.isPlaying -> "Pause"
+                                props.isEnded -> "Replay"
+                                else -> "Play"
+                            },
                             tint = Color.White,
                             modifier = Modifier.size(centerIconSize)
                         )
@@ -724,13 +827,29 @@ internal fun BoxScope.PlayerControlsLayer(
                         modifier = Modifier.size(seekIconSize)
                     )
                 }
+
+                if (hasAdjacent) {
+                    val hasNext = state.nextQueueItem != null
+                    IconButton(
+                        onClick = props.onNext,
+                        enabled = hasNext,
+                        modifier = Modifier.testTag("player_next_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.SkipNext,
+                            contentDescription = "Next video",
+                            tint = if (hasNext) Color.White else Color.White.copy(alpha = 0.35f),
+                            modifier = Modifier.size(skipIconSize)
+                        )
+                    }
+                }
             }
         }
     }
 
     // Bottom Seek Bar & Controls Row (Time/LIVE + Speed + Aspect + Fullscreen)
     AnimatedVisibility(
-        visible = props.showControls && showNativeVideo,
+        visible = props.showControls && showNativeVideo && !showingAutoAdvance,
         enter = fadeIn(tween(150)),
         exit = fadeOut(tween(180)),
         modifier = Modifier.align(Alignment.BottomCenter)
@@ -845,6 +964,110 @@ internal fun BoxScope.PlayerControlsLayer(
                         )
                     }
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun UpNextCountdownOverlayCard(
+    nextItem: QueuedVideoItem,
+    secondsLeft: Int,
+    isCompactHeight: Boolean,
+    onPlayNow: () -> Unit,
+    onCancel: () -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .padding(horizontal = 16.dp)
+            .widthIn(max = 340.dp)
+            .clip(RoundedCornerShape(16.dp))
+            .background(Color.Black.copy(alpha = 0.88f))
+            .border(1.dp, Color.White.copy(alpha = 0.22f), RoundedCornerShape(16.dp))
+            .padding(
+                horizontal = if (isCompactHeight) 12.dp else 16.dp,
+                vertical = if (isCompactHeight) 10.dp else 14.dp
+            )
+            .testTag("player_up_next_countdown_card"),
+        verticalArrangement = Arrangement.spacedBy(if (isCompactHeight) 8.dp else 10.dp)
+    ) {
+        Text(
+            text = "Up next in ${secondsLeft}s",
+            color = MaterialTheme.colorScheme.primary,
+            style = MaterialTheme.typography.labelLarge,
+            fontWeight = FontWeight.Bold
+        )
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .width(if (isCompactHeight) 68.dp else 92.dp)
+                    .height(if (isCompactHeight) 38.dp else 52.dp)
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(Color.White.copy(alpha = 0.1f)),
+                contentAlignment = Alignment.Center
+            ) {
+                if (nextItem.thumbnail.isNotBlank()) {
+                    AsyncImage(
+                        model = nextItem.thumbnail,
+                        contentDescription = nextItem.title,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                } else {
+                    Icon(
+                        imageVector = Icons.Filled.PlayArrow,
+                        contentDescription = null,
+                        tint = Color.White.copy(alpha = 0.7f)
+                    )
+                }
+            }
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = nextItem.title,
+                    color = Color.White,
+                    style = MaterialTheme.typography.bodyMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = if (isCompactHeight) 1 else 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+                if (nextItem.channel.isNotBlank()) {
+                    Text(
+                        text = nextItem.channel,
+                        color = Color.White.copy(alpha = 0.7f),
+                        style = MaterialTheme.typography.labelSmall,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End)
+        ) {
+            OutlinedButton(
+                onClick = onCancel,
+                shape = RoundedCornerShape(20.dp),
+                modifier = Modifier.testTag("player_up_next_cancel_button")
+            ) {
+                Text("Cancel", color = Color.White)
+            }
+            Button(
+                onClick = onPlayNow,
+                shape = RoundedCornerShape(20.dp),
+                colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary),
+                modifier = Modifier.testTag("player_up_next_play_now_button")
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.SkipNext,
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(modifier = Modifier.width(4.dp))
+                Text("Play now")
             }
         }
     }

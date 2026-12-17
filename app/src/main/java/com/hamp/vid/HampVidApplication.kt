@@ -75,4 +75,7 @@ class HampVidApplication : Application() {
             cloudSync = firestoreLibraryRepository
         )
     }
+    val playbackPreferences: com.hamp.vid.data.PlaybackPreferences by lazy {
+        com.hamp.vid.data.SharedPrefsPlaybackPreferences.create(this)
+    }
 }

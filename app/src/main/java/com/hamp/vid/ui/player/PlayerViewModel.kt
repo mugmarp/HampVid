@@ -2,6 +2,8 @@ package com.hamp.vid.ui.player
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.hamp.vid.data.InMemoryPlaybackPreferences
+import com.hamp.vid.data.PlaybackPreferences
 import com.hamp.vid.data.YouTubeRepository
 import com.hamp.vid.data.account.YouTubeAccountApi
 import com.hamp.vid.data.account.YouTubeSyncRepository
@@ -29,11 +31,24 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.OkHttpClient
+
+data class QueuedVideoItem(
+    val videoId: String,
+    val title: String,
+    val channel: String,
+    val thumbnail: String,
+    val localUri: String? = null,
+    val durationLabel: String? = null
+)
 
 data class PlayerUiState(
     val videoId: String,
@@ -75,9 +90,47 @@ data class PlayerUiState(
     val feedbackMessage: String? = null,
     val playbackSpeed: Float = 1.0f,
     val isFullscreen: Boolean = false,
-    val fillScreen: Boolean = false
+    val fillScreen: Boolean = false,
+    val localUri: String? = null,
+    val playlistId: String? = null,
+    val playlistName: String? = null,
+    val queue: List<QueuedVideoItem> = emptyList(),
+    val queueIndex: Int = 0,
+    val autoplayNextEnabled: Boolean = true,
+    val loopQueue: Boolean = false,
+    val playedSessionVideoIds: Set<String> = emptySet()
 ) {
     val activeSource: PlaybackSource? get() = allCandidates.getOrNull(candidateIndex)
+    val hasPrevious: Boolean
+        get() = queueIndex > 0 && queue.isNotEmpty()
+    val hasExplicitNext: Boolean
+        get() = queueIndex in 0 until (queue.size - 1)
+    val nextQueueItem: QueuedVideoItem?
+        get() {
+            if (hasExplicitNext) {
+                return queue.getOrNull(queueIndex + 1)
+            }
+            if (loopQueue && queue.size > 1) {
+                return queue.firstOrNull()
+            }
+            if (playlistId != null || offlineOnly) {
+                return null
+            }
+            val candidate = relatedVideos.firstOrNull {
+                it.id != videoId && it.id !in playedSessionVideoIds
+            } ?: relatedVideos.firstOrNull { it.id != videoId }
+            return candidate?.let {
+                QueuedVideoItem(
+                    videoId = it.id,
+                    title = it.title,
+                    channel = it.channel,
+                    thumbnail = it.thumbnail,
+                    durationLabel = it.duration
+                )
+            }
+        }
+    val hasAnyAdjacentTrack: Boolean
+        get() = hasPrevious || nextQueueItem != null || queue.size > 1
     val qualityBadgeLabel: String
         get() {
             val active = activeSource ?: return ""
@@ -107,17 +160,21 @@ data class PlayerUiState(
 }
 
 class PlayerViewModel(
-    private val videoId: String,
+    videoId: String,
     initialTitle: String?,
     initialChannel: String?,
     initialThumbnail: String?,
-    private val localUri: String?,
+    localUri: String?,
     private val youTubeRepository: YouTubeRepository,
     private val libraryRepository: LibraryRepository,
     private val downloadRepository: DownloadRepository,
     private val youTubeSyncRepository: YouTubeSyncRepository,
     initialNetworkProfile: NetworkPlaybackProfile = NetworkPlaybackProfile.UNCONSTRAINED_DEFAULT,
-    private val clockMs: () -> Long = { System.currentTimeMillis() }
+    private val clockMs: () -> Long = { System.currentTimeMillis() },
+    private val initialPlaylistId: String? = null,
+    private val initialQueueIndex: Int = 0,
+    private val queueOfflineDownloads: Boolean = false,
+    private val playbackPreferences: PlaybackPreferences = InMemoryPlaybackPreferences()
 ) : ViewModel() {
 
     companion object {
@@ -130,11 +187,14 @@ class PlayerViewModel(
     val streamingHttpClient: OkHttpClient
         get() = youTubeRepository.innerTube.streamingHttpClient
 
-    private val offlineCandidate: List<PlaybackSource> =
-        if (!localUri.isNullOrBlank() && localUri.startsWith("file:///")) {
+    private var activeVideoId: String = videoId
+    private var activeLocalUri: String? = localUri
+
+    private fun offlineCandidatesFor(uri: String?): List<PlaybackSource> =
+        if (!uri.isNullOrBlank() && uri.startsWith("file:///")) {
             listOf(
                 PlaybackSource(
-                    uri = localUri,
+                    uri = uri,
                     contentType = ContentType.PROGRESSIVE,
                     qualityLabel = "Offline"
                 )
@@ -143,7 +203,9 @@ class PlayerViewModel(
             emptyList()
         }
 
-    private val offlineOnly = !localUri.isNullOrBlank()
+    private val activeOfflineOnly: Boolean
+        get() = !activeLocalUri.isNullOrBlank()
+
     private var networkProfile: NetworkPlaybackProfile = initialNetworkProfile
     private var preferSafeAvc: Boolean = MediaSelection.isRiskyVideoDecoder()
 
@@ -161,36 +223,57 @@ class PlayerViewModel(
         }
     }
 
+    private val initialOfflineCandidates = offlineCandidatesFor(localUri)
+    private val initialOfflineOnly = !localUri.isNullOrBlank()
+    private val initialTitleResolved = initialTitle ?: if (initialOfflineOnly) "Offline Video" else "Loading video…"
+    private val initialQueueItem = QueuedVideoItem(
+        videoId = videoId,
+        title = initialTitleResolved,
+        channel = initialChannel ?: "",
+        thumbnail = initialThumbnail ?: "",
+        localUri = localUri
+    )
+
     private val _uiState = MutableStateFlow(
         PlayerUiState(
             videoId = videoId,
-            title = initialTitle ?: if (offlineOnly) "Offline Video" else "Loading video…",
+            title = initialTitleResolved,
             channel = initialChannel ?: "",
             thumbnail = initialThumbnail ?: "",
-            offlineOnly = offlineOnly,
-            detailsLoading = !offlineOnly,
-            allCandidates = offlineCandidate,
+            offlineOnly = initialOfflineOnly,
+            detailsLoading = !initialOfflineOnly,
+            allCandidates = initialOfflineCandidates,
             autoMaxHeightCeiling = initialAutoCeiling(),
             maxAudioBitrateBps = networkProfile.maxAudioBitrateBps,
             initialBitrateEstimateBps = networkProfile.estimatedBitrateBps,
             qualityOptions = MediaSelection.buildQualityOptions(
-                candidates = offlineCandidate,
-                rawSources = offlineCandidate,
-                activeSource = offlineCandidate.firstOrNull(),
+                candidates = initialOfflineCandidates,
+                rawSources = initialOfflineCandidates,
+                activeSource = initialOfflineCandidates.firstOrNull(),
                 preferSafeAvc = preferSafeAvc
             ),
-            relatedLoading = !offlineOnly,
-            commentsLoading = !offlineOnly
+            relatedLoading = !initialOfflineOnly,
+            commentsLoading = !initialOfflineOnly,
+            localUri = localUri,
+            playlistId = initialPlaylistId,
+            queue = listOf(initialQueueItem),
+            queueIndex = 0,
+            autoplayNextEnabled = playbackPreferences.autoplayNext.value,
+            playedSessionVideoIds = setOf(videoId)
         )
     )
     val uiState: StateFlow<PlayerUiState> = _uiState.asStateFlow()
 
-    val isLiked: StateFlow<Boolean> = libraryRepository.likedVideoIds
-        .map { videoId in it }
+    val isLiked: StateFlow<Boolean> = combine(
+        _uiState.map { it.videoId }.distinctUntilChanged(),
+        libraryRepository.likedVideoIds
+    ) { vid, ids -> vid in ids }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
 
-    val isSaved: StateFlow<Boolean> = libraryRepository.savedVideoIds
-        .map { videoId in it }
+    val isSaved: StateFlow<Boolean> = combine(
+        _uiState.map { it.videoId }.distinctUntilChanged(),
+        libraryRepository.savedVideoIds
+    ) { vid, ids -> vid in ids }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
 
     val playlists: StateFlow<List<PlaylistModel>> = libraryRepository.playlists
@@ -205,6 +288,7 @@ class PlayerViewModel(
     private var detailsJob: Job? = null
     private var relatedJob: Job? = null
     private var commentsJob: Job? = null
+    private var commentsLoadMoreJob: Job? = null
     private var watchNextJob: Job? = null
     private var captionJob: Job? = null
     private var lastExpiryRecoveryAt = 0L
@@ -237,7 +321,7 @@ class PlayerViewModel(
             networkMaxVideoHeight = networkProfile.initialMaxVideoHeight,
             maxAudioBitrateBps = networkProfile.maxAudioBitrateBps
         )
-        val combined = offlineCandidate + candidates
+        val combined = offlineCandidatesFor(activeLocalUri) + candidates
         val active = combined.firstOrNull()
         stallLoweredCeiling = null
         stalledOffAdaptive = false
@@ -273,22 +357,448 @@ class PlayerViewModel(
         }
     }
 
+    @androidx.annotation.VisibleForTesting
+    internal fun seedRelatedVideosForTest(items: List<LiveVideo>) {
+        _uiState.update {
+            it.copy(
+                relatedVideos = items,
+                relatedLoading = false,
+                relatedError = null
+            )
+        }
+    }
+
+    @androidx.annotation.VisibleForTesting
+    internal fun seedQueueForTest(
+        items: List<QueuedVideoItem>,
+        index: Int = 0,
+        playlistId: String? = null,
+        playlistName: String? = null
+    ) {
+        if (items.isEmpty()) return
+        val safeIdx = index.coerceIn(0, items.lastIndex)
+        val active = items[safeIdx]
+        val nextOffline = offlineCandidatesFor(active.localUri)
+        val nextOfflineOnly = !active.localUri.isNullOrBlank()
+        activeVideoId = active.videoId
+        activeLocalUri = active.localUri
+        _uiState.update { cur ->
+            cur.copy(
+                videoId = active.videoId,
+                title = active.title,
+                channel = active.channel,
+                thumbnail = active.thumbnail,
+                localUri = active.localUri,
+                offlineOnly = nextOfflineOnly,
+                allCandidates = nextOffline,
+                candidateIndex = 0,
+                playlistId = playlistId,
+                playlistName = playlistName,
+                queue = items,
+                queueIndex = safeIdx,
+                playedSessionVideoIds = cur.playedSessionVideoIds + active.videoId
+            )
+        }
+    }
+
     init {
+        viewModelScope.launch {
+            playbackPreferences.autoplayNext.collect { enabled ->
+                _uiState.update { cur ->
+                    if (cur.autoplayNextEnabled == enabled) cur else cur.copy(autoplayNextEnabled = enabled)
+                }
+            }
+        }
         if (!initialTitle.isNullOrBlank()) {
             viewModelScope.launch {
                 libraryRepository.recordHistory(
-                    videoId,
+                    activeVideoId,
                     LocalVideoMetadata(initialTitle, initialChannel.orEmpty(), initialThumbnail.orEmpty()),
                     progress = null
                 )
             }
         }
-        if (!offlineOnly) {
+        if (!initialPlaylistId.isNullOrBlank()) {
+            viewModelScope.launch {
+                hydratePlaylistQueue(initialPlaylistId, initialQueueIndex, videoId)
+            }
+        } else if (queueOfflineDownloads) {
+            viewModelScope.launch {
+                hydrateOfflineQueue(videoId)
+            }
+        }
+        if (!activeOfflineOnly) {
+            val targetId = activeVideoId
             detailsJob = viewModelScope.launch {
-                loadDetailsInternal()
+                loadDetailsInternal(targetId)
             }
             watchNextJob = viewModelScope.launch {
-                loadWatchNextInternal()
+                loadWatchNextInternal(targetId)
+            }
+        }
+    }
+
+    private suspend fun hydratePlaylistQueue(
+        targetPlaylistId: String,
+        requestedIndex: Int,
+        initialId: String
+    ) {
+        val playlist = libraryRepository.getPlaylist(targetPlaylistId) ?: return
+        val items = libraryRepository.getPlaylistItems(targetPlaylistId)
+        if (items.isEmpty()) return
+        val catalog = libraryRepository.videoCatalog.first()
+        val historyById = libraryRepository.history.first().associateBy { it.videoId }
+        val cur = _uiState.value
+        val hydrated = items.map { entry ->
+            val vid = entry.videoId
+            val meta = catalog[vid] ?: historyById[vid]?.let {
+                LocalVideoMetadata(it.title, it.channel, it.thumbnail)
+            }
+            val existing = cur.queue.firstOrNull { it.videoId == vid }
+            QueuedVideoItem(
+                videoId = vid,
+                title = meta?.title?.takeIf { it.isNotBlank() }
+                    ?: existing?.title?.takeIf { it.isNotBlank() && it != "Loading video…" }
+                    ?: "Video $vid",
+                channel = meta?.channel?.takeIf { it.isNotBlank() } ?: existing?.channel.orEmpty(),
+                thumbnail = meta?.thumbnail?.takeIf { it.isNotBlank() } ?: existing?.thumbnail.orEmpty(),
+                localUri = existing?.localUri,
+                durationLabel = existing?.durationLabel
+            )
+        }
+        val currentId = _uiState.value.videoId
+        val idx = when {
+            requestedIndex in hydrated.indices && hydrated[requestedIndex].videoId == initialId -> requestedIndex
+            else -> hydrated.indexOfFirst { it.videoId == currentId }.takeIf { it >= 0 }
+                ?: hydrated.indexOfFirst { it.videoId == initialId }.takeIf { it >= 0 }
+                ?: 0
+        }
+        _uiState.update { stateNow ->
+            stateNow.copy(
+                playlistId = playlist.id,
+                playlistName = playlist.name,
+                queue = hydrated,
+                queueIndex = idx
+            )
+        }
+    }
+
+    private suspend fun hydrateOfflineQueue(initialId: String) {
+        val downloadsList = downloadRepository.downloads.value.ifEmpty {
+            withTimeoutOrNull(1500L) {
+                downloadRepository.downloads.first { it.isNotEmpty() }
+            }.orEmpty()
+        }
+        val completed = downloadsList.filter { it.status == "completed" && !it.uri.isNullOrBlank() }
+        if (completed.size <= 1) return
+        val hydrated = completed.map { item ->
+            QueuedVideoItem(
+                videoId = item.videoId,
+                title = item.title.ifBlank { "Offline Video" },
+                channel = item.channel,
+                thumbnail = item.thumbnail,
+                localUri = item.uri
+            )
+        }
+        val currentId = _uiState.value.videoId
+        val idx = hydrated.indexOfFirst {
+            it.videoId == currentId && (activeLocalUri == null || it.localUri == activeLocalUri)
+        }.takeIf { it >= 0 }
+            ?: hydrated.indexOfFirst { it.videoId == initialId }.takeIf { it >= 0 }
+            ?: 0
+        _uiState.update { stateNow ->
+            stateNow.copy(
+                playlistName = stateNow.playlistName ?: "Offline Downloads",
+                queue = hydrated,
+                queueIndex = idx
+            )
+        }
+    }
+
+    fun playNext(): Boolean {
+        val cur = _uiState.value
+        val target = cur.nextQueueItem ?: return false
+        return when {
+            cur.hasExplicitNext -> {
+                switchToQueueItem(target, cur.queue, cur.queueIndex + 1)
+                true
+            }
+            cur.loopQueue && cur.queue.size > 1 -> {
+                switchToQueueItem(target, cur.queue, 0)
+                true
+            }
+            else -> {
+                val baseQueue = cur.queue.ifEmpty {
+                    listOf(
+                        QueuedVideoItem(
+                            videoId = cur.videoId,
+                            title = cur.title,
+                            channel = cur.channel,
+                            thumbnail = cur.thumbnail,
+                            localUri = cur.localUri
+                        )
+                    )
+                }
+                val safeEnd = (cur.queueIndex + 1).coerceAtMost(baseQueue.size)
+                val updatedQueue = baseQueue.take(safeEnd) + target
+                switchToQueueItem(target, updatedQueue, safeEnd)
+                true
+            }
+        }
+    }
+
+    fun playPrevious(): Boolean {
+        val cur = _uiState.value
+        val prevIdx = cur.queueIndex - 1
+        val target = cur.queue.getOrNull(prevIdx) ?: return false
+        switchToQueueItem(target, cur.queue, prevIdx)
+        return true
+    }
+
+    fun playQueueIndex(index: Int): Boolean {
+        val cur = _uiState.value
+        if (index == cur.queueIndex) return false
+        val target = cur.queue.getOrNull(index) ?: return false
+        switchToQueueItem(target, cur.queue, index)
+        return true
+    }
+
+    fun playRelatedVideo(video: LiveVideo) {
+        val cur = _uiState.value
+        if (video.id == cur.videoId) return
+        val nextExplicit = cur.queue.getOrNull(cur.queueIndex + 1)
+        if (nextExplicit?.videoId == video.id) {
+            switchToQueueItem(nextExplicit, cur.queue, cur.queueIndex + 1)
+            return
+        }
+        val item = QueuedVideoItem(
+            videoId = video.id,
+            title = video.title,
+            channel = video.channel,
+            thumbnail = video.thumbnail,
+            durationLabel = video.duration
+        )
+        val baseQueue = cur.queue.ifEmpty {
+            listOf(
+                QueuedVideoItem(
+                    videoId = cur.videoId,
+                    title = cur.title,
+                    channel = cur.channel,
+                    thumbnail = cur.thumbnail,
+                    localUri = cur.localUri
+                )
+            )
+        }
+        val safeEnd = (cur.queueIndex + 1).coerceAtMost(baseQueue.size)
+        val updatedQueue = baseQueue.take(safeEnd) + item
+        switchToQueueItem(
+            target = item,
+            nextQueue = updatedQueue,
+            nextIndex = safeEnd,
+            clearPlaylist = cur.playlistId != null
+        )
+    }
+
+    fun removeFromQueue(index: Int) {
+        _uiState.update { cur ->
+            if (index !in cur.queue.indices || index == cur.queueIndex || cur.queue.size <= 1) {
+                return@update cur
+            }
+            val updated = cur.queue.toMutableList().apply { removeAt(index) }
+            val nextIdx = if (index < cur.queueIndex) (cur.queueIndex - 1).coerceAtLeast(0) else cur.queueIndex
+            cur.copy(queue = updated, queueIndex = nextIdx.coerceIn(0, updated.lastIndex))
+        }
+    }
+
+    fun toggleAutoplayNext(): Boolean {
+        val next = !playbackPreferences.autoplayNext.value
+        playbackPreferences.setAutoplayNext(next)
+        _uiState.update { it.copy(autoplayNextEnabled = next) }
+        return next
+    }
+
+    fun toggleLoopQueue(): Boolean {
+        var next = false
+        _uiState.update { cur ->
+            next = !cur.loopQueue
+            cur.copy(loopQueue = next)
+        }
+        return next
+    }
+
+    fun playCurrentOnline() {
+        val cur = _uiState.value
+        if (!cur.offlineOnly) return
+        detailsJob?.cancel()
+        relatedJob?.cancel()
+        commentsJob?.cancel()
+        commentsLoadMoreJob?.cancel()
+        watchNextJob?.cancel()
+        captionJob?.cancel()
+
+        val targetId = cur.videoId
+        activeVideoId = targetId
+        activeLocalUri = null
+        savedPositionMs = 0L
+        savedAutoPlay = true
+        lastHistorySavedPositionMs = -1L
+        lastExpiryRecoveryAt = 0L
+        stallLoweredCeiling = null
+        stalledOffAdaptive = false
+        pendingManualQualityHeight = null
+        manualCandidatePinActive = false
+        manualQualityLockStallCount = 0
+        lastStallStepAtMs = Long.MIN_VALUE
+        triedCandidateIndices.clear()
+
+        val updatedQueue = cur.queue.mapIndexed { idx, item ->
+            if (idx == cur.queueIndex && item.videoId == targetId) item.copy(localUri = null) else item
+        }
+        _uiState.update { stateNow ->
+            stateNow.copy(
+                localUri = null,
+                offlineOnly = false,
+                details = null,
+                detailsLoading = true,
+                detailsError = null,
+                allCandidates = emptyList(),
+                candidateIndex = 0,
+                playbackError = null,
+                selectedQualityHeight = null,
+                autoMaxHeightCeiling = initialAutoCeiling(),
+                activeTrackHeight = null,
+                availableAdaptiveHeights = emptyList(),
+                qualityOptions = emptyList(),
+                captionTracks = emptyList(),
+                selectedCaptionTrackId = null,
+                captionCues = emptyList(),
+                captionLoading = false,
+                captionRefreshing = false,
+                captionError = null,
+                relatedVideos = emptyList(),
+                relatedLoading = true,
+                relatedError = null,
+                comments = emptyList(),
+                commentCount = null,
+                commentsLoading = true,
+                commentsError = null,
+                commentsNextPage = null,
+                commentsDisabled = false,
+                commentsLoadingMore = false,
+                commentsPageError = null,
+                queue = updatedQueue
+            )
+        }
+        detailsJob = viewModelScope.launch {
+            loadDetailsInternal(targetId)
+        }
+        watchNextJob = viewModelScope.launch {
+            loadWatchNextInternal(targetId)
+        }
+    }
+
+    private fun switchToQueueItem(
+        target: QueuedVideoItem,
+        nextQueue: List<QueuedVideoItem>,
+        nextIndex: Int,
+        clearPlaylist: Boolean = false
+    ) {
+        detailsJob?.cancel()
+        relatedJob?.cancel()
+        commentsJob?.cancel()
+        commentsLoadMoreJob?.cancel()
+        watchNextJob?.cancel()
+        captionJob?.cancel()
+
+        val targetId = target.videoId
+        val nextUri = target.localUri
+        val nextOfflineCandidates = offlineCandidatesFor(nextUri)
+        val nextOfflineOnly = !nextUri.isNullOrBlank()
+
+        activeVideoId = targetId
+        activeLocalUri = nextUri
+        savedPositionMs = 0L
+        savedAutoPlay = true
+        lastHistorySavedPositionMs = -1L
+        lastExpiryRecoveryAt = 0L
+        stallLoweredCeiling = null
+        stalledOffAdaptive = false
+        pendingManualQualityHeight = null
+        manualCandidatePinActive = false
+        manualQualityLockStallCount = 0
+        lastStallStepAtMs = Long.MIN_VALUE
+        triedCandidateIndices.clear()
+
+        val displayTitle = target.title.takeIf { it.isNotBlank() }
+            ?: if (nextOfflineOnly) "Offline Video" else "Loading video…"
+
+        _uiState.update { cur ->
+            cur.copy(
+                videoId = targetId,
+                title = displayTitle,
+                channel = target.channel,
+                thumbnail = target.thumbnail,
+                offlineOnly = nextOfflineOnly,
+                localUri = nextUri,
+                details = null,
+                detailsLoading = !nextOfflineOnly,
+                detailsError = null,
+                allCandidates = nextOfflineCandidates,
+                candidateIndex = 0,
+                playbackError = null,
+                selectedQualityHeight = null,
+                autoMaxHeightCeiling = initialAutoCeiling(),
+                activeTrackHeight = nextOfflineCandidates.firstOrNull()?.height,
+                availableAdaptiveHeights = emptyList(),
+                maxAudioBitrateBps = networkProfile.maxAudioBitrateBps,
+                initialBitrateEstimateBps = networkProfile.estimatedBitrateBps,
+                qualityOptions = MediaSelection.buildQualityOptions(
+                    candidates = nextOfflineCandidates,
+                    rawSources = nextOfflineCandidates,
+                    activeSource = nextOfflineCandidates.firstOrNull(),
+                    preferSafeAvc = preferSafeAvc
+                ),
+                captionTracks = emptyList(),
+                selectedCaptionTrackId = null,
+                captionCues = emptyList(),
+                captionLoading = false,
+                captionRefreshing = false,
+                captionError = null,
+                relatedVideos = emptyList(),
+                relatedLoading = !nextOfflineOnly,
+                relatedError = null,
+                comments = emptyList(),
+                commentCount = null,
+                commentsLoading = !nextOfflineOnly,
+                commentsError = null,
+                commentsNextPage = null,
+                commentsDisabled = false,
+                commentsLoadingMore = false,
+                commentsPageError = null,
+                resolvingDownload = false,
+                playlistId = if (clearPlaylist) null else cur.playlistId,
+                playlistName = if (clearPlaylist) null else cur.playlistName,
+                queue = nextQueue,
+                queueIndex = nextIndex,
+                playedSessionVideoIds = cur.playedSessionVideoIds + targetId
+            )
+        }
+
+        if (target.title.isNotBlank() && target.title != "Loading video…") {
+            viewModelScope.launch {
+                libraryRepository.recordHistory(
+                    targetId,
+                    LocalVideoMetadata(target.title, target.channel, target.thumbnail),
+                    progress = null
+                )
+            }
+        }
+        if (!nextOfflineOnly) {
+            detailsJob = viewModelScope.launch {
+                loadDetailsInternal(targetId)
+            }
+            watchNextJob = viewModelScope.launch {
+                loadWatchNextInternal(targetId)
             }
         }
     }
@@ -367,8 +877,9 @@ class PlayerViewModel(
     }
 
     fun retryDetails(force: Boolean = true) {
-        if (offlineOnly) return
+        if (activeOfflineOnly) return
         if (!force && detailsJob?.isActive == true) return
+        val targetId = activeVideoId
         stallLoweredCeiling = null
         stalledOffAdaptive = false
         if (force) {
@@ -391,7 +902,7 @@ class PlayerViewModel(
         }
         detailsJob?.cancel()
         detailsJob = viewModelScope.launch {
-            loadDetailsInternal()
+            loadDetailsInternal(targetId)
         }
         val curState = _uiState.value
         val shouldRetryRelated = curState.relatedVideos.isEmpty() && curState.relatedError != null
@@ -400,21 +911,21 @@ class PlayerViewModel(
             when {
                 shouldRetryRelated && shouldRetryComments -> {
                     watchNextJob = viewModelScope.launch {
-                        loadWatchNextInternal()
+                        loadWatchNextInternal(targetId)
                     }
                 }
-                shouldRetryRelated && relatedJob?.isActive != true -> loadRelated()
-                shouldRetryComments && commentsJob?.isActive != true -> loadComments()
+                shouldRetryRelated && relatedJob?.isActive != true -> loadRelated(targetId)
+                shouldRetryComments && commentsJob?.isActive != true -> loadComments(targetId)
             }
         }
     }
 
     fun retryRelated() {
-        if (!offlineOnly) loadRelated()
+        if (!activeOfflineOnly) loadRelated(activeVideoId)
     }
 
     fun retryComments() {
-        if (!offlineOnly) loadComments()
+        if (!activeOfflineOnly) loadComments(activeVideoId)
     }
 
     fun selectQualityOption(option: QualityOption) {
@@ -621,7 +1132,7 @@ class PlayerViewModel(
         if (unchangedSource && (alreadyUsingCompatibilityRenderer || firstCandidate.contentType != ContentType.DASH)) {
             return false
         }
-        val combined = offlineCandidate + targetList
+        val combined = offlineCandidatesFor(activeLocalUri) + targetList
         stallLoweredCeiling = null
         stalledOffAdaptive = false
         pendingManualQualityHeight = null
@@ -923,11 +1434,13 @@ class PlayerViewModel(
     }
 
     fun refreshCaptionTracks() {
-        if (offlineOnly) return
+        if (activeOfflineOnly) return
+        val targetId = activeVideoId
         viewModelScope.launch {
             _uiState.update { it.copy(captionRefreshing = true, captionError = null) }
-            runCatching { youTubeRepository.fetchYouTubeVideo(videoId, ResolutionPurpose.PLAYBACK) }
+            runCatching { youTubeRepository.fetchYouTubeVideo(targetId, ResolutionPurpose.PLAYBACK) }
                 .onSuccess { details ->
+                    if (targetId != activeVideoId) return@onSuccess
                     _uiState.update { cur ->
                         val active = cur.activeSource
                         val keepActivePlayback = cur.allCandidates.isNotEmpty() &&
@@ -950,8 +1463,9 @@ class PlayerViewModel(
                                 networkMaxVideoHeight = networkProfile.initialMaxVideoHeight,
                                 maxAudioBitrateBps = networkProfile.maxAudioBitrateBps
                             )
+                            val baseOffline = offlineCandidatesFor(cur.localUri)
                             val updatedCandidates = if (refreshedCandidates.isNotEmpty()) {
-                                offlineCandidate + refreshedCandidates
+                                baseOffline + refreshedCandidates
                             } else {
                                 cur.allCandidates
                             }
@@ -983,6 +1497,7 @@ class PlayerViewModel(
                     }
                 }
                 .onFailure { err ->
+                    if (targetId != activeVideoId) return@onFailure
                     _uiState.update {
                         it.copy(
                             captionRefreshing = false,
@@ -1002,11 +1517,14 @@ class PlayerViewModel(
     fun loadMoreComments() {
         val state = _uiState.value
         val next = state.commentsNextPage ?: return
-        if (offlineOnly || state.commentsLoadingMore) return
-        viewModelScope.launch {
+        if (state.offlineOnly || state.commentsLoadingMore) return
+        val targetId = state.videoId
+        commentsLoadMoreJob?.cancel()
+        commentsLoadMoreJob = viewModelScope.launch {
             _uiState.update { it.copy(commentsLoadingMore = true, commentsPageError = null) }
-            runCatching { youTubeRepository.fetchYouTubeComments(videoId, next) }
+            runCatching { youTubeRepository.fetchYouTubeComments(targetId, next) }
                 .onSuccess { resp ->
+                    if (targetId != activeVideoId) return@onSuccess
                     _uiState.update { cur ->
                         val merged = (cur.comments + resp.items).distinctBy { it.id }
                         cur.copy(
@@ -1018,6 +1536,7 @@ class PlayerViewModel(
                     }
                 }
                 .onFailure { err ->
+                    if (targetId != activeVideoId) return@onFailure
                     _uiState.update {
                         it.copy(
                             commentsLoadingMore = false,
@@ -1035,26 +1554,29 @@ class PlayerViewModel(
         }
         lastHistorySavedPositionMs = positionMs
         val state = _uiState.value
+        val targetId = state.videoId
         val meta = LocalVideoMetadata(state.title, state.channel, state.thumbnail)
         val fraction = (positionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
         viewModelScope.launch {
-            libraryRepository.recordHistory(videoId, meta, fraction)
+            libraryRepository.recordHistory(targetId, meta, fraction)
         }
     }
 
     fun toggleLike() {
         val state = _uiState.value
+        val targetId = state.videoId
         val meta = LocalVideoMetadata(state.title, state.channel, state.thumbnail)
         viewModelScope.launch {
-            libraryRepository.toggleLike(videoId, meta, currentlyLiked = isLiked.value)
+            libraryRepository.toggleLike(targetId, meta, currentlyLiked = isLiked.value)
         }
     }
 
     fun toggleSave() {
         val state = _uiState.value
+        val targetId = state.videoId
         val meta = LocalVideoMetadata(state.title, state.channel, state.thumbnail)
         viewModelScope.launch {
-            libraryRepository.toggleSave(videoId, meta, currentlySaved = isSaved.value)
+            libraryRepository.toggleSave(targetId, meta, currentlySaved = isSaved.value)
         }
     }
 
@@ -1092,10 +1614,11 @@ class PlayerViewModel(
 
     fun togglePlaylistMembership(playlistId: String, playlistName: String, currentlyAdded: Boolean) {
         val state = _uiState.value
+        val targetId = state.videoId
         val meta = LocalVideoMetadata(state.title, state.channel, state.thumbnail)
         viewModelScope.launch {
             if (currentlyAdded) {
-                youTubeSyncRepository.removeVideoFromPlaylistWithSync(playlistId, videoId)
+                youTubeSyncRepository.removeVideoFromPlaylistWithSync(playlistId, targetId)
                     .onSuccess { msg ->
                         _uiState.update { it.copy(feedbackMessage = "$msg ($playlistName)") }
                     }
@@ -1103,7 +1626,7 @@ class PlayerViewModel(
                         _uiState.update { it.copy(feedbackMessage = err.message ?: "Could not update playlist.") }
                     }
             } else {
-                youTubeSyncRepository.addVideoToPlaylistWithSync(playlistId, videoId, meta)
+                youTubeSyncRepository.addVideoToPlaylistWithSync(playlistId, targetId, meta)
                     .onSuccess { msg ->
                         _uiState.update { it.copy(feedbackMessage = "$msg ($playlistName)") }
                     }
@@ -1116,6 +1639,7 @@ class PlayerViewModel(
 
     fun startDownload(format: DownloadFormat) {
         val currentState = _uiState.value
+        val targetId = currentState.videoId
         if (currentState.detailsLoading) {
             _uiState.update {
                 it.copy(feedbackMessage = "Video information is still loading. Please wait.")
@@ -1134,7 +1658,7 @@ class PlayerViewModel(
                     } else {
                         ResolutionPurpose.DOWNLOAD_VIDEO
                     }
-                    youTubeRepository.fetchYouTubeVideo(videoId, purpose)
+                    youTubeRepository.fetchYouTubeVideo(targetId, purpose)
                 }
             }
             val resolvedDetails = detailsResult.getOrElse { err ->
@@ -1146,7 +1670,7 @@ class PlayerViewModel(
                 }
                 return@launch
             }
-            if (currentState.details == null) {
+            if (_uiState.value.videoId == targetId && _uiState.value.details == null) {
                 _uiState.update { it.copy(details = resolvedDetails) }
             }
             downloadRepository.startDownload(resolvedDetails, format)
@@ -1170,8 +1694,9 @@ class PlayerViewModel(
     }
 
     fun deleteDownloadsForVideo() {
+        val targetId = activeVideoId
         viewModelScope.launch {
-            downloadRepository.removeDownloadsByVideoId(videoId)
+            downloadRepository.removeDownloadsByVideoId(targetId)
             _uiState.update { it.copy(feedbackMessage = "Removed saved formats for this video.") }
         }
     }
@@ -1180,14 +1705,18 @@ class PlayerViewModel(
         _uiState.update { it.copy(feedbackMessage = null) }
     }
 
-    private suspend fun loadDetailsInternal() {
-        if (!Regex("^[\\w-]{6,20}$").matches(videoId)) {
-            _uiState.update { it.copy(detailsLoading = false, detailsError = "This video link is invalid.") }
+    private suspend fun loadDetailsInternal(targetVideoId: String) {
+        if (!Regex("^[\\w-]{6,20}$").matches(targetVideoId)) {
+            if (targetVideoId == activeVideoId) {
+                _uiState.update { it.copy(detailsLoading = false, detailsError = "This video link is invalid.") }
+            }
             return
         }
-        _uiState.update { it.copy(detailsLoading = true, detailsError = null) }
+        _uiState.update { cur ->
+            if (cur.videoId != targetVideoId) cur else cur.copy(detailsLoading = true, detailsError = null)
+        }
         runCatching {
-            val details = youTubeRepository.fetchYouTubeVideo(videoId, ResolutionPurpose.PLAYBACK)
+            val details = youTubeRepository.fetchYouTubeVideo(targetVideoId, ResolutionPurpose.PLAYBACK)
             val candidates = MediaSelection.selectPlaybackCandidates(
                 sources = details.nativePlaybackCandidates,
                 preferSafeAvc = preferSafeAvc,
@@ -1205,7 +1734,8 @@ class PlayerViewModel(
             }
             details to candidates
         }.onSuccess { (details, candidates) ->
-            val combined = offlineCandidate + candidates
+            if (targetVideoId != activeVideoId) return@onSuccess
+            val combined = offlineCandidatesFor(activeLocalUri) + candidates
             val desiredHeight = pendingManualQualityHeight
             pendingManualQualityHeight = null
             val targetIdx = if (desiredHeight != null) {
@@ -1236,6 +1766,15 @@ class PlayerViewModel(
             lastStallStepAtMs = Long.MIN_VALUE
             triedCandidateIndices.clear()
             _uiState.update { cur ->
+                val updatedQueue = cur.queue.map { q ->
+                    if (q.videoId == targetVideoId) {
+                        q.copy(
+                            title = details.title.ifBlank { q.title },
+                            channel = details.channel.ifBlank { q.channel },
+                            thumbnail = details.thumbnail.ifBlank { q.thumbnail }
+                        )
+                    } else q
+                }
                 cur.copy(
                     details = details,
                     title = details.title,
@@ -1257,15 +1796,17 @@ class PlayerViewModel(
                         preferSafeAvc = preferSafeAvc
                     ),
                     captionTracks = details.captionTracks,
-                    playbackError = null
+                    playbackError = null,
+                    queue = updatedQueue
                 )
             }
             libraryRepository.recordHistory(
-                videoId,
+                targetVideoId,
                 LocalVideoMetadata(details.title, details.channel, details.thumbnail),
                 progress = null
             )
         }.onFailure { err ->
+            if (targetVideoId != activeVideoId) return@onFailure
             val message = err.message ?: "Video details could not be loaded."
             _uiState.update {
                 it.copy(
@@ -1276,9 +1817,10 @@ class PlayerViewModel(
         }
     }
 
-    private suspend fun loadWatchNextInternal() {
-        if (!Regex("^[\\w-]{6,20}$").matches(videoId)) return
+    private suspend fun loadWatchNextInternal(targetVideoId: String) {
+        if (!Regex("^[\\w-]{6,20}$").matches(targetVideoId)) return
         _uiState.update { cur ->
+            if (cur.videoId != targetVideoId) return@update cur
             cur.copy(
                 relatedLoading = cur.relatedVideos.isEmpty(),
                 relatedError = if (cur.relatedVideos.isEmpty()) null else cur.relatedError,
@@ -1286,8 +1828,9 @@ class PlayerViewModel(
                 commentsError = if (cur.comments.isEmpty() && !cur.commentsDisabled) null else cur.commentsError
             )
         }
-        runCatching { youTubeRepository.fetchYouTubeWatchNext(videoId) }
+        runCatching { youTubeRepository.fetchYouTubeWatchNext(targetVideoId) }
             .onSuccess { result ->
+                if (targetVideoId != activeVideoId) return@onSuccess
                 _uiState.update { cur ->
                     val commentsResp = result.comments
                     val keepRelated = cur.relatedVideos.isNotEmpty() && result.relatedVideos.isEmpty()
@@ -1314,6 +1857,7 @@ class PlayerViewModel(
                 }
             }
             .onFailure { err ->
+                if (targetVideoId != activeVideoId) return@onFailure
                 val msg = err.message ?: "Related items could not be loaded."
                 _uiState.update { cur ->
                     cur.copy(
@@ -1326,16 +1870,20 @@ class PlayerViewModel(
             }
     }
 
-    private fun loadRelated() {
+    private fun loadRelated(targetVideoId: String) {
         relatedJob?.cancel()
-        if (!Regex("^[\\w-]{6,20}$").matches(videoId)) return
-        _uiState.update { it.copy(relatedLoading = true, relatedError = null) }
+        if (!Regex("^[\\w-]{6,20}$").matches(targetVideoId)) return
+        _uiState.update { cur ->
+            if (cur.videoId != targetVideoId) cur else cur.copy(relatedLoading = true, relatedError = null)
+        }
         relatedJob = viewModelScope.launch {
-            runCatching { youTubeRepository.fetchYouTubeRelated(videoId) }
+            runCatching { youTubeRepository.fetchYouTubeRelated(targetVideoId) }
                 .onSuccess { items ->
+                    if (targetVideoId != activeVideoId) return@onSuccess
                     _uiState.update { it.copy(relatedVideos = items, relatedLoading = false) }
                 }
                 .onFailure { err ->
+                    if (targetVideoId != activeVideoId) return@onFailure
                     _uiState.update {
                         it.copy(
                             relatedLoading = false,
@@ -1346,13 +1894,16 @@ class PlayerViewModel(
         }
     }
 
-    private fun loadComments() {
+    private fun loadComments(targetVideoId: String) {
         commentsJob?.cancel()
-        if (!Regex("^[\\w-]{6,20}$").matches(videoId)) return
-        _uiState.update { it.copy(commentsLoading = true, commentsError = null) }
+        if (!Regex("^[\\w-]{6,20}$").matches(targetVideoId)) return
+        _uiState.update { cur ->
+            if (cur.videoId != targetVideoId) cur else cur.copy(commentsLoading = true, commentsError = null)
+        }
         commentsJob = viewModelScope.launch {
-            runCatching { youTubeRepository.fetchYouTubeComments(videoId) }
+            runCatching { youTubeRepository.fetchYouTubeComments(targetVideoId) }
                 .onSuccess { resp ->
+                    if (targetVideoId != activeVideoId) return@onSuccess
                     _uiState.update {
                         it.copy(
                             comments = resp.items,
@@ -1365,6 +1916,7 @@ class PlayerViewModel(
                     }
                 }
                 .onFailure { err ->
+                    if (targetVideoId != activeVideoId) return@onFailure
                     _uiState.update {
                         it.copy(
                             commentsLoading = false,

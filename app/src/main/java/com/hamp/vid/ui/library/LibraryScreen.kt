@@ -36,6 +36,7 @@ import androidx.compose.material.icons.automirrored.outlined.List
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.CloudDone
 import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.outlined.AddCircleOutline
 import androidx.compose.material.icons.outlined.BookmarkBorder
 import androidx.compose.material.icons.outlined.Cancel
@@ -100,7 +101,16 @@ import java.util.Locale
 @Composable
 fun LibraryScreen(
     viewModel: LibraryViewModel,
-    onOpenVideo: (videoId: String, title: String?, channel: String?, thumbnail: String?, localUri: String?) -> Unit,
+    onOpenVideo: (
+        videoId: String,
+        title: String?,
+        channel: String?,
+        thumbnail: String?,
+        localUri: String?,
+        playlistId: String?,
+        startIndex: Int,
+        queueOfflineDownloads: Boolean
+    ) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
@@ -338,36 +348,97 @@ fun LibraryScreen(
                                     detail = "Open a video, choose Playlist, and add it here."
                                 )
                             }
-                        } else if (isTwoColumn) {
-                            val playlistVideoRows = activePlaylist.videoIds.chunked(2)
-                            items(playlistVideoRows, key = { it.first() }) { pair ->
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(16.dp)
+                        } else {
+                            item(key = "playlist_play_all") {
+                                val firstId = activePlaylist.videoIds.first()
+                                val firstMeta = catalog[firstId] ?: historyById[firstId]
+                                Button(
+                                    onClick = {
+                                        onOpenVideo(
+                                            firstId,
+                                            firstMeta?.title,
+                                            firstMeta?.channel,
+                                            firstMeta?.thumbnail,
+                                            null,
+                                            activePlaylist.id,
+                                            0,
+                                            false
+                                        )
+                                    },
+                                    shape = RoundedCornerShape(20.dp),
+                                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(bottom = 10.dp)
+                                        .testTag("library_playlist_play_all_button")
                                 ) {
-                                    pair.forEach { vid ->
-                                        val meta = catalog[vid] ?: historyById[vid]
-                                        Box(modifier = Modifier.weight(1f)) {
-                                            LocalVideoRow(
-                                                videoId = vid,
-                                                metadata = meta,
-                                                onOpen = { onOpenVideo(vid, meta?.title, meta?.channel, meta?.thumbnail, null) },
-                                                onRemove = { viewModel.removeVideoFromPlaylist(activePlaylist.id, vid) }
-                                            )
-                                        }
-                                    }
-                                    if (pair.size == 1) Spacer(modifier = Modifier.weight(1f))
+                                    Icon(
+                                        imageVector = Icons.Filled.PlayArrow,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Text("Play all (${activePlaylist.videoIds.size})")
                                 }
                             }
-                        } else {
-                            items(activePlaylist.videoIds, key = { it }) { vid ->
-                                val meta = catalog[vid] ?: historyById[vid]
-                                LocalVideoRow(
-                                    videoId = vid,
-                                    metadata = meta,
-                                    onOpen = { onOpenVideo(vid, meta?.title, meta?.channel, meta?.thumbnail, null) },
-                                    onRemove = { viewModel.removeVideoFromPlaylist(activePlaylist.id, vid) }
-                                )
+                            if (isTwoColumn) {
+                                val indexedIds = activePlaylist.videoIds.withIndex().toList()
+                                val playlistVideoRows = indexedIds.chunked(2)
+                                items(playlistVideoRows, key = { it.first().value }) { pair ->
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(16.dp)
+                                    ) {
+                                        pair.forEach { (idx, vid) ->
+                                            val meta = catalog[vid] ?: historyById[vid]
+                                            Box(modifier = Modifier.weight(1f)) {
+                                                LocalVideoRow(
+                                                    videoId = vid,
+                                                    metadata = meta,
+                                                    onOpen = {
+                                                        onOpenVideo(
+                                                            vid,
+                                                            meta?.title,
+                                                            meta?.channel,
+                                                            meta?.thumbnail,
+                                                            null,
+                                                            activePlaylist.id,
+                                                            idx,
+                                                            false
+                                                        )
+                                                    },
+                                                    onRemove = { viewModel.removeVideoFromPlaylist(activePlaylist.id, vid) }
+                                                )
+                                            }
+                                        }
+                                        if (pair.size == 1) Spacer(modifier = Modifier.weight(1f))
+                                    }
+                                }
+                            } else {
+                                items(
+                                    count = activePlaylist.videoIds.size,
+                                    key = { idx -> activePlaylist.videoIds[idx] }
+                                ) { idx ->
+                                    val vid = activePlaylist.videoIds[idx]
+                                    val meta = catalog[vid] ?: historyById[vid]
+                                    LocalVideoRow(
+                                        videoId = vid,
+                                        metadata = meta,
+                                        onOpen = {
+                                            onOpenVideo(
+                                                vid,
+                                                meta?.title,
+                                                meta?.channel,
+                                                meta?.thumbnail,
+                                                null,
+                                                activePlaylist.id,
+                                                idx,
+                                                false
+                                            )
+                                        },
+                                        onRemove = { viewModel.removeVideoFromPlaylist(activePlaylist.id, vid) }
+                                    )
+                                }
                             }
                         }
                     } else {
@@ -407,7 +478,10 @@ fun LibraryScreen(
                                                                         item.title,
                                                                         item.channel,
                                                                         item.thumbnail,
-                                                                        item.uri
+                                                                        item.uri,
+                                                                        null,
+                                                                        0,
+                                                                        true
                                                                     )
                                                                 }
                                                             },
@@ -432,7 +506,10 @@ fun LibraryScreen(
                                                             item.title,
                                                             item.channel,
                                                             item.thumbnail,
-                                                            item.uri
+                                                            item.uri,
+                                                            null,
+                                                            0,
+                                                            true
                                                         )
                                                     }
                                                 },
@@ -546,7 +623,18 @@ fun LibraryScreen(
                                                     LocalVideoRow(
                                                         videoId = vid,
                                                         metadata = meta,
-                                                        onOpen = { onOpenVideo(vid, meta?.title, meta?.channel, meta?.thumbnail, null) },
+                                                        onOpen = {
+                                                            onOpenVideo(
+                                                                vid,
+                                                                meta?.title,
+                                                                meta?.channel,
+                                                                meta?.thumbnail,
+                                                                null,
+                                                                null,
+                                                                0,
+                                                                false
+                                                            )
+                                                        },
                                                         onRemove = when (state.activeTab) {
                                                             LibraryTab.HISTORY -> null
                                                             LibraryTab.LIKED -> ({ viewModel.removeLike(vid) })
@@ -564,7 +652,18 @@ fun LibraryScreen(
                                         LocalVideoRow(
                                             videoId = vid,
                                             metadata = meta,
-                                            onOpen = { onOpenVideo(vid, meta?.title, meta?.channel, meta?.thumbnail, null) },
+                                            onOpen = {
+                                                onOpenVideo(
+                                                    vid,
+                                                    meta?.title,
+                                                    meta?.channel,
+                                                    meta?.thumbnail,
+                                                    null,
+                                                    null,
+                                                    0,
+                                                    false
+                                                )
+                                            },
                                             onRemove = when (state.activeTab) {
                                                 LibraryTab.HISTORY -> null
                                                 LibraryTab.LIKED -> ({ viewModel.removeLike(vid) })

@@ -24,10 +24,13 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.List
+import androidx.compose.material.icons.automirrored.outlined.PlaylistPlay
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.SkipNext
+import androidx.compose.material.icons.filled.SkipPrevious
 import androidx.compose.material.icons.outlined.BookmarkBorder
 import androidx.compose.material.icons.outlined.CloudDownload
 import androidx.compose.material.icons.outlined.FavoriteBorder
@@ -37,6 +40,7 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -233,8 +237,74 @@ internal fun LazyListScope.playerFeedDetailsItems(
     onRetryComments: () -> Unit,
     onLoadMoreComments: () -> Unit,
     onRetryRelated: () -> Unit,
-    onOpenVideo: (LiveVideo) -> Unit
+    onOpenVideo: (LiveVideo) -> Unit,
+    onPrevious: () -> Unit = {},
+    onNext: () -> Unit = {},
+    onOpenQueue: () -> Unit = {}
 ) {
+    if (state.queue.size > 1 || state.playlistName != null) {
+        item(key = "queue_summary_card") {
+            val nextItem = state.nextQueueItem
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp, vertical = 10.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(MaterialTheme.colorScheme.surface)
+                    .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(12.dp))
+                    .clickable(role = Role.Button, onClick = onOpenQueue)
+                    .padding(horizontal = 12.dp, vertical = 8.dp)
+                    .testTag("player_queue_summary_card"),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Outlined.PlaylistPlay,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary
+                )
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "${state.playlistName ?: "Playback Queue"} · ${state.queueIndex + 1}/${state.queue.size}",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = MaterialTheme.colorScheme.onBackground,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = nextItem?.let { "Next: ${it.title}" } ?: "End of queue",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = HampVidColors.ForegroundMuted,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                IconButton(
+                    onClick = onPrevious,
+                    enabled = state.hasPrevious,
+                    modifier = Modifier.testTag("player_feed_previous_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.SkipPrevious,
+                        contentDescription = "Previous track",
+                        tint = if (state.hasPrevious) MaterialTheme.colorScheme.onBackground else HampVidColors.ForegroundMuted.copy(alpha = 0.4f)
+                    )
+                }
+                IconButton(
+                    onClick = onNext,
+                    enabled = nextItem != null,
+                    modifier = Modifier.testTag("player_feed_next_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.SkipNext,
+                        contentDescription = "Next track",
+                        tint = if (nextItem != null) MaterialTheme.colorScheme.onBackground else HampVidColors.ForegroundMuted.copy(alpha = 0.4f)
+                    )
+                }
+            }
+        }
+    }
+
     if (state.detailsError != null || state.playbackError != null || state.offlineOnly) {
         item(key = "error_controls") {
             Column(

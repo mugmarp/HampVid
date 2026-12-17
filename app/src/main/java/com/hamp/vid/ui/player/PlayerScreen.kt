@@ -38,8 +38,10 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.FastForward
+import androidx.compose.material.icons.filled.PlayCircle
 import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material.icons.outlined.AspectRatio
+import androidx.compose.material.icons.outlined.PauseCircle
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
@@ -132,6 +134,7 @@ internal data class VideoContainerProps(
     val posterVisible: Boolean,
     val showControls: Boolean,
     val isPlaying: Boolean,
+    val isEnded: Boolean = false,
     val isBuffering: Boolean,
     val isSeekable: Boolean,
     val displayedPositionMs: Long,
@@ -142,6 +145,7 @@ internal data class VideoContainerProps(
     val verticalGauge: VerticalGaugeHud?,
     val toastHud: ToastHud?,
     val seekBurst: SeekBurstState?,
+    val autoAdvanceSecondsLeft: Int? = null,
     val onToggleControls: () -> Unit,
     val onBackOrExitFullscreen: () -> Unit,
     val onToggleAspectRatio: () -> Unit,
@@ -149,9 +153,15 @@ internal data class VideoContainerProps(
     val onOpenCaptions: () -> Unit,
     val onOpenSpeed: () -> Unit,
     val onOpenQuality: () -> Unit,
+    val onOpenQueue: () -> Unit = {},
+    val onToggleAutoplayNext: () -> Unit = {},
     val onPlayOnline: () -> Unit,
     val onRetryDetails: () -> Unit,
     val onPlayPause: () -> Unit,
+    val onPrevious: () -> Unit = {},
+    val onNext: () -> Unit = {},
+    val onPlayNextNow: () -> Unit = {},
+    val onCancelAutoAdvance: () -> Unit = {},
     val onSeekBy: (Long) -> Unit,
     val onScrubChange: (Long) -> Unit,
     val onScrubFinish: () -> Unit,
@@ -187,6 +197,7 @@ fun PlayerScreen(
 
     var useCompatibilityRenderer by remember(state.videoId) { mutableStateOf(false) }
     var isPlaying by remember { mutableStateOf(false) }
+    var isEnded by remember { mutableStateOf(false) }
     var isBuffering by remember { mutableStateOf(false) }
     var currentPositionMs by remember { mutableLongStateOf(viewModel.savedPositionMs) }
     var durationMs by remember { mutableLongStateOf(0L) }
@@ -325,7 +336,11 @@ fun PlayerScreen(
     var showCaptionsSheet by remember { mutableStateOf(false) }
     var showQualitySheet by remember { mutableStateOf(false) }
     var showPlaylistSheet by remember { mutableStateOf(false) }
+    var showQueueSheet by remember { mutableStateOf(false) }
     var showNativeDiagnostics by remember { mutableStateOf(false) }
+    var autoAdvanceDismissedForVideo by remember(state.videoId) { mutableStateOf(false) }
+    var autoAdvanceSecondsLeft by remember(state.videoId) { mutableStateOf<Int?>(null) }
+    var loadedVideoId by remember(exoPlayer) { mutableStateOf<String?>(null) }
 
     fun triggerToast(icon: ImageVector, label: String) {
         toastHud = ToastHud(icon = icon, label = label, token = ++hudToken)
@@ -462,6 +477,7 @@ fun PlayerScreen(
 
             override fun onPlaybackStateChanged(playbackState: Int) {
                 isBuffering = playbackState == Player.STATE_BUFFERING
+                isEnded = playbackState == Player.STATE_ENDED
                 if (playbackState == Player.STATE_ENDED) {
                     seekBurst = null
                     showControls = true
@@ -619,9 +635,32 @@ fun PlayerScreen(
             .build()
     }
 
-    // Load media source whenever activeSource or active exoPlayer instance changes
+    // Reset transient playback UI state cleanly when switching queue/playlist items in-place
+    LaunchedEffect(state.videoId) {
+        currentPositionMs = viewModel.savedPositionMs
+        durationMs = 0L
+        isPlaying = false
+        isEnded = false
+        isBuffering = !state.offlineOnly
+        posterVisible = true
+        isScrubbing = false
+        seekBurst = null
+        descriptionExpanded = false
+        showQualitySheet = false
+        showCaptionsSheet = false
+        autoAdvanceSecondsLeft = null
+        controlsInteractionToken++
+        if (exoPlayer != null && state.activeSource == null) {
+            exoPlayer.stop()
+            exoPlayer.clearMediaItems()
+            loadedVideoId = null
+        }
+    }
+
+    // Load media source whenever activeSource, videoId, or active exoPlayer instance changes
     val activeSource = state.activeSource
     LaunchedEffect(
+        state.videoId,
         exoPlayer,
         activeSource?.uri,
         activeSource?.audioUri,
@@ -635,9 +674,14 @@ fun PlayerScreen(
             viewModel.retryDetails(force = false)
             return@LaunchedEffect
         }
-        val hadMediaLoaded = player.mediaItemCount > 0
+        val sameVideoReload = loadedVideoId == state.videoId
+        val hadMediaLoaded = player.mediaItemCount > 0 && sameVideoReload
         val isLiveStream = state.details?.liveState == LiveState.LIVE || state.details?.livestream == true
-        val rawPlayerDuration = player.duration.takeIf { it != C.TIME_UNSET && it > 0L } ?: durationMs
+        val rawPlayerDuration = if (sameVideoReload) {
+            player.duration.takeIf { it != C.TIME_UNSET && it > 0L } ?: durationMs
+        } else {
+            0L
+        }
         val rawStartMs = when {
             isLiveStream -> 0L
             restorePending -> pendingRestorePositionMs.coerceAtLeast(0L)
@@ -654,8 +698,10 @@ fun PlayerScreen(
             currentPositionMs = startPositionMs
         }
         isScrubbing = false
+        isEnded = false
         posterVisible = !hadMediaLoaded || posterVisible
         isBuffering = true
+        loadedVideoId = state.videoId
 
         val okHttpFactory = OkHttpDataSource.Factory(viewModel.streamingHttpClient as okhttp3.Call.Factory)
         if (activeSource.headers.isNotEmpty()) {
@@ -935,7 +981,8 @@ fun PlayerScreen(
         showSpeedSheet ||
         showCaptionsSheet ||
         showQualitySheet ||
-        showPlaylistSheet
+        showPlaylistSheet ||
+        showQueueSheet
 
     // Auto-hide controls after 3.2s of inactivity while playing, not scrubbing, and no modal sheet open
     LaunchedEffect(showControls, isPlaying, isScrubbing, anyModalOpen, controlsInteractionToken) {
@@ -943,6 +990,26 @@ fun PlayerScreen(
             delay(3200L)
             showControls = false
         }
+    }
+
+    val autoAdvanceEligible = isEnded &&
+        !isPlaying &&
+        state.autoplayNextEnabled &&
+        state.nextQueueItem != null &&
+        !anyModalOpen &&
+        !autoAdvanceDismissedForVideo
+
+    LaunchedEffect(autoAdvanceEligible, state.videoId, state.nextQueueItem?.videoId) {
+        if (!autoAdvanceEligible) {
+            autoAdvanceSecondsLeft = null
+            return@LaunchedEffect
+        }
+        for (sec in 5 downTo 1) {
+            autoAdvanceSecondsLeft = sec
+            delay(1000L)
+        }
+        autoAdvanceSecondsLeft = null
+        viewModel.playNext()
     }
 
     LaunchedEffect(state.feedbackMessage) {
@@ -990,6 +1057,7 @@ fun PlayerScreen(
         posterVisible = posterVisible,
         showControls = showControls,
         isPlaying = isPlaying,
+        isEnded = isEnded,
         isBuffering = isBuffering,
         isSeekable = isSeekable,
         displayedPositionMs = displayedPositionMs,
@@ -1000,6 +1068,7 @@ fun PlayerScreen(
         verticalGauge = verticalGauge,
         toastHud = toastHud,
         seekBurst = seekBurst,
+        autoAdvanceSecondsLeft = autoAdvanceSecondsLeft,
         onToggleControls = {
             showControls = !showControls
             if (showControls) controlsInteractionToken++
@@ -1032,7 +1101,22 @@ fun PlayerScreen(
             controlsInteractionToken++
             showQualitySheet = true
         },
-        onPlayOnline = onPlayOnline,
+        onOpenQueue = {
+            controlsInteractionToken++
+            showQueueSheet = true
+        },
+        onToggleAutoplayNext = {
+            controlsInteractionToken++
+            val nextEnabled = viewModel.toggleAutoplayNext()
+            triggerToast(
+                if (nextEnabled) Icons.Filled.PlayCircle else Icons.Outlined.PauseCircle,
+                if (nextEnabled) "Autoplay next: On" else "Autoplay next: Off"
+            )
+        },
+        onPlayOnline = {
+            controlsInteractionToken++
+            viewModel.playCurrentOnline()
+        },
         onRetryDetails = {
             controlsInteractionToken++
             shouldAutoPlay = true
@@ -1047,6 +1131,8 @@ fun PlayerScreen(
                 player.pause()
             } else {
                 if (player.playbackState == Player.STATE_ENDED) {
+                    isEnded = false
+                    autoAdvanceDismissedForVideo = false
                     player.seekTo(0L)
                     currentPositionMs = 0L
                 }
@@ -1054,9 +1140,33 @@ fun PlayerScreen(
                 player.play()
             }
         },
+        onPrevious = {
+            controlsInteractionToken++
+            if (viewModel.playPrevious()) {
+                autoAdvanceSecondsLeft = null
+            }
+        },
+        onNext = {
+            controlsInteractionToken++
+            if (viewModel.playNext()) {
+                autoAdvanceSecondsLeft = null
+            }
+        },
+        onPlayNextNow = {
+            controlsInteractionToken++
+            autoAdvanceSecondsLeft = null
+            viewModel.playNext()
+        },
+        onCancelAutoAdvance = {
+            controlsInteractionToken++
+            autoAdvanceDismissedForVideo = true
+            autoAdvanceSecondsLeft = null
+        },
         onSeekBy = { deltaMs ->
             val player = exoPlayer ?: return@VideoContainerProps
             if (isLiveStream && durationMs <= 0L) return@VideoContainerProps
+            isEnded = false
+            autoAdvanceDismissedForVideo = false
             if (showControls) controlsInteractionToken++
             val maxDur = player.duration.takeIf { it > 0L } ?: durationMs.takeIf { it > 0L } ?: Long.MAX_VALUE
             val nextBurst = PlayerGestureMath.accumulateSeekBurst(
@@ -1076,6 +1186,8 @@ fun PlayerScreen(
         },
         onScrubFinish = {
             controlsInteractionToken++
+            isEnded = false
+            autoAdvanceDismissedForVideo = false
             exoPlayer?.seekTo(scrubPositionMs)
             currentPositionMs = scrubPositionMs
             isScrubbing = false
@@ -1252,11 +1364,14 @@ fun PlayerScreen(
                                     exoPlayer?.playWhenReady = true
                                     viewModel.retryDetails()
                                 },
-                                onPlayOnline = onPlayOnline,
+                                onPlayOnline = { viewModel.playCurrentOnline() },
                                 onRetryComments = { viewModel.retryComments() },
                                 onLoadMoreComments = { viewModel.loadMoreComments() },
                                 onRetryRelated = { viewModel.retryRelated() },
-                                onOpenVideo = onOpenVideo
+                                onOpenVideo = { rel -> viewModel.playRelatedVideo(rel) },
+                                onPrevious = { viewModel.playPrevious() },
+                                onNext = { viewModel.playNext() },
+                                onOpenQueue = { showQueueSheet = true }
                             )
                         }
                     }
@@ -1336,11 +1451,14 @@ fun PlayerScreen(
                                         exoPlayer?.playWhenReady = true
                                         viewModel.retryDetails()
                                     },
-                                    onPlayOnline = onPlayOnline,
+                                    onPlayOnline = { viewModel.playCurrentOnline() },
                                     onRetryComments = { viewModel.retryComments() },
                                     onLoadMoreComments = { viewModel.loadMoreComments() },
                                     onRetryRelated = { viewModel.retryRelated() },
-                                    onOpenVideo = onOpenVideo
+                                    onOpenVideo = { rel -> viewModel.playRelatedVideo(rel) },
+                                    onPrevious = { viewModel.playPrevious() },
+                                    onNext = { viewModel.playNext() },
+                                    onOpenQueue = { showQueueSheet = true }
                                 )
                             }
                         }
@@ -1394,6 +1512,12 @@ fun PlayerScreen(
         },
         showPlaylistSheet = showPlaylistSheet,
         onDismissPlaylistSheet = { showPlaylistSheet = false },
+        showQueueSheet = showQueueSheet,
+        onDismissQueueSheet = { showQueueSheet = false },
+        onSelectQueueIndex = { index -> viewModel.playQueueIndex(index) },
+        onRemoveQueueIndex = { index -> viewModel.removeFromQueue(index) },
+        onToggleAutoplayNext = { viewModel.toggleAutoplayNext() },
+        onToggleLoopQueue = { viewModel.toggleLoopQueue() },
         onOpenPlaylists = onOpenPlaylists,
         viewModel = viewModel
     )

@@ -354,14 +354,17 @@ private fun HampVidAppShell(widthSizeClass: WindowWidthSizeClass) {
                         }
                         LibraryScreen(
                             viewModel = vm,
-                            onOpenVideo = { id, title, channel, thumb, localUri ->
+                            onOpenVideo = { id, title, channel, thumb, localUri, playlistId, startIndex, queueOffline ->
                                 navController.navigate(
                                     PlayerRoute(
                                         videoId = id,
                                         title = title,
                                         channel = channel,
                                         thumbnail = thumb,
-                                        localUri = localUri
+                                        localUri = localUri,
+                                        playlistId = playlistId,
+                                        startIndex = startIndex,
+                                        queueOfflineDownloads = queueOffline
                                     )
                                 )
                             }
@@ -374,7 +377,8 @@ private fun HampVidAppShell(widthSizeClass: WindowWidthSizeClass) {
                                 ProfileSettingsViewModel(
                                     libraryRepository = appInstance.libraryRepository,
                                     downloadRepository = appInstance.downloadRepository,
-                                    youTubeSyncRepository = appInstance.youTubeSyncRepository
+                                    youTubeSyncRepository = appInstance.youTubeSyncRepository,
+                                    playbackPreferences = appInstance.playbackPreferences
                                 )
                             }
                         )
@@ -397,7 +401,8 @@ private fun HampVidAppShell(widthSizeClass: WindowWidthSizeClass) {
                                 ProfileSettingsViewModel(
                                     libraryRepository = appInstance.libraryRepository,
                                     downloadRepository = appInstance.downloadRepository,
-                                    youTubeSyncRepository = appInstance.youTubeSyncRepository
+                                    youTubeSyncRepository = appInstance.youTubeSyncRepository,
+                                    playbackPreferences = appInstance.playbackPreferences
                                 )
                             }
                         )
@@ -421,36 +426,19 @@ private fun HampVidAppShell(widthSizeClass: WindowWidthSizeClass) {
                                     libraryRepository = app.libraryRepository,
                                     downloadRepository = app.downloadRepository,
                                     youTubeSyncRepository = app.youTubeSyncRepository,
-                                    initialNetworkProfile = NetworkPolicy.currentProfile(app)
+                                    initialNetworkProfile = NetworkPolicy.currentProfile(app),
+                                    initialPlaylistId = args.playlistId,
+                                    initialQueueIndex = args.startIndex,
+                                    queueOfflineDownloads = args.queueOfflineDownloads,
+                                    playbackPreferences = app.playbackPreferences
                                 )
                             }
                         )
                         PlayerScreen(
                             viewModel = vm,
                             onBack = { navController.popBackStack() },
-                            onOpenVideo = { rel ->
-                                navController.navigate(
-                                    PlayerRoute(
-                                        videoId = rel.id,
-                                        title = rel.title,
-                                        channel = rel.channel,
-                                        thumbnail = rel.thumbnail
-                                    )
-                                )
-                            },
-                            onPlayOnline = {
-                                navController.navigate(
-                                    PlayerRoute(
-                                        videoId = args.videoId,
-                                        title = args.title,
-                                        channel = args.channel,
-                                        thumbnail = args.thumbnail,
-                                        localUri = null
-                                    )
-                                ) {
-                                    popUpTo(args) { inclusive = true }
-                                }
-                            },
+                            onOpenVideo = { rel -> vm.playRelatedVideo(rel) },
+                            onPlayOnline = { vm.playCurrentOnline() },
                             onOpenPlaylists = { openLibraryTab("playlists") }
                         )
                     }

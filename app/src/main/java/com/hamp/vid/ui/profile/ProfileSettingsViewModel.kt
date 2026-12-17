@@ -5,6 +5,8 @@ import android.content.Intent
 import androidx.activity.result.IntentSenderRequest
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.hamp.vid.data.InMemoryPlaybackPreferences
+import com.hamp.vid.data.PlaybackPreferences
 import com.hamp.vid.data.account.GoogleAuthState
 import com.hamp.vid.data.account.YouTubeSyncRepository
 import com.hamp.vid.data.db.HistoryEntity
@@ -28,10 +30,16 @@ sealed class ClearAllDataState {
 class ProfileSettingsViewModel(
     private val libraryRepository: LibraryRepository,
     private val downloadRepository: DownloadRepository,
-    private val youTubeSyncRepository: YouTubeSyncRepository
+    private val youTubeSyncRepository: YouTubeSyncRepository,
+    private val playbackPreferences: PlaybackPreferences = InMemoryPlaybackPreferences()
 ) : ViewModel() {
 
     val authState: StateFlow<GoogleAuthState> = youTubeSyncRepository.authManager.state
+    val autoplayNextEnabled: StateFlow<Boolean> = playbackPreferences.autoplayNext
+
+    fun setAutoplayNext(enabled: Boolean) {
+        playbackPreferences.setAutoplayNext(enabled)
+    }
 
     private val _clearAllState = MutableStateFlow<ClearAllDataState>(ClearAllDataState.Idle)
     val clearAllState: StateFlow<ClearAllDataState> = _clearAllState.asStateFlow()
