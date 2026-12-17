@@ -283,6 +283,20 @@ object PlayerExtractor {
         val rawCaptions = response.optJSONObject("captions")
             ?.optJSONObject("playerCaptionsTracklistRenderer")
             ?.optJSONArray("captionTracks")
+        val rawStoryboardSpec = response.optJSONObject("storyboards")
+            ?.let { sb ->
+                sb.optJSONObject("playerStoryboardSpecRenderer")?.optString("spec")
+                    ?.takeIf { it.isNotBlank() }
+                    ?: sb.optJSONObject("playerLiveStoryboardSpecRenderer")?.optString("spec")
+                        ?.takeIf { it.isNotBlank() }
+            }
+        val durationMs = lengthSec.toLong().coerceAtLeast(0L) * 1000L
+        val storyboardSpec = MediaSelection.parseStoryboardSpec(rawStoryboardSpec, durationMs)
+        val chapters = if (liveState != LiveState.LIVE) {
+            MediaSelection.parseChaptersFromDescription(description, durationMs)
+        } else {
+            emptyList()
+        }
 
         return LiveVideoDetails(
             id = videoId,
@@ -301,7 +315,9 @@ object PlayerExtractor {
             captionTracks = CaptionsService.normalizeCaptionTracks(rawCaptions, captionHeaders),
             livestream = liveState == LiveState.LIVE,
             liveState = liveState,
-            provider = "innertube-direct"
+            provider = "innertube-direct",
+            storyboardSpec = storyboardSpec,
+            chapters = chapters
         )
     }
 

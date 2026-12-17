@@ -284,6 +284,9 @@ class LibraryRepository(
         }
     }
 
+    suspend fun getHistoryEntry(videoId: String): HistoryEntity? =
+        dao.getHistoryByVideoId(videoId)
+
     suspend fun recordHistory(videoId: String, meta: LocalVideoMetadata, progress: Float? = null) {
         val now = System.currentTimeMillis()
         val existing = dao.getHistoryByVideoId(videoId)

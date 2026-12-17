@@ -176,7 +176,7 @@ class PlayerQueueLogicTest {
     }
 
     @Test
-    fun `playRelatedVideo exits playlist mode and toggleAutoplayNext persists preference`() {
+    fun `playRelatedVideo preserves playlist and upcoming queue while toggleAutoplayNext persists preference`() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val db = Room.inMemoryDatabaseBuilder(context, HampVidDatabase::class.java)
             .allowMainThreadQueries()
@@ -197,10 +197,17 @@ class PlayerQueueLogicTest {
             vm.playRelatedVideo(sampleRelated("rel_pick", "Picked Related"))
             val state = vm.uiState.value
             assertEquals("rel_pick", state.videoId)
-            assertNull(state.playlistId)
-            assertNull(state.playlistName)
+            assertEquals("pl_123", state.playlistId)
+            assertEquals("Favorites", state.playlistName)
             assertEquals(1, state.queueIndex)
-            assertEquals(listOf("p1", "rel_pick"), state.queue.map { it.videoId })
+            assertEquals(listOf("p1", "rel_pick", "p2"), state.queue.map { it.videoId })
+
+            // Picking an already-queued item jumps cleanly without duplicating it
+            vm.playRelatedVideo(sampleRelated("p2", "Track 2"))
+            val jumped = vm.uiState.value
+            assertEquals("p2", jumped.videoId)
+            assertEquals(2, jumped.queueIndex)
+            assertEquals(listOf("p1", "rel_pick", "p2"), jumped.queue.map { it.videoId })
 
             assertFalse(vm.toggleAutoplayNext())
             assertFalse(prefs.autoplayNext.value)
@@ -303,6 +310,147 @@ class PlayerQueueLogicTest {
             ShadowLooper.idleMainLooper()
             val historyEntries = libRepo.history.first()
             assertTrue(historyEntries.none { it.title.startsWith("Video ") })
+        } finally {
+            db.close()
+        }
+    }
+
+    @Test
+    fun `watch history flush and auto-resume compute safe mid-video target and clear on explicit restart`() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val db = Room.inMemoryDatabaseBuilder(context, HampVidDatabase::class.java)
+            .allowMainThreadQueries()
+            .build()
+        try {
+            val libRepo = LibraryRepository(db.hampVidDao())
+            // Seed 45% progress on vid_hist_1
+            libRepo.recordHistory(
+                "vid_hist_1",
+                LocalVideoMetadata("Deep Dive Podcast", "Ch", ""),
+                progress = 0.45f
+            )
+
+            val innerTube = InnerTubeClient()
+            val ytRepo = YouTubeRepository(innerTube)
+            val dlRepo = DownloadRepository(context, ytRepo)
+            val authMgr = GoogleAuthManager(context, YouTubeAccountApi(innerTube.httpClient))
+            val syncRepo = YouTubeSyncRepository(authMgr, YouTubeAccountApi(innerTube.httpClient), libRepo)
+            val vm = PlayerViewModel(
+                videoId = "vid_hist_1",
+                initialTitle = "Deep Dive Podcast",
+                initialChannel = "Ch",
+                initialThumbnail = "",
+                localUri = "file:///storage/emulated/0/podcast.mp4",
+                youTubeRepository = ytRepo,
+                libraryRepository = libRepo,
+                downloadRepository = dlRepo,
+                youTubeSyncRepository = syncRepo
+            )
+            // Wait briefly for initial historyLookupJob
+            withTimeout(2_000L) {
+                while (vm.resolveHistoryResumePositionMs(120_000L) == null) {
+                    ShadowLooper.idleMainLooper()
+                    kotlinx.coroutines.delay(15L)
+                }
+            }
+            // Short < 20s videos never auto-resume
+            assertNull(vm.resolveHistoryResumePositionMs(15_000L))
+            // 120s * 0.45 = 54_000ms
+            assertEquals(54_000L, vm.resolveHistoryResumePositionMs(120_000L))
+
+            vm.markHistoryResumed(54_000L)
+            assertEquals(54_000L, vm.uiState.value.historyResumedFromMs)
+            // Subsequent STATE_READY never re-jumps once resumed
+            assertNull(vm.resolveHistoryResumePositionMs(120_000L))
+
+            vm.prepareExplicitRestart()
+            assertNull(vm.uiState.value.historyResumedFromMs)
+
+            // flushProgress persists sub-10s progress updates directly (e.g. seek/pause)
+            vm.flushProgress(84_000L, 120_000L)
+            val updated = withTimeout(2_000L) {
+                var entry = libRepo.getHistoryEntry("vid_hist_1")
+                while (entry == null || kotlin.math.abs(entry.progress - 0.70f) > 0.01f) {
+                    ShadowLooper.idleMainLooper()
+                    kotlinx.coroutines.delay(15L)
+                    entry = libRepo.getHistoryEntry("vid_hist_1")
+                }
+                entry
+            }
+            assertEquals(0.70f, updated.progress, 0.01f)
+        } finally {
+            db.close()
+        }
+    }
+
+    @Test
+    fun `mid-video HTTP 403 triggers expiry refresh instead of degrading to lower candidate`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val db = Room.inMemoryDatabaseBuilder(context, HampVidDatabase::class.java)
+            .allowMainThreadQueries()
+            .build()
+        try {
+            val (vm, _) = createHarness(db, videoId = "bad_mid_403")
+            val future = System.currentTimeMillis() + 600_000L
+            val v1080 = com.hamp.vid.domain.PlaybackSource(
+                uri = "https://cdn.example.com/v1080.mp4",
+                contentType = com.hamp.vid.domain.ContentType.ADAPTIVE_VIDEO,
+                qualityLabel = "1080p",
+                formatId = "137",
+                mimeType = "video/mp4",
+                codecs = listOf("avc1.640028"),
+                container = com.hamp.vid.domain.MediaContainer.MP4,
+                expiresAt = future,
+                bitrate = 2_800_000L,
+                width = 1920,
+                height = 1080
+            )
+            val prog360 = v1080.copy(
+                uri = "https://cdn.example.com/prog360.mp4",
+                contentType = com.hamp.vid.domain.ContentType.PROGRESSIVE,
+                qualityLabel = "360p",
+                formatId = "18",
+                bitrate = 500_000L,
+                width = 640,
+                height = 360
+            )
+            val a128 = com.hamp.vid.domain.PlaybackSource(
+                uri = "https://cdn.example.com/a128.m4a",
+                contentType = com.hamp.vid.domain.ContentType.AUDIO,
+                qualityLabel = "AUDIO",
+                formatId = "140",
+                mimeType = "audio/mp4",
+                codecs = listOf("mp4a.40.2"),
+                container = com.hamp.vid.domain.MediaContainer.MP4,
+                expiresAt = future,
+                bitrate = 128_000L
+            )
+            vm.seedDetailsForTest(
+                com.hamp.vid.domain.LiveVideoDetails(
+                    id = "bad_mid_403",
+                    title = "Mid Video Test",
+                    description = "",
+                    channel = "Ch",
+                    channelId = "UC1",
+                    publishedAt = "",
+                    thumbnail = "",
+                    watchUrl = "https://www.youtube.com/watch?v=bad_mid_403",
+                    views = "10",
+                    likes = "1",
+                    duration = "10:00",
+                    durationSeconds = 600,
+                    nativePlaybackCandidates = listOf(v1080, prog360, a128),
+                    captionTracks = emptyList(),
+                    livestream = false,
+                    liveState = com.hamp.vid.domain.LiveState.VOD
+                )
+            )
+            // Simulate user having watched past 15s into playback
+            vm.recordProgress(45_000L, 600_000L)
+            assertTrue(vm.onPlaybackFailed("HTTP 403 Forbidden"))
+            // Triggers details refresh (candidateIndex stays 0 / detailsLoading becomes true) rather than stepping to prog360
+            assertTrue(vm.uiState.value.detailsLoading)
+            assertEquals(0, vm.uiState.value.candidateIndex)
         } finally {
             db.close()
         }

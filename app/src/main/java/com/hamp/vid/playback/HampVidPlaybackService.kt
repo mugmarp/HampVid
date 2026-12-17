@@ -56,6 +56,9 @@ import kotlinx.coroutines.withContext
 import java.util.IdentityHashMap
 import java.util.concurrent.CopyOnWriteArraySet
 
+import android.os.SystemClock
+import androidx.media3.exoplayer.SeekParameters
+
 @OptIn(UnstableApi::class)
 data class PlayerRuntimeSnapshot(
     val isPlaying: Boolean = false,
@@ -67,6 +70,7 @@ data class PlayerRuntimeSnapshot(
     val videoHeight: Int = 0,
     val durationMs: Long = 0L,
     val positionMs: Long = 0L,
+    val bufferedPositionMs: Long = 0L,
     val tracksGeneration: Int = 0,
     val useCompatibilityRenderer: Boolean = false
 )
@@ -202,6 +206,10 @@ object HampVidPlaybackHost {
     private var loadedSourceSignature: String? = null
     private var loadedSessionNonce: Int = -1
     private var loadedVideoId: String? = null
+    private var seekGraceUntilMs: Long = 0L
+    private var lastAppliedQualityNonce: Int = -1
+    private var lastAppliedManualHeight: Int? = null
+    private var hasAppliedQualityParamsOnce: Boolean = false
 
     var shouldAutoPlay: Boolean = true
     var pausedByLifecycle: Boolean = false
@@ -325,10 +333,10 @@ object HampVidPlaybackHost {
             }
 
         val adaptiveFactory = AdaptiveTrackSelection.Factory(
-            /* minDurationForQualityIncreaseMs = */ 15_000,
-            /* maxDurationForQualityDecreaseMs = */ 10_000,
-            /* minDurationToRetainAfterDiscardMs = */ 15_000,
-            /* bandwidthFraction = */ 0.70f
+            /* minDurationForQualityIncreaseMs = */ 8_000,
+            /* maxDurationForQualityDecreaseMs = */ 8_000,
+            /* minDurationToRetainAfterDiscardMs = */ 10_000,
+            /* bandwidthFraction = */ 0.75f
         )
 
         val selector = DefaultTrackSelector(appCtx, adaptiveFactory).apply {
@@ -356,10 +364,10 @@ object HampVidPlaybackHost {
         val maxBufferMs = if (state != null && !state.offlineOnly && state.maxAudioBitrateBps <= 135_000L) {
             25_000
         } else {
-            50_000
+            45_000
         }
         val loadControl = DefaultLoadControl.Builder()
-            .setBufferDurationsMs(15_000, maxBufferMs, 2_000, 4_000)
+            .setBufferDurationsMs(12_000, maxBufferMs, 1_250, 1_800)
             .setBackBuffer(15_000, /* retainBackBufferFromKeyframe = */ true)
             .setPrioritizeTimeOverSizeThresholds(true)
             .build()
@@ -372,6 +380,7 @@ object HampVidPlaybackHost {
             .setHandleAudioBecomingNoisy(true)
             .build()
             .apply {
+                setSeekParameters(SeekParameters.DEFAULT)
                 playWhenReady = shouldAutoPlay
             }
 
@@ -481,7 +490,11 @@ object HampVidPlaybackHost {
             )
             val supportedHeights = videoGroups.flatMap { grp ->
                 (0 until grp.length).mapNotNull { idx ->
-                    if (grp.isTrackSupported(idx)) grp.getTrackFormat(idx).height.takeIf { it > 0 } else null
+                    if (grp.isTrackSupported(idx)) {
+                        val fmt = grp.getTrackFormat(idx)
+                        MediaSelection.effectiveResolutionTier(fmt.width, fmt.height)
+                            ?: fmt.height.takeIf { it > 0 }
+                    } else null
                 }
             }
             vm.onAvailableVideoTracksChanged(supportedHeights)
@@ -495,13 +508,23 @@ object HampVidPlaybackHost {
             newPosition: Player.PositionInfo,
             reason: Int
         ) {
-            _runtimeState.update { it.copy(positionMs = newPosition.positionMs.coerceAtLeast(0L)) }
+            val pos = newPosition.positionMs.coerceAtLeast(0L)
+            val buf = player.bufferedPosition.coerceAtLeast(pos)
+            _runtimeState.update { it.copy(positionMs = pos, bufferedPositionMs = buf) }
         }
 
         override fun onPlaybackStateChanged(playbackState: Int) {
             val buffering = playbackState == Player.STATE_BUFFERING
             val ended = playbackState == Player.STATE_ENDED
-            _runtimeState.update { it.copy(isBuffering = buffering, isEnded = ended) }
+            val curPos = player.currentPosition.coerceAtLeast(0L)
+            val curBuf = player.bufferedPosition.coerceAtLeast(curPos)
+            _runtimeState.update {
+                it.copy(
+                    isBuffering = buffering,
+                    isEnded = ended,
+                    bufferedPositionMs = curBuf
+                )
+            }
 
             if (buffering) {
                 maybeStartStallWatchdog()
@@ -539,12 +562,24 @@ object HampVidPlaybackHost {
                     target
                 } else {
                     if (restorePending) restorePending = false
-                    null
+                    val historyTarget = if (!player.isCurrentMediaItemLive && validDuration > 0L) {
+                        boundViewModel?.resolveHistoryResumePositionMs(validDuration)
+                    } else null
+                    if (historyTarget != null && historyTarget > 0L && curPos < 2_500L) {
+                        seekGraceUntilMs = SystemClock.elapsedRealtime() + 6_000L
+                        player.seekTo(historyTarget)
+                        boundViewModel?.markHistoryResumed(historyTarget)
+                        historyTarget
+                    } else {
+                        null
+                    }
                 }
+                val finalPos = restoredPos ?: player.currentPosition.coerceAtLeast(0L)
                 _runtimeState.update { cur ->
                     cur.copy(
                         durationMs = validDuration,
-                        positionMs = restoredPos ?: player.currentPosition.coerceAtLeast(0L)
+                        positionMs = finalPos,
+                        bufferedPositionMs = player.bufferedPosition.coerceAtLeast(finalPos)
                     )
                 }
                 boundViewModel?.uiState?.value?.playbackSpeed?.let { speed ->
@@ -572,7 +607,11 @@ object HampVidPlaybackHost {
                 }
                 return
             }
-            vm.onPlaybackFailed(error.localizedMessage ?: error.errorCodeName)
+            val chainedDetail = generateSequence<Throwable>(error) { it.cause }
+                .mapNotNull { it.message?.takeIf { m -> m.isNotBlank() } }
+                .joinToString(" | ")
+                .ifBlank { error.errorCodeName }
+            vm.onPlaybackFailed(chainedDetail)
         }
     }
 
@@ -583,16 +622,19 @@ object HampVidPlaybackHost {
                 val player = exoPlayer ?: break
                 if (!player.isPlaying) break
                 val pos = player.currentPosition.coerceAtLeast(0L)
+                val buf = player.bufferedPosition.coerceAtLeast(pos)
                 val rawDur = player.duration
                 val dur = if (rawDur != C.TIME_UNSET && rawDur > 0L) rawDur else 0L
                 _runtimeState.update { cur ->
                     cur.copy(
                         positionMs = pos,
+                        bufferedPositionMs = buf,
                         durationMs = if (dur > 0L) dur else cur.durationMs
                     )
                 }
                 if (dur > 0L && !player.isCurrentMediaItemLive) {
                     boundViewModel?.recordProgress(pos, dur)
+                    boundViewModel?.maybePrefetchNext(pos, dur)
                 }
                 delay(250L)
             }
@@ -628,9 +670,17 @@ object HampVidPlaybackHost {
                 if (curVm.uiState.value.offlineOnly || curVm.uiState.value.activeSource == null) break
                 val curPosMs = player.currentPosition.coerceAtLeast(0L)
                 val curBufMs = player.bufferedPosition.coerceAtLeast(curPosMs)
+                _runtimeState.update { it.copy(bufferedPositionMs = curBufMs) }
                 if (player.isPlaying) {
                     stalledIdleMs = 0L
                     totalBufferingWaitMs = 0L
+                    lastPosMs = curPosMs
+                    lastBufferedMs = curBufMs
+                    continue
+                }
+                // Respect grace period after user seek or quality switch so byte-range seeks aren't aborted
+                if (SystemClock.elapsedRealtime() < seekGraceUntilMs) {
+                    stalledIdleMs = 0L
                     lastPosMs = curPosMs
                     lastBufferedMs = curBufMs
                     continue
@@ -925,6 +975,37 @@ object HampVidPlaybackHost {
         }
     }
 
+    fun beginUserScrub() {
+        seekGraceUntilMs = SystemClock.elapsedRealtime() + 12_000L
+        exoPlayer?.setSeekParameters(SeekParameters.CLOSEST_SYNC)
+    }
+
+    fun finishUserScrub(targetPositionMs: Long) {
+        exoPlayer?.setSeekParameters(SeekParameters.DEFAULT)
+        performUserSeek(targetPositionMs, fastKeyFrame = false)
+    }
+
+    fun performUserSeek(positionMs: Long, fastKeyFrame: Boolean = false) {
+        val player = exoPlayer ?: return
+        val rawDur = player.duration
+        val dur = if (rawDur != C.TIME_UNSET && rawDur > 0L) rawDur else _runtimeState.value.durationMs
+        val maxPos = if (dur > 0L) dur else Long.MAX_VALUE
+        val target = positionMs.coerceIn(0L, maxPos)
+        seekGraceUntilMs = SystemClock.elapsedRealtime() + 8_000L
+        stopStallWatchdog()
+        player.setSeekParameters(if (fastKeyFrame) SeekParameters.CLOSEST_SYNC else SeekParameters.DEFAULT)
+        _runtimeState.update { cur ->
+            cur.copy(
+                positionMs = target,
+                isEnded = false
+            )
+        }
+        player.seekTo(target)
+        if (!player.isCurrentMediaItemLive && dur > 0L) {
+            boundViewModel?.flushProgress(target, dur)
+        }
+    }
+
     fun applyTrackSelectorParameters(state: PlayerUiState) {
         val player = exoPlayer ?: return
         val selector = trackSelector ?: return
@@ -959,16 +1040,30 @@ object HampVidPlaybackHost {
                 val supported = (0 until grp.length).filter { idx ->
                     grp.isTrackSupported(idx) && grp.getTrackFormat(idx).height > 0
                 }
-                val exact = supported.filter { idx -> grp.getTrackFormat(idx).height == targetHeight }
+                val exact = supported.filter { idx ->
+                    val fmt = grp.getTrackFormat(idx)
+                    val tier = MediaSelection.effectiveResolutionTier(fmt.width, fmt.height) ?: fmt.height
+                    tier == targetHeight || fmt.height == targetHeight
+                }
                 val candidates = if (exact.isNotEmpty()) {
                     exact
                 } else if (supported.isNotEmpty() && targetHeight !in manifestHeights) {
                     val closestHeight = supported
-                        .map { grp.getTrackFormat(it).height }
+                        .map { idx ->
+                            val fmt = grp.getTrackFormat(idx)
+                            MediaSelection.effectiveResolutionTier(fmt.width, fmt.height) ?: fmt.height
+                        }
                         .filter { it <= targetHeight }
                         .maxOrNull()
-                        ?: supported.minOf { grp.getTrackFormat(it).height }
-                    supported.filter { idx -> grp.getTrackFormat(idx).height == closestHeight }
+                        ?: supported.minOf { idx ->
+                            val fmt = grp.getTrackFormat(idx)
+                            MediaSelection.effectiveResolutionTier(fmt.width, fmt.height) ?: fmt.height
+                        }
+                    supported.filter { idx ->
+                        val fmt = grp.getTrackFormat(idx)
+                        val tier = MediaSelection.effectiveResolutionTier(fmt.width, fmt.height) ?: fmt.height
+                        tier == closestHeight || fmt.height == closestHeight
+                    }
                 } else {
                     emptyList()
                 }
@@ -991,6 +1086,8 @@ object HampVidPlaybackHost {
             }
             if (matchedGroup != null && matchedIndices.isNotEmpty()) {
                 builder.addOverride(TrackSelectionOverride(matchedGroup.mediaTrackGroup, matchedIndices))
+            } else if (isPortraitVideo) {
+                builder.setMaxVideoSize(targetHeight, Int.MAX_VALUE)
             } else {
                 builder.setMaxVideoSize(Int.MAX_VALUE, targetHeight)
             }
@@ -1002,8 +1099,26 @@ object HampVidPlaybackHost {
             }
         }
         val newParams = builder.build()
+        val qualitySelectionChanged = hasAppliedQualityParamsOnce &&
+            lastAppliedQualityNonce == state.playbackSessionNonce &&
+            targetHeight != lastAppliedManualHeight
+        lastAppliedQualityNonce = state.playbackSessionNonce
+        lastAppliedManualHeight = targetHeight
+        hasAppliedQualityParamsOnce = true
+
         if (selector.parameters != newParams) {
             selector.setParameters(newParams)
+            // Flush forward buffer immediately when user switches quality manually so new resolution takes effect right away
+            if (qualitySelectionChanged &&
+                player.mediaItemCount > 0 &&
+                !player.isCurrentMediaItemLive &&
+                (player.playbackState == Player.STATE_READY || player.playbackState == Player.STATE_BUFFERING)
+            ) {
+                seekGraceUntilMs = SystemClock.elapsedRealtime() + 8_000L
+                stopStallWatchdog()
+                val curPos = player.currentPosition.coerceAtLeast(0L)
+                player.seekTo(curPos)
+            }
         }
     }
 
@@ -1023,8 +1138,14 @@ object HampVidPlaybackHost {
             shouldAutoPlay = false
         }
         if (vm != null && player != null) {
+            val snapPos = snapshotCurrentPosition()
+            val rawDur = player.duration
+            val dur = if (rawDur != C.TIME_UNSET && rawDur > 0L) rawDur else _runtimeState.value.durationMs
+            if (dur > 0L && !player.isCurrentMediaItemLive) {
+                vm.flushProgress(snapPos, dur)
+            }
             vm.savePlaybackSnapshot(
-                positionMs = snapshotCurrentPosition(),
+                positionMs = snapPos,
                 autoPlay = if (forceAutoPlayOff) false else shouldAutoPlay
             )
             if (player.isPlaying || player.playWhenReady) {

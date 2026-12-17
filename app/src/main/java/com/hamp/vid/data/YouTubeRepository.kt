@@ -25,10 +25,14 @@ class YouTubeRepository(
     val poTokenProvider: PoTokenProvider? = null
 ) {
     private data class CachedDiscovery(val expiresAt: Long, val result: DiscoveryResult)
+    private data class CachedVideoDetails(val cachedAt: Long, val details: LiveVideoDetails)
 
     private val cacheMutex = Mutex()
     private val discoveryCache = object : LinkedHashMap<String, CachedDiscovery>(32, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, CachedDiscovery>?): Boolean = size > 24
+    }
+    private val detailsCache = object : LinkedHashMap<String, CachedVideoDetails>(12, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, CachedVideoDetails>?): Boolean = size > 8
     }
 
     suspend fun fetchLiveFeed(
@@ -117,8 +121,46 @@ class YouTubeRepository(
 
     suspend fun fetchYouTubeVideo(
         id: String,
-        purpose: ResolutionPurpose = ResolutionPurpose.PLAYBACK
-    ): LiveVideoDetails = PlayerExtractor.extractPlayer(innerTube, id, purpose, poTokenProvider)
+        purpose: ResolutionPurpose = ResolutionPurpose.PLAYBACK,
+        forceRefresh: Boolean = false
+    ): LiveVideoDetails {
+        if (purpose == ResolutionPurpose.PLAYBACK && !forceRefresh) {
+            val now = System.currentTimeMillis()
+            val cached = cacheMutex.withLock {
+                detailsCache[id]?.takeIf { entry ->
+                    (now - entry.cachedAt) <= 10 * 60_000L &&
+                        entry.details.nativePlaybackCandidates.any {
+                            com.hamp.vid.domain.MediaSelection.isFreshRemoteSource(it, now + 60_000L)
+                        }
+                }?.details
+            }
+            if (cached != null) return cached
+        }
+        val details = PlayerExtractor.extractPlayer(innerTube, id, purpose, poTokenProvider)
+        if (purpose == ResolutionPurpose.PLAYBACK &&
+            !details.livestream &&
+            details.nativePlaybackCandidates.any { com.hamp.vid.domain.MediaSelection.isFreshRemoteSource(it) }
+        ) {
+            cacheMutex.withLock {
+                detailsCache[id] = CachedVideoDetails(System.currentTimeMillis(), details)
+            }
+        }
+        return details
+    }
+
+    suspend fun prefetchYouTubeVideo(id: String) {
+        val now = System.currentTimeMillis()
+        val alreadyFresh = cacheMutex.withLock {
+            detailsCache[id]?.let { entry ->
+                (now - entry.cachedAt) <= 10 * 60_000L &&
+                    entry.details.nativePlaybackCandidates.any {
+                        com.hamp.vid.domain.MediaSelection.isFreshRemoteSource(it, now + 60_000L)
+                    }
+            } ?: false
+        }
+        if (alreadyFresh) return
+        runCatching { fetchYouTubeVideo(id, ResolutionPurpose.PLAYBACK, forceRefresh = true) }
+    }
 
     suspend fun fetchYouTubeWatchNext(id: String): PlayerExtractor.WatchNextResult =
         PlayerExtractor.extractWatchNext(innerTube, id)

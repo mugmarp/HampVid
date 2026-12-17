@@ -1,5 +1,6 @@
 package com.hamp.vid.ui.player
 
+import android.graphics.drawable.BitmapDrawable
 import android.os.SystemClock
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateDpAsState
@@ -7,6 +8,7 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -15,16 +17,19 @@ import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.displayCutoutPadding
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
@@ -62,11 +67,10 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -77,38 +81,67 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.ProgressBarRangeInfo
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.progressBarRangeInfo
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.setProgress
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
+import coil.imageLoader
+import coil.request.ImageRequest
+import coil.request.SuccessResult
 import com.hamp.vid.R
 import com.hamp.vid.domain.LiveState
+import com.hamp.vid.domain.MediaSelection
+import com.hamp.vid.domain.StoryboardFrame
+import com.hamp.vid.domain.VideoChapter
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlin.math.abs
+import kotlin.math.roundToInt
 
 @Composable
 internal fun PlayerGestureSurface(
     playerWidthPx: Float,
     playerHeightPx: Float,
+    durationMs: Long,
     showNativeVideo: Boolean,
     isSeekable: Boolean,
     isFullscreen: Boolean,
+    controlsVisible: Boolean,
     onToggleControls: () -> Unit,
     onSeekBy: (Long) -> Unit,
+    onHorizontalScrubStart: () -> Unit,
+    onHorizontalScrubBy: (Float) -> Unit,
+    onHorizontalScrubFinish: () -> Unit,
+    onHorizontalScrubCancel: () -> Unit,
     onDragStartBrightness: () -> Unit,
     onAdjustBrightness: (Float) -> Unit,
     onSyncVolumeStart: () -> Unit,
@@ -117,17 +150,24 @@ internal fun PlayerGestureSurface(
     val density = LocalDensity.current
     val scope = rememberCoroutineScope()
     val edgeGuardPx = remember(density) { with(density) { 20.dp.toPx() } }
+    val bottomBarGuardPx = remember(density) { with(density) { 88.dp.toPx() } }
     val travelRangePx = remember(density, playerHeightPx) {
         with(density) { 210.dp.toPx() }.coerceAtLeast(playerHeightPx * 0.65f)
     }
 
     val currentShowNative by rememberUpdatedState(showNativeVideo)
     val currentIsSeekable by rememberUpdatedState(isSeekable)
+    val currentDurationMs by rememberUpdatedState(durationMs)
     val currentIsFullscreen by rememberUpdatedState(isFullscreen)
+    val currentControlsVisible by rememberUpdatedState(controlsVisible)
     val currentWidth by rememberUpdatedState(playerWidthPx)
     val currentHeight by rememberUpdatedState(playerHeightPx)
     val currentToggleControls by rememberUpdatedState(onToggleControls)
     val currentSeekBy by rememberUpdatedState(onSeekBy)
+    val currentHorizStart by rememberUpdatedState(onHorizontalScrubStart)
+    val currentHorizBy by rememberUpdatedState(onHorizontalScrubBy)
+    val currentHorizFinish by rememberUpdatedState(onHorizontalScrubFinish)
+    val currentHorizCancel by rememberUpdatedState(onHorizontalScrubCancel)
     val currentStartBrightness by rememberUpdatedState(onDragStartBrightness)
     val currentAdjustBrightness by rememberUpdatedState(onAdjustBrightness)
     val currentSyncVolumeStart by rememberUpdatedState(onSyncVolumeStart)
@@ -136,7 +176,7 @@ internal fun PlayerGestureSurface(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .pointerInput(edgeGuardPx, travelRangePx) {
+            .pointerInput(edgeGuardPx, bottomBarGuardPx, travelRangePx) {
                 var pendingSingleTapJob: Job? = null
                 var lastTapAtMs = 0L
                 var lastTapZone: PlayerTapZone? = null
@@ -156,61 +196,122 @@ internal fun PlayerGestureSurface(
                     var dragDecided = false
                     var activeDragMode = PlayerDragMode.NONE
                     var movedBeyondSlop = false
+                    var completedCleanly = false
 
-                    while (true) {
-                        val event = awaitPointerEvent()
-                        if (event.changes.size > 1) {
-                            movedBeyondSlop = true
-                            break
-                        }
-                        val change = event.changes.firstOrNull { it.id == down.id } ?: event.changes.first()
-                        if (!change.pressed) {
-                            break
-                        }
-                        val delta = change.positionChange()
-                        totalDx += delta.x
-                        totalDy += delta.y
-
-                        if (!dragDecided) {
-                            val absDx = abs(totalDx)
-                            val absDy = abs(totalDy)
-                            if (absDx > touchSlop || absDy > touchSlop) {
+                    try {
+                        while (true) {
+                            val event = awaitPointerEvent()
+                            if (event.changes.size > 1) {
                                 movedBeyondSlop = true
-                                dragDecided = true
-                                if (absDy > absDx * 1.15f) {
-                                    val candidate = PlayerGestureMath.resolveDragMode(
-                                        startX = downX,
-                                        startY = downY,
-                                        widthPx = width,
-                                        heightPx = height,
-                                        edgeGuardPx = edgeGuardPx,
-                                        enforceBottomGuard = currentIsFullscreen
-                                    )
-                                    if (candidate != PlayerDragMode.NONE) {
-                                        activeDragMode = candidate
+                                break
+                            }
+                            val change = event.changes.firstOrNull { it.id == down.id } ?: event.changes.first()
+                            if (!change.pressed) {
+                                completedCleanly = true
+                                break
+                            }
+                            val delta = change.positionChange()
+                            totalDx += delta.x
+                            totalDy += delta.y
+
+                            if (!dragDecided) {
+                                val absDx = abs(totalDx)
+                                val absDy = abs(totalDy)
+                                if (absDx > touchSlop || absDy > touchSlop) {
+                                    movedBeyondSlop = true
+                                    dragDecided = true
+                                    val dur = currentDurationMs
+                                    if (absDy > absDx * 1.15f) {
+                                        val candidate = PlayerGestureMath.resolveDragMode(
+                                            startX = downX,
+                                            startY = downY,
+                                            widthPx = width,
+                                            heightPx = height,
+                                            edgeGuardPx = edgeGuardPx,
+                                            enforceBottomGuard = currentIsFullscreen
+                                        )
+                                        if (candidate != PlayerDragMode.NONE) {
+                                            activeDragMode = candidate
+                                            pendingSingleTapJob?.cancel()
+                                            pendingSingleTapJob = null
+                                            if (candidate == PlayerDragMode.BRIGHTNESS) {
+                                                currentStartBrightness()
+                                            } else {
+                                                currentSyncVolumeStart()
+                                            }
+                                            change.consume()
+                                        }
+                                    } else if (
+                                        absDx > absDy * 1.25f &&
+                                        currentShowNative &&
+                                        currentIsSeekable &&
+                                        dur > 0L &&
+                                        PlayerGestureMath.canStartHorizontalSeekDrag(
+                                            startX = downX,
+                                            startY = downY,
+                                            widthPx = width,
+                                            heightPx = height,
+                                            edgeGuardPx = edgeGuardPx,
+                                            bottomGuardPx = if (currentControlsVisible) bottomBarGuardPx else 0f
+                                        )
+                                    ) {
+                                        activeDragMode = PlayerDragMode.SEEK_HORIZONTAL
                                         pendingSingleTapJob?.cancel()
                                         pendingSingleTapJob = null
-                                        if (candidate == PlayerDragMode.BRIGHTNESS) {
-                                            currentStartBrightness()
-                                        } else {
-                                            currentSyncVolumeStart()
+                                        currentHorizStart()
+                                        val initialDeltaMs = PlayerGestureMath.computeHorizontalSeekDeltaMsExact(
+                                            dragAmountX = totalDx,
+                                            containerWidthPx = width,
+                                            durationMs = dur
+                                        )
+                                        if (initialDeltaMs != 0f) {
+                                            currentHorizBy(initialDeltaMs)
                                         }
                                         change.consume()
                                     }
                                 }
-                            }
-                        } else if (activeDragMode != PlayerDragMode.NONE && delta.y != 0f) {
-                            change.consume()
-                            val normalizedDelta = PlayerGestureMath.computeVerticalDelta(
-                                dragAmountY = delta.y,
-                                travelRangePx = travelRangePx
-                            )
-                            if (activeDragMode == PlayerDragMode.BRIGHTNESS) {
-                                currentAdjustBrightness(normalizedDelta)
-                            } else if (activeDragMode == PlayerDragMode.VOLUME) {
-                                currentAdjustVolume(normalizedDelta)
+                            } else if (activeDragMode == PlayerDragMode.SEEK_HORIZONTAL && delta.x != 0f) {
+                                change.consume()
+                                val dur = currentDurationMs
+                                if (dur > 0L) {
+                                    currentHorizBy(
+                                        PlayerGestureMath.computeHorizontalSeekDeltaMsExact(
+                                            dragAmountX = delta.x,
+                                            containerWidthPx = width,
+                                            durationMs = dur
+                                        )
+                                    )
+                                }
+                            } else if (
+                                (activeDragMode == PlayerDragMode.BRIGHTNESS || activeDragMode == PlayerDragMode.VOLUME) &&
+                                delta.y != 0f
+                            ) {
+                                change.consume()
+                                val normalizedDelta = PlayerGestureMath.computeVerticalDelta(
+                                    dragAmountY = delta.y,
+                                    travelRangePx = travelRangePx
+                                )
+                                if (activeDragMode == PlayerDragMode.BRIGHTNESS) {
+                                    currentAdjustBrightness(normalizedDelta)
+                                } else {
+                                    currentAdjustVolume(normalizedDelta)
+                                }
                             }
                         }
+                    } catch (ce: CancellationException) {
+                        if (activeDragMode == PlayerDragMode.SEEK_HORIZONTAL) {
+                            currentHorizCancel()
+                        }
+                        throw ce
+                    }
+
+                    if (activeDragMode == PlayerDragMode.SEEK_HORIZONTAL) {
+                        if (completedCleanly) {
+                            currentHorizFinish()
+                        } else {
+                            currentHorizCancel()
+                        }
+                        return@awaitEachGesture
                     }
 
                     if (!movedBeyondSlop && activeDragMode == PlayerDragMode.NONE) {
@@ -278,8 +379,8 @@ internal fun BoxScope.PlayerSeekRippleOverlay(
     val isForward = seekBurst?.side == SeekBurstSide.FORWARD
     var lastBackward by remember { mutableStateOf<SeekBurstState?>(null) }
     var lastForward by remember { mutableStateOf<SeekBurstState?>(null) }
-    if (isBackward && seekBurst != null) lastBackward = seekBurst
-    if (isForward && seekBurst != null) lastForward = seekBurst
+    if (isBackward) lastBackward = seekBurst
+    if (isForward) lastForward = seekBurst
 
     AnimatedVisibility(
         visible = isBackward,
@@ -288,7 +389,7 @@ internal fun BoxScope.PlayerSeekRippleOverlay(
         modifier = Modifier
             .align(Alignment.CenterStart)
             .fillMaxHeight()
-            .fillMaxWidth(0.38f)
+            .fillMaxWidth(0.34f)
     ) {
         Box(
             modifier = Modifier
@@ -324,7 +425,7 @@ internal fun BoxScope.PlayerSeekRippleOverlay(
         modifier = Modifier
             .align(Alignment.CenterEnd)
             .fillMaxHeight()
-            .fillMaxWidth(0.38f)
+            .fillMaxWidth(0.34f)
     ) {
         Box(
             modifier = Modifier
@@ -395,7 +496,8 @@ internal fun BoxScope.PlayerVerticalGaugeOverlay(
                     hud.displayPercent <= 45 -> Icons.AutoMirrored.Filled.VolumeDown
                     else -> Icons.AutoMirrored.Filled.VolumeUp
                 }
-                PlayerDragMode.NONE -> Icons.Outlined.BrightnessHigh
+                PlayerDragMode.NONE,
+                PlayerDragMode.SEEK_HORIZONTAL -> Icons.Outlined.BrightnessHigh
             }
             Column(
                 modifier = Modifier
@@ -507,9 +609,14 @@ internal fun BoxScope.PlayerControlsLayer(
     val density = LocalDensity.current
     var bottomBarHeightPx by remember { mutableIntStateOf(0) }
     val measuredBottomBarDp = with(density) { bottomBarHeightPx.toDp() }
+    val isLive = state.details?.liveState == LiveState.LIVE || state.details?.livestream == true
+    val autoAdvanceSeconds = props.autoAdvanceSecondsLeft
+    val upcomingItem = state.nextQueueItem
+    val showingAutoAdvance = autoAdvanceSeconds != null && upcomingItem != null
+    val isScrubActive = (props.isScrubbing || props.isHorizontalGestureScrubbing) && props.durationMs > 0L && !isLive
 
     // WebVTT Caption Overlay cleanly clears the measured bottom seek bar & time row
-    if (props.captionText.isNotBlank() && showNativeVideo) {
+    if (props.captionText.isNotBlank() && showNativeVideo && !isScrubActive) {
         val visibleOffset = (measuredBottomBarDp + 6.dp).coerceAtLeast(
             if (isCompactHeight) 94.dp else 104.dp
         )
@@ -537,7 +644,7 @@ internal fun BoxScope.PlayerControlsLayer(
     }
 
     // Subtle passive buffering indicator even when controls are hidden
-    if (showNativeVideo && props.isBuffering && !props.showControls) {
+    if (showNativeVideo && props.isBuffering && !props.showControls && !isScrubActive) {
         CircularProgressIndicator(
             modifier = Modifier
                 .align(Alignment.Center)
@@ -547,13 +654,127 @@ internal fun BoxScope.PlayerControlsLayer(
         )
     }
 
-    val autoAdvanceSeconds = props.autoAdvanceSecondsLeft
-    val upcomingItem = state.nextQueueItem
-    val showingAutoAdvance = autoAdvanceSeconds != null && upcomingItem != null
+    // Floating Storyboard + Chapter + Delta Scrubbing HUD
+    if (isScrubActive) {
+        val targetPos = props.displayedPositionMs.coerceIn(0L, props.durationMs)
+        val frame = state.details?.storyboardSpec?.resolveFrameForPosition(targetPos)
+        val chapter = MediaSelection.chapterAt(state.details?.chapters.orEmpty(), targetPos)
+        val scrubHud = HorizontalScrubHud(
+            originPositionMs = props.scrubOriginPositionMs,
+            targetPositionMs = targetPos,
+            deltaMs = targetPos - props.scrubOriginPositionMs,
+            chapterTitle = chapter?.title,
+            storyboardFrame = frame
+        )
+        if (props.isHorizontalGestureScrubbing || !props.showControls) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .padding(horizontal = 16.dp)
+            ) {
+                StoryboardScrubPreviewCard(
+                    hud = scrubHud,
+                    durationMs = props.durationMs,
+                    isCompactHeight = isCompactHeight,
+                    showDeltaBadge = true
+                )
+            }
+        } else {
+            BoxWithConstraints(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .then(controlsCutoutPadding)
+                    .padding(
+                        start = 10.dp,
+                        end = 10.dp,
+                        bottom = measuredBottomBarDp.coerceAtLeast(64.dp) + 6.dp
+                    )
+            ) {
+                val cardWidth = if (scrubHud.storyboardFrame != null) {
+                    if (isCompactHeight) 132.dp else 156.dp
+                } else {
+                    148.dp
+                }
+                val fraction = (targetPos.toFloat() / props.durationMs.coerceAtLeast(1L).toFloat()).coerceIn(0f, 1f)
+                val maxOffsetDp = (maxWidth - cardWidth).coerceAtLeast(0.dp)
+                val targetX = ((maxWidth * fraction) - (cardWidth / 2f)).coerceIn(0.dp, maxOffsetDp)
+                Box(modifier = Modifier.offset(x = targetX)) {
+                    StoryboardScrubPreviewCard(
+                        hud = scrubHud,
+                        durationMs = props.durationMs,
+                        isCompactHeight = isCompactHeight,
+                        showDeltaBadge = abs(scrubHud.deltaMs) >= 1_000L
+                    )
+                }
+            }
+        }
+    }
 
-    // Top Player Bar: Back + Title/Channel + Queue/Autoplay + CC + Quality (keeps title readable at all widths)
+    // Watch-history Auto-Resume notice pill ("Resumed from MM:SS · Start over")
+    val resumedMs = state.historyResumedFromMs
     AnimatedVisibility(
-        visible = props.showControls && !(showingAutoAdvance && isCompactHeight),
+        visible = resumedMs != null && showNativeVideo && !showingAutoAdvance && !isScrubActive,
+        enter = fadeIn(tween(180)),
+        exit = fadeOut(tween(220)),
+        modifier = Modifier
+            .align(Alignment.BottomStart)
+            .then(controlsCutoutPadding)
+            .padding(
+                start = 12.dp,
+                end = 12.dp,
+                bottom = if (props.showControls) {
+                    measuredBottomBarDp.coerceAtLeast(72.dp) + 8.dp
+                } else {
+                    16.dp
+                }
+            )
+    ) {
+        resumedMs?.let { ms ->
+            Box(
+                modifier = Modifier
+                    .minimumInteractiveComponentSize()
+                    .clip(RoundedCornerShape(20.dp))
+                    .clickable(role = Role.Button, onClick = props.onRestartFromBeginning)
+                    .testTag("player_resume_restart_button"),
+                contentAlignment = Alignment.CenterStart
+            ) {
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(20.dp))
+                        .background(Color.Black.copy(alpha = 0.84f))
+                        .border(1.dp, Color.White.copy(alpha = 0.24f), RoundedCornerShape(20.dp))
+                        .padding(horizontal = 12.dp, vertical = 7.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Replay,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Text(
+                        text = "Resumed from ${formatPlayerTime(ms)}",
+                        color = Color.White,
+                        style = MaterialTheme.typography.labelMedium,
+                        maxLines = 1
+                    )
+                    Text(
+                        text = "Start over",
+                        color = MaterialTheme.colorScheme.primary,
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1
+                    )
+                }
+            }
+        }
+    }
+
+    // Top Player Bar: Back + Title/Channel + Queue/Autoplay + CC + Quality
+    AnimatedVisibility(
+        visible = props.showControls && !props.isHorizontalGestureScrubbing,
         enter = fadeIn(tween(150)),
         exit = fadeOut(tween(180)),
         modifier = Modifier.align(Alignment.TopCenter)
@@ -701,12 +922,12 @@ internal fun BoxScope.PlayerControlsLayer(
 
     // Center Transport / Loading / Retry / Up Next Countdown
     AnimatedVisibility(
-        visible = props.showControls || showingAutoAdvance,
+        visible = (props.showControls || showingAutoAdvance) && !props.isHorizontalGestureScrubbing,
         enter = fadeIn(tween(150)),
         exit = fadeOut(tween(180)),
         modifier = Modifier.align(Alignment.Center)
     ) {
-        if (showingAutoAdvance && upcomingItem != null && autoAdvanceSeconds != null) {
+        if (showingAutoAdvance) {
             UpNextCountdownOverlayCard(
                 nextItem = upcomingItem,
                 secondsLeft = autoAdvanceSeconds,
@@ -715,48 +936,11 @@ internal fun BoxScope.PlayerControlsLayer(
                 onCancel = props.onCancelAutoAdvance
             )
         } else if (!showNativeVideo) {
-            if (state.detailsLoading) {
-                Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    CircularProgressIndicator(color = Color.White)
-                    Text(
-                        text = "Loading video…",
-                        color = Color.White,
-                        style = MaterialTheme.typography.titleSmall
-                    )
-                }
-            } else {
-                Button(
-                    onClick = {
-                        if (state.offlineOnly) props.onPlayOnline() else props.onRetryDetails()
-                    },
-                    shape = RoundedCornerShape(24.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary),
-                    modifier = Modifier.testTag("player_retry_playback_button")
-                ) {
-                    Icon(imageVector = Icons.Filled.Refresh, contentDescription = null)
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text(if (state.offlineOnly) "Play online" else "Retry playback")
-                }
-            }
-        } else {
             val hasAdjacent = state.hasAnyAdjacentTrack
-            val centerButtonSize = if (isCompactHeight) 48.dp else 56.dp
-            val centerIconSize = if (isCompactHeight) 26.dp else 32.dp
-            val seekIconSize = if (isCompactHeight) 24.dp else 30.dp
-            val skipIconSize = if (isCompactHeight) 24.dp else 28.dp
-            val centerSpacing = when {
-                hasAdjacent && isCompactHeight -> 4.dp
-                hasAdjacent -> 10.dp
-                isCompactHeight -> 18.dp
-                else -> 28.dp
-            }
-
+            val skipIconSize = if (isCompactHeight) 26.dp else 30.dp
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(centerSpacing)
+                horizontalArrangement = Arrangement.spacedBy(if (isCompactHeight) 16.dp else 24.dp)
             ) {
                 if (hasAdjacent) {
                     IconButton(
@@ -773,17 +957,95 @@ internal fun BoxScope.PlayerControlsLayer(
                     }
                 }
 
-                IconButton(
-                    onClick = { props.onSeekBy(-PlayerGestureMath.DEFAULT_SEEK_STEP_MS) },
-                    enabled = isSeekable,
-                    modifier = Modifier.testTag("player_rewind_button")
-                ) {
-                    Icon(
-                        imageVector = Icons.Filled.FastRewind,
-                        contentDescription = "Rewind 10 seconds",
-                        tint = if (isSeekable) Color.White else Color.White.copy(alpha = 0.35f),
-                        modifier = Modifier.size(seekIconSize)
-                    )
+                if (state.detailsLoading) {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        CircularProgressIndicator(color = Color.White)
+                        Text(
+                            text = "Loading video…",
+                            color = Color.White,
+                            style = MaterialTheme.typography.titleSmall
+                        )
+                    }
+                } else {
+                    Button(
+                        onClick = {
+                            if (state.offlineOnly) props.onPlayOnline() else props.onRetryDetails()
+                        },
+                        shape = RoundedCornerShape(24.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary),
+                        modifier = Modifier.testTag("player_retry_playback_button")
+                    ) {
+                        Icon(imageVector = Icons.Filled.Refresh, contentDescription = null)
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(if (state.offlineOnly) "Play online" else "Retry playback")
+                    }
+                }
+
+                if (hasAdjacent) {
+                    val hasNext = state.nextQueueItem != null
+                    IconButton(
+                        onClick = props.onNext,
+                        enabled = hasNext,
+                        modifier = Modifier.testTag("player_next_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.SkipNext,
+                            contentDescription = "Next video",
+                            tint = if (hasNext) Color.White else Color.White.copy(alpha = 0.35f),
+                            modifier = Modifier.size(skipIconSize)
+                        )
+                    }
+                }
+            }
+        } else {
+            val hasAdjacent = state.hasAnyAdjacentTrack
+            val centerButtonSize = if (isCompactHeight) 48.dp else 56.dp
+            val centerIconSize = if (isCompactHeight) 26.dp else 32.dp
+            val seekIconSize = if (isCompactHeight) 24.dp else 30.dp
+            val skipIconSize = if (isCompactHeight) 26.dp else 30.dp
+            val centerSpacing = when {
+                isCompactHeight -> 18.dp
+                else -> 26.dp
+            }
+
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(centerSpacing)
+            ) {
+                if (hasAdjacent) {
+                    val canRestartOrPrev = state.hasPrevious || (isSeekable && props.displayedPositionMs > 5_000L)
+                    IconButton(
+                        onClick = props.onPrevious,
+                        enabled = canRestartOrPrev,
+                        modifier = Modifier.testTag("player_previous_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.SkipPrevious,
+                            contentDescription = if (isSeekable && props.displayedPositionMs > 5_000L) {
+                                "Restart video"
+                            } else {
+                                "Previous video"
+                            },
+                            tint = if (canRestartOrPrev) Color.White else Color.White.copy(alpha = 0.35f),
+                            modifier = Modifier.size(skipIconSize)
+                        )
+                    }
+                } else {
+                    IconButton(
+                        onClick = { props.onSeekBy(-PlayerGestureMath.DEFAULT_SEEK_STEP_MS) },
+                        enabled = isSeekable,
+                        modifier = Modifier.testTag("player_rewind_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.FastRewind,
+                            contentDescription = "Rewind 10 seconds",
+                            tint = if (isSeekable) Color.White else Color.White.copy(alpha = 0.35f),
+                            modifier = Modifier.size(seekIconSize)
+                        )
+                    }
                 }
 
                 Box(
@@ -820,19 +1082,6 @@ internal fun BoxScope.PlayerControlsLayer(
                     }
                 }
 
-                IconButton(
-                    onClick = { props.onSeekBy(PlayerGestureMath.DEFAULT_SEEK_STEP_MS) },
-                    enabled = isSeekable,
-                    modifier = Modifier.testTag("player_forward_button")
-                ) {
-                    Icon(
-                        imageVector = Icons.Filled.FastForward,
-                        contentDescription = "Forward 10 seconds",
-                        tint = if (isSeekable) Color.White else Color.White.copy(alpha = 0.35f),
-                        modifier = Modifier.size(seekIconSize)
-                    )
-                }
-
                 if (hasAdjacent) {
                     val hasNext = state.nextQueueItem != null
                     IconButton(
@@ -847,19 +1096,37 @@ internal fun BoxScope.PlayerControlsLayer(
                             modifier = Modifier.size(skipIconSize)
                         )
                     }
+                } else {
+                    IconButton(
+                        onClick = { props.onSeekBy(PlayerGestureMath.DEFAULT_SEEK_STEP_MS) },
+                        enabled = isSeekable,
+                        modifier = Modifier.testTag("player_forward_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.FastForward,
+                            contentDescription = "Forward 10 seconds",
+                            tint = if (isSeekable) Color.White else Color.White.copy(alpha = 0.35f),
+                            modifier = Modifier.size(seekIconSize)
+                        )
+                    }
                 }
             }
         }
     }
 
-    // Bottom Seek Bar & Controls Row (Time/LIVE + Speed + Aspect + Fullscreen)
+    // Bottom Seek Bar (with buffered progress + chapter ticks) & Controls Row
     AnimatedVisibility(
-        visible = props.showControls && showNativeVideo && !showingAutoAdvance,
+        visible = props.showControls && !showingAutoAdvance && !props.isHorizontalGestureScrubbing,
         enter = fadeIn(tween(150)),
         exit = fadeOut(tween(180)),
         modifier = Modifier.align(Alignment.BottomCenter)
     ) {
-        val isLive = state.details?.liveState == LiveState.LIVE || state.details?.livestream == true
+        val chapters = state.details?.chapters.orEmpty()
+        val currentChapter = if (showNativeVideo && chapters.isNotEmpty() && !isLive) {
+            MediaSelection.chapterAt(chapters, props.displayedPositionMs)
+        } else {
+            null
+        }
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -867,23 +1134,17 @@ internal fun BoxScope.PlayerControlsLayer(
                 .then(controlsCutoutPadding)
                 .padding(horizontal = 10.dp, vertical = if (isCompactHeight) 0.dp else 2.dp)
         ) {
-            if (!isLive || props.durationMs > 0L) {
-                val sliderMax = props.durationMs.takeIf { it > 0 }?.toFloat() ?: 1f
-                Slider(
-                    value = props.displayedPositionMs.coerceIn(0L, props.durationMs.coerceAtLeast(1L)).toFloat(),
-                    onValueChange = { newVal -> props.onScrubChange(newVal.toLong()) },
-                    onValueChangeFinished = props.onScrubFinish,
+            if (showNativeVideo && (!isLive || props.durationMs > 0L)) {
+                PlayerSeekBar(
+                    positionMs = props.displayedPositionMs,
+                    bufferedPositionMs = props.bufferedPositionMs,
+                    durationMs = props.durationMs,
+                    chapters = chapters,
+                    isScrubbing = props.isScrubbing,
                     enabled = props.durationMs > 0L,
-                    valueRange = 0f..sliderMax,
-                    colors = SliderDefaults.colors(
-                        thumbColor = MaterialTheme.colorScheme.primary,
-                        activeTrackColor = MaterialTheme.colorScheme.primary,
-                        inactiveTrackColor = Color.White.copy(alpha = 0.28f)
-                    ),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .minimumInteractiveComponentSize()
-                        .testTag("player_seek_slider")
+                    onScrubChange = props.onScrubChange,
+                    onScrubFinish = props.onScrubFinish,
+                    onScrubCancel = props.onScrubCancel
                 )
             }
             Row(
@@ -926,29 +1187,48 @@ internal fun BoxScope.PlayerControlsLayer(
                         )
                     }
                 } else {
-                    Text(
-                        text = "${formatPlayerTime(props.displayedPositionMs)} / ${
+                    val timeLabel = if (showNativeVideo) {
+                        "${formatPlayerTime(props.displayedPositionMs)} / ${
                             if (props.durationMs > 0L) formatPlayerTime(props.durationMs) else state.details?.duration ?: "--:--"
-                        }",
-                        color = Color.White.copy(alpha = 0.85f),
-                        style = MaterialTheme.typography.labelMedium,
-                        maxLines = 1,
-                        softWrap = false,
-                        overflow = TextOverflow.Ellipsis,
+                        }"
+                    } else {
+                        "--:-- / ${state.details?.duration ?: "--:--"}"
+                    }
+                    Row(
                         modifier = Modifier
                             .weight(1f)
-                            .padding(end = 6.dp)
-                    )
+                            .padding(end = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            text = timeLabel,
+                            color = Color.White.copy(alpha = 0.88f),
+                            style = MaterialTheme.typography.labelMedium,
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                        if (currentChapter != null && !isCompactWidth) {
+                            Text(
+                                text = "· ${currentChapter.title}",
+                                color = Color.White.copy(alpha = 0.68f),
+                                style = MaterialTheme.typography.labelSmall,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
                 }
 
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     PlayerControlPill(
                         onClick = props.onOpenSpeed,
-                        testTag = "player_speed_button"
+                        testTag = "player_speed_button",
+                        enabled = showNativeVideo
                     ) {
                         Text(
                             text = if (state.playbackSpeed == 1.0f) "1×" else "${state.playbackSpeed}×",
-                            color = Color.White,
+                            color = if (showNativeVideo) Color.White else Color.White.copy(alpha = 0.4f),
                             style = MaterialTheme.typography.labelMedium,
                             fontWeight = FontWeight.Bold,
                             maxLines = 1,
@@ -958,12 +1238,17 @@ internal fun BoxScope.PlayerControlsLayer(
 
                     PlayerControlPill(
                         onClick = props.onToggleAspectRatio,
-                        testTag = "player_aspect_button"
+                        testTag = "player_aspect_button",
+                        enabled = showNativeVideo
                     ) {
                         Icon(
                             imageVector = Icons.Outlined.AspectRatio,
                             contentDescription = "Toggle aspect ratio",
-                            tint = if (state.fillScreen) MaterialTheme.colorScheme.primary else Color.White,
+                            tint = when {
+                                !showNativeVideo -> Color.White.copy(alpha = 0.4f)
+                                state.fillScreen -> MaterialTheme.colorScheme.primary
+                                else -> Color.White
+                            },
                             modifier = Modifier.size(16.dp)
                         )
                     }
@@ -972,12 +1257,16 @@ internal fun BoxScope.PlayerControlsLayer(
                         PlayerControlPill(
                             onClick = props.onEnterPip,
                             testTag = "player_pip_button",
-                            enabled = props.canEnterPipManually
+                            enabled = props.canEnterPipManually && showNativeVideo
                         ) {
                             Icon(
                                 imageVector = Icons.Outlined.PictureInPictureAlt,
                                 contentDescription = stringResource(R.string.cd_pip_enter),
-                                tint = if (props.canEnterPipManually) Color.White else Color.White.copy(alpha = 0.4f),
+                                tint = if (props.canEnterPipManually && showNativeVideo) {
+                                    Color.White
+                                } else {
+                                    Color.White.copy(alpha = 0.4f)
+                                },
                                 modifier = Modifier.size(16.dp)
                             )
                         }
@@ -1001,6 +1290,308 @@ internal fun BoxScope.PlayerControlsLayer(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun PlayerSeekBar(
+    positionMs: Long,
+    bufferedPositionMs: Long,
+    durationMs: Long,
+    chapters: List<VideoChapter>,
+    isScrubbing: Boolean,
+    enabled: Boolean,
+    onScrubChange: (Long) -> Unit,
+    onScrubFinish: () -> Unit,
+    onScrubCancel: () -> Unit
+) {
+    val density = LocalDensity.current
+    val horizontalPadPx = remember(density) { with(density) { 10.dp.toPx() } }
+    val trackHeightDp by animateDpAsState(
+        targetValue = if (isScrubbing) 6.dp else 3.5.dp,
+        animationSpec = tween(durationMillis = 120),
+        label = "seekbar_track_height"
+    )
+    val thumbRadiusDp by animateDpAsState(
+        targetValue = if (isScrubbing) 10.dp else 6.5.dp,
+        animationSpec = tween(durationMillis = 120),
+        label = "seekbar_thumb_radius"
+    )
+
+    val safeDuration = durationMs.coerceAtLeast(1L)
+    val clampedPos = positionMs.coerceIn(0L, safeDuration)
+    val progressFraction = if (durationMs > 0L) (clampedPos.toFloat() / safeDuration.toFloat()).coerceIn(0f, 1f) else 0f
+    val bufferedFraction = if (durationMs > 0L) {
+        (bufferedPositionMs.coerceIn(clampedPos, safeDuration).toFloat() / safeDuration.toFloat()).coerceIn(progressFraction, 1f)
+    } else {
+        0f
+    }
+
+    val primaryColor = MaterialTheme.colorScheme.primary
+    val currentEnabled by rememberUpdatedState(enabled)
+    val currentDuration by rememberUpdatedState(durationMs)
+    val currentOnScrubChange by rememberUpdatedState(onScrubChange)
+    val currentOnScrubFinish by rememberUpdatedState(onScrubFinish)
+    val currentOnScrubCancel by rememberUpdatedState(onScrubCancel)
+
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(48.dp)
+            .semantics(mergeDescendants = true) {
+                contentDescription = "Seek bar"
+                progressBarRangeInfo = ProgressBarRangeInfo(
+                    current = clampedPos.toFloat(),
+                    range = 0f..safeDuration.toFloat()
+                )
+                if (enabled && durationMs > 0L) {
+                    setProgress { target ->
+                        val clamped = target.toLong().coerceIn(0L, durationMs)
+                        currentOnScrubChange(clamped)
+                        currentOnScrubFinish()
+                        true
+                    }
+                }
+            }
+            .pointerInput(horizontalPadPx) {
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    if (!currentEnabled || currentDuration <= 0L) {
+                        return@awaitEachGesture
+                    }
+                    down.consume()
+                    val trackWidth = (size.width.toFloat() - horizontalPadPx * 2f).coerceAtLeast(1f)
+                    currentOnScrubChange(
+                        PlayerGestureMath.computeScrubPositionFromX(
+                            touchX = down.position.x,
+                            trackStartX = horizontalPadPx,
+                            trackWidthPx = trackWidth,
+                            durationMs = currentDuration
+                        )
+                    )
+                    var finishedCleanly = false
+                    try {
+                        while (true) {
+                            val event = awaitPointerEvent()
+                            if (event.changes.size > 1) {
+                                break
+                            }
+                            val change = event.changes.firstOrNull { it.id == down.id } ?: event.changes.first()
+                            if (!change.pressed) {
+                                change.consume()
+                                finishedCleanly = true
+                                break
+                            }
+                            change.consume()
+                            val activeTrackWidth = (size.width.toFloat() - horizontalPadPx * 2f).coerceAtLeast(1f)
+                            currentOnScrubChange(
+                                PlayerGestureMath.computeScrubPositionFromX(
+                                    touchX = change.position.x,
+                                    trackStartX = horizontalPadPx,
+                                    trackWidthPx = activeTrackWidth,
+                                    durationMs = currentDuration
+                                )
+                            )
+                        }
+                    } catch (ce: CancellationException) {
+                        currentOnScrubCancel()
+                        throw ce
+                    }
+                    if (finishedCleanly) {
+                        currentOnScrubFinish()
+                    } else {
+                        currentOnScrubCancel()
+                    }
+                }
+            }
+            .testTag("player_seek_slider"),
+        contentAlignment = Alignment.Center
+    ) {
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            val trackStart = horizontalPadPx
+            val trackEnd = (size.width - horizontalPadPx).coerceAtLeast(trackStart + 1f)
+            val trackWidth = (trackEnd - trackStart).coerceAtLeast(1f)
+            val trackHeight = trackHeightDp.toPx()
+            val centerY = size.height / 2f
+            val topY = centerY - trackHeight / 2f
+            val corner = CornerRadius(trackHeight / 2f, trackHeight / 2f)
+
+            // Inactive base track
+            drawRoundRect(
+                color = Color.White.copy(alpha = 0.24f),
+                topLeft = Offset(trackStart, topY),
+                size = Size(trackWidth, trackHeight),
+                cornerRadius = corner
+            )
+
+            // Buffered range track
+            if (bufferedFraction > 0f) {
+                drawRoundRect(
+                    color = Color.White.copy(alpha = 0.50f),
+                    topLeft = Offset(trackStart, topY),
+                    size = Size(trackWidth * bufferedFraction, trackHeight),
+                    cornerRadius = corner
+                )
+            }
+
+            // Played progress track
+            if (progressFraction > 0f) {
+                drawRoundRect(
+                    color = primaryColor,
+                    topLeft = Offset(trackStart, topY),
+                    size = Size(trackWidth * progressFraction, trackHeight),
+                    cornerRadius = corner
+                )
+            }
+
+            // Chapter boundary notches along the timeline
+            if (durationMs > 0L && chapters.size >= 2) {
+                val notchWidth = 2.dp.toPx()
+                chapters.forEach { chapter ->
+                    if (chapter.startMs in 1L until durationMs) {
+                        val frac = (chapter.startMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
+                        val notchX = trackStart + (trackWidth * frac) - (notchWidth / 2f)
+                        drawRect(
+                            color = Color.Black.copy(alpha = 0.85f),
+                            topLeft = Offset(notchX, topY - 0.5f),
+                            size = Size(notchWidth, trackHeight + 1f)
+                        )
+                    }
+                }
+            }
+
+            // Thumb
+            if (durationMs > 0L) {
+                val thumbX = trackStart + (trackWidth * progressFraction)
+                val thumbR = thumbRadiusDp.toPx()
+                if (isScrubbing) {
+                    drawCircle(
+                        color = primaryColor.copy(alpha = 0.30f),
+                        radius = thumbR + 4.dp.toPx(),
+                        center = Offset(thumbX, centerY)
+                    )
+                }
+                drawCircle(
+                    color = primaryColor,
+                    radius = thumbR,
+                    center = Offset(thumbX, centerY)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun StoryboardScrubPreviewCard(
+    hud: HorizontalScrubHud,
+    durationMs: Long,
+    isCompactHeight: Boolean,
+    showDeltaBadge: Boolean
+) {
+    val cardWidth = if (hud.storyboardFrame != null) {
+        if (isCompactHeight) 132.dp else 156.dp
+    } else {
+        148.dp
+    }
+    Column(
+        modifier = Modifier
+            .width(cardWidth)
+            .clip(RoundedCornerShape(10.dp))
+            .background(Color.Black.copy(alpha = 0.86f))
+            .border(1.dp, Color.White.copy(alpha = 0.24f), RoundedCornerShape(10.dp))
+            .padding(6.dp)
+            .testTag("player_scrub_preview_card"),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(4.dp)
+    ) {
+        hud.storyboardFrame?.let { frame ->
+            StoryboardSpriteThumbnail(
+                frame = frame,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .aspectRatio((frame.width.toFloat() / frame.height.coerceAtLeast(1).toFloat()).coerceIn(0.5f, 2.5f))
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(Color.White.copy(alpha = 0.08f))
+            )
+        }
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Text(
+                text = formatPlayerTime(hud.targetPositionMs),
+                color = Color.White,
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1
+            )
+            if (showDeltaBadge && abs(hud.deltaMs) >= 1_000L) {
+                Text(
+                    text = PlayerGestureMath.formatSignedDeltaLabel(hud.deltaMs),
+                    color = MaterialTheme.colorScheme.primary,
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1
+                )
+            } else if (durationMs > 0L) {
+                Text(
+                    text = "/ ${formatPlayerTime(durationMs)}",
+                    color = Color.White.copy(alpha = 0.65f),
+                    style = MaterialTheme.typography.labelSmall,
+                    maxLines = 1
+                )
+            }
+        }
+        if (!hud.chapterTitle.isNullOrBlank()) {
+            Text(
+                text = hud.chapterTitle,
+                color = Color.White.copy(alpha = 0.86f),
+                style = MaterialTheme.typography.labelSmall,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                textAlign = TextAlign.Center
+            )
+        }
+    }
+}
+
+@Composable
+private fun StoryboardSpriteThumbnail(
+    frame: StoryboardFrame,
+    modifier: Modifier = Modifier
+) {
+    val context = LocalContext.current
+    var sheetBitmap by remember(frame.url) { mutableStateOf<ImageBitmap?>(null) }
+
+    LaunchedEffect(frame.url) {
+        val loader = context.imageLoader
+        val loaded = withContext(Dispatchers.IO) {
+            runCatching {
+                val request = ImageRequest.Builder(context)
+                    .data(frame.url)
+                    .allowHardware(false)
+                    .build()
+                val result = loader.execute(request) as? SuccessResult
+                (result?.drawable as? BitmapDrawable)?.bitmap?.asImageBitmap()
+            }.getOrNull()
+        }
+        sheetBitmap = loaded
+    }
+
+    Canvas(modifier = modifier) {
+        val bmp = sheetBitmap ?: return@Canvas
+        val cols = frame.cols.coerceAtLeast(1)
+        val rows = frame.rows.coerceAtLeast(1)
+        val tileW = (bmp.width / cols).coerceAtLeast(1)
+        val tileH = (bmp.height / rows).coerceAtLeast(1)
+        val srcX = (frame.col.coerceIn(0, cols - 1) * tileW).coerceIn(0, (bmp.width - tileW).coerceAtLeast(0))
+        val srcY = (frame.row.coerceIn(0, rows - 1) * tileH).coerceIn(0, (bmp.height - tileH).coerceAtLeast(0))
+        drawImage(
+            image = bmp,
+            srcOffset = IntOffset(srcX, srcY),
+            srcSize = IntSize(tileW, tileH),
+            dstSize = IntSize(size.width.roundToInt().coerceAtLeast(1), size.height.roundToInt().coerceAtLeast(1))
+        )
     }
 }
 

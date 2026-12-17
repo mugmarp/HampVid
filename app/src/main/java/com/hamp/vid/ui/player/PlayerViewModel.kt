@@ -39,6 +39,7 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlin.math.roundToLong
 import okhttp3.OkHttpClient
 
 data class QueuedVideoItem(
@@ -101,7 +102,8 @@ data class PlayerUiState(
     val autoEnterPipEnabled: Boolean = true,
     val loopQueue: Boolean = false,
     val playedSessionVideoIds: Set<String> = emptySet(),
-    val playbackSessionNonce: Int = 0
+    val playbackSessionNonce: Int = 0,
+    val historyResumedFromMs: Long? = null
 ) {
     val activeSource: PlaybackSource? get() = allCandidates.getOrNull(candidateIndex)
     val hasPrevious: Boolean
@@ -296,8 +298,14 @@ class PlayerViewModel(
     private var commentsLoadMoreJob: Job? = null
     private var watchNextJob: Job? = null
     private var captionJob: Job? = null
+    private var historyLookupJob: Job? = null
     private var lastExpiryRecoveryAt = 0L
     private var lastHistorySavedPositionMs = -1L
+    private var latestPlaybackPosMs: Long = 0L
+    private var latestPlaybackDurMs: Long = 0L
+    private var pendingHistoryProgress: Float? = null
+    private var skipHistoryResumeForSession: Boolean = false
+    private val prefetchedVideoIds = HashSet<String>()
     private var stallLoweredCeiling: Int? = null
     private var stalledOffAdaptive: Boolean = false
     private var pendingManualQualityHeight: Int? = null
@@ -429,6 +437,7 @@ class PlayerViewModel(
                 }
             }
         }
+        startHistoryLookup(activeVideoId)
         if (!initialTitle.isNullOrBlank()) {
             viewModelScope.launch {
                 libraryRepository.recordHistory(
@@ -456,6 +465,44 @@ class PlayerViewModel(
                 loadWatchNextInternal(targetId)
             }
         }
+    }
+
+    private fun startHistoryLookup(targetId: String) {
+        historyLookupJob?.cancel()
+        pendingHistoryProgress = null
+        skipHistoryResumeForSession = false
+        if (targetId.isBlank()) return
+        historyLookupJob = viewModelScope.launch {
+            val entry = runCatching { libraryRepository.getHistoryEntry(targetId) }.getOrNull()
+            if (targetId == activeVideoId) {
+                pendingHistoryProgress = entry?.progress
+            }
+        }
+    }
+
+    fun resolveHistoryResumePositionMs(durationMs: Long): Long? {
+        if (skipHistoryResumeForSession || durationMs < 20_000L) return null
+        val progress = pendingHistoryProgress?.takeIf { it.isFinite() } ?: return null
+        if (progress < 0.03f || progress >= 0.92f) return null
+        val targetMs = (durationMs.toDouble() * progress.toDouble()).roundToLong()
+        if (targetMs < 8_000L || (durationMs - targetMs) < 10_000L) return null
+        return targetMs
+    }
+
+    fun markHistoryResumed(positionMs: Long) {
+        pendingHistoryProgress = null
+        skipHistoryResumeForSession = true
+        _uiState.update { it.copy(historyResumedFromMs = positionMs.takeIf { p -> p > 0L }) }
+    }
+
+    fun clearHistoryResumedBanner() {
+        _uiState.update { if (it.historyResumedFromMs == null) it else it.copy(historyResumedFromMs = null) }
+    }
+
+    fun prepareExplicitRestart() {
+        pendingHistoryProgress = null
+        skipHistoryResumeForSession = true
+        _uiState.update { if (it.historyResumedFromMs == null) it else it.copy(historyResumedFromMs = null) }
     }
 
     private suspend fun hydratePlaylistQueue(
@@ -586,9 +633,14 @@ class PlayerViewModel(
     fun playRelatedVideo(video: LiveVideo) {
         val cur = _uiState.value
         if (video.id == cur.videoId) return
-        val nextExplicit = cur.queue.getOrNull(cur.queueIndex + 1)
-        if (nextExplicit?.videoId == video.id) {
-            switchToQueueItem(nextExplicit, cur.queue, cur.queueIndex + 1)
+        val existingIdx = cur.queue.indexOfFirst { it.videoId == video.id }
+        if (existingIdx >= 0) {
+            switchToQueueItem(
+                target = cur.queue[existingIdx],
+                nextQueue = cur.queue,
+                nextIndex = existingIdx,
+                clearPlaylist = false
+            )
             return
         }
         val item = QueuedVideoItem(
@@ -610,12 +662,12 @@ class PlayerViewModel(
             )
         }
         val safeEnd = (cur.queueIndex + 1).coerceAtMost(baseQueue.size)
-        val updatedQueue = baseQueue.take(safeEnd) + item
+        val updatedQueue = baseQueue.take(safeEnd) + item + baseQueue.drop(safeEnd)
         switchToQueueItem(
             target = item,
             nextQueue = updatedQueue,
             nextIndex = safeEnd,
-            clearPlaylist = cur.playlistId != null
+            clearPlaylist = false
         )
     }
 
@@ -649,6 +701,9 @@ class PlayerViewModel(
     fun playCurrentOnline() {
         val cur = _uiState.value
         if (!cur.offlineOnly) return
+        if (latestPlaybackDurMs > 0L && latestPlaybackPosMs >= 1_000L) {
+            flushProgress(latestPlaybackPosMs, latestPlaybackDurMs)
+        }
         detailsJob?.cancel()
         relatedJob?.cancel()
         commentsJob?.cancel()
@@ -662,6 +717,8 @@ class PlayerViewModel(
         savedPositionMs = 0L
         savedAutoPlay = true
         lastHistorySavedPositionMs = -1L
+        latestPlaybackPosMs = 0L
+        latestPlaybackDurMs = 0L
         lastExpiryRecoveryAt = 0L
         stallLoweredCeiling = null
         stalledOffAdaptive = false
@@ -670,6 +727,7 @@ class PlayerViewModel(
         manualQualityLockStallCount = 0
         lastStallStepAtMs = Long.MIN_VALUE
         triedCandidateIndices.clear()
+        startHistoryLookup(targetId)
 
         val updatedQueue = cur.queue.mapIndexed { idx, item ->
             if (idx == cur.queueIndex && item.videoId == targetId) item.copy(localUri = null) else item
@@ -707,7 +765,8 @@ class PlayerViewModel(
                 commentsLoadingMore = false,
                 commentsPageError = null,
                 queue = updatedQueue,
-                playbackSessionNonce = stateNow.playbackSessionNonce + 1
+                playbackSessionNonce = stateNow.playbackSessionNonce + 1,
+                historyResumedFromMs = null
             )
         }
         detailsJob = viewModelScope.launch {
@@ -724,6 +783,9 @@ class PlayerViewModel(
         nextIndex: Int,
         clearPlaylist: Boolean = false
     ) {
+        if (latestPlaybackDurMs > 0L && latestPlaybackPosMs >= 1_000L) {
+            flushProgress(latestPlaybackPosMs, latestPlaybackDurMs)
+        }
         detailsJob?.cancel()
         relatedJob?.cancel()
         commentsJob?.cancel()
@@ -741,6 +803,8 @@ class PlayerViewModel(
         savedPositionMs = 0L
         savedAutoPlay = true
         lastHistorySavedPositionMs = -1L
+        latestPlaybackPosMs = 0L
+        latestPlaybackDurMs = 0L
         lastExpiryRecoveryAt = 0L
         stallLoweredCeiling = null
         stalledOffAdaptive = false
@@ -749,6 +813,7 @@ class PlayerViewModel(
         manualQualityLockStallCount = 0
         lastStallStepAtMs = Long.MIN_VALUE
         triedCandidateIndices.clear()
+        startHistoryLookup(targetId)
 
         val displayTitle = target.title.takeIf { it.isNotBlank() }
             ?: if (nextOfflineOnly) "Offline Video" else "Loading video…"
@@ -802,7 +867,8 @@ class PlayerViewModel(
                 queue = nextQueue,
                 queueIndex = nextIndex,
                 playedSessionVideoIds = cur.playedSessionVideoIds + targetId,
-                playbackSessionNonce = cur.playbackSessionNonce + 1
+                playbackSessionNonce = cur.playbackSessionNonce + 1,
+                historyResumedFromMs = null
             )
         }
 
@@ -902,13 +968,20 @@ class PlayerViewModel(
         }
     }
 
-    fun retryDetails(force: Boolean = true) {
+    fun retryDetails(force: Boolean = true, preserveQuality: Boolean = false) {
         if (activeOfflineOnly) return
         if (!force && detailsJob?.isActive == true) return
         val targetId = activeVideoId
+        val preservedHeight = if (preserveQuality) {
+            _uiState.value.selectedQualityHeight ?: pendingManualQualityHeight
+        } else {
+            null
+        }
         stallLoweredCeiling = null
         stalledOffAdaptive = false
-        if (force) {
+        if (preserveQuality) {
+            pendingManualQualityHeight = preservedHeight
+        } else if (force) {
             pendingManualQualityHeight = null
         }
         manualCandidatePinActive = false
@@ -918,8 +991,8 @@ class PlayerViewModel(
         _uiState.update {
             it.copy(
                 candidateIndex = 0,
-                selectedQualityHeight = null,
-                autoMaxHeightCeiling = initialAutoCeiling(),
+                selectedQualityHeight = preservedHeight,
+                autoMaxHeightCeiling = if (preservedHeight == null) initialAutoCeiling() else null,
                 maxAudioBitrateBps = networkProfile.maxAudioBitrateBps,
                 activeTrackHeight = null,
                 availableAdaptiveHeights = emptyList(),
@@ -928,7 +1001,7 @@ class PlayerViewModel(
         }
         detailsJob?.cancel()
         detailsJob = viewModelScope.launch {
-            loadDetailsInternal(targetId)
+            loadDetailsInternal(targetId, forceRefresh = force)
         }
         val curState = _uiState.value
         val shouldRetryRelated = curState.relatedVideos.isEmpty() && curState.relatedError != null
@@ -1065,7 +1138,13 @@ class PlayerViewModel(
     }
 
     fun onAvailableVideoTracksChanged(heights: List<Int>) {
-        val sorted = heights.filter { it > 0 }.distinct().sortedDescending()
+        val rawSources = _uiState.value.details?.nativePlaybackCandidates.orEmpty()
+        val sorted = heights.filter { it > 0 }.map { h ->
+            val matched = rawSources.firstOrNull {
+                it.height == h && it.width != null && it.width in 1 until h
+            }
+            MediaSelection.effectiveResolutionTier(matched?.width, h) ?: h
+        }.distinct().sortedDescending()
         _uiState.update { cur ->
             val selected = cur.selectedQualityHeight
             val wasAlreadyKnownSupported = selected != null && selected in cur.availableAdaptiveHeights
@@ -1225,20 +1304,30 @@ class PlayerViewModel(
                 .filter { it > 0 }
                 .distinct()
                 .sortedDescending()
+            val rawSources = state.details?.nativePlaybackCandidates.orEmpty()
+            val normalizedAvailableAdaptive = if (rawSources.isNotEmpty() && state.availableAdaptiveHeights.isNotEmpty()) {
+                state.availableAdaptiveHeights.map { h ->
+                    val matched = rawSources.firstOrNull {
+                        it.height == h && it.width != null && it.width in 1 until h
+                    }
+                    MediaSelection.effectiveResolutionTier(matched?.width, h) ?: h
+                }.distinct().sortedDescending()
+            } else {
+                state.availableAdaptiveHeights
+            }
             val dashExplicitlyHasNoSupportedMatch = active.contentType == ContentType.DASH &&
                 manifestHeights.isNotEmpty() &&
-                state.availableAdaptiveHeights.isNotEmpty() &&
-                manifestHeights.none { it in state.availableAdaptiveHeights }
+                normalizedAvailableAdaptive.isNotEmpty() &&
+                manifestHeights.none { it in normalizedAvailableAdaptive }
             val rawHeights = if (active.contentType == ContentType.DASH && manifestHeights.isNotEmpty()) {
-                if (state.availableAdaptiveHeights.isNotEmpty()) {
-                    manifestHeights.filter { it in state.availableAdaptiveHeights }
+                if (normalizedAvailableAdaptive.isNotEmpty()) {
+                    manifestHeights.filter { it in normalizedAvailableAdaptive }
                 } else {
                     manifestHeights
                 }
             } else {
-                state.availableAdaptiveHeights.ifEmpty { optionHeights }
+                normalizedAvailableAdaptive.ifEmpty { optionHeights }
             }
-            val rawSources = state.details?.nativePlaybackCandidates.orEmpty()
             val availableHeights = if (rawSources.isNotEmpty() && rawHeights.isNotEmpty()) {
                 rawHeights.map { h ->
                     val matched = rawSources.firstOrNull {
@@ -1346,11 +1435,25 @@ class PlayerViewModel(
 
     fun onPlaybackFailed(errorMessage: String?): Boolean {
         val state = _uiState.value
+        val current = state.activeSource
+        val now = clockMs()
+        val looksExpiredError = errorMessage?.contains("403") == true ||
+            errorMessage?.contains("410") == true ||
+            errorMessage?.contains("expired", ignoreCase = true) == true
+        val shouldRefreshBeforeFallback = !state.offlineOnly &&
+            current != null &&
+            now - lastExpiryRecoveryAt >= 30_000L &&
+            (!MediaSelection.isFreshRemoteSource(current, now) || (latestPlaybackPosMs > 15_000L && looksExpiredError))
+        if (shouldRefreshBeforeFallback) {
+            lastExpiryRecoveryAt = now
+            retryDetails(force = true, preserveQuality = true)
+            return true
+        }
         triedCandidateIndices.add(state.candidateIndex)
         val failingHeight = state.activeSource?.height
         val nextIndex = state.allCandidates.withIndex()
             .filter { (idx, candidate) ->
-                val freshOrLocal = candidate.uri.startsWith("file:///") || MediaSelection.isFreshRemoteSource(candidate)
+                val freshOrLocal = candidate.uri.startsWith("file:///") || MediaSelection.isFreshRemoteSource(candidate, now)
                 if (idx in triedCandidateIndices || !freshOrLocal) return@filter false
                 if (failingHeight != null && failingHeight <= 480) {
                     val h = candidate.height
@@ -1396,11 +1499,9 @@ class PlayerViewModel(
             }
             return true
         }
-        val current = state.activeSource
-        val now = clockMs()
         if (!state.offlineOnly && current != null && now - lastExpiryRecoveryAt >= 30_000L) {
             lastExpiryRecoveryAt = now
-            retryDetails()
+            retryDetails(force = true)
             return true
         }
         _uiState.update {
@@ -1575,16 +1676,59 @@ class PlayerViewModel(
 
     fun recordProgress(positionMs: Long, durationMs: Long) {
         if (durationMs <= 0L) return
-        if (lastHistorySavedPositionMs >= 0L && kotlin.math.abs(positionMs - lastHistorySavedPositionMs) < 10_000L) {
+        val clampedPos = positionMs.coerceIn(0L, durationMs)
+        latestPlaybackPosMs = clampedPos
+        latestPlaybackDurMs = durationMs
+        if (lastHistorySavedPositionMs >= 0L && kotlin.math.abs(clampedPos - lastHistorySavedPositionMs) < 10_000L) {
             return
         }
-        lastHistorySavedPositionMs = positionMs
+        lastHistorySavedPositionMs = clampedPos
         val state = _uiState.value
         val targetId = state.videoId
         val meta = LocalVideoMetadata(state.title, state.channel, state.thumbnail)
-        val fraction = (positionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
+        val fraction = (clampedPos.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
         viewModelScope.launch {
             libraryRepository.recordHistory(targetId, meta, fraction)
+        }
+    }
+
+    fun flushProgress(positionMs: Long, durationMs: Long) {
+        if (durationMs <= 0L) return
+        val clampedPos = positionMs.coerceIn(0L, durationMs)
+        latestPlaybackPosMs = clampedPos
+        latestPlaybackDurMs = durationMs
+        val state = _uiState.value
+        if (state.title.isBlank() ||
+            state.title == "Loading video…" ||
+            state.title == "Offline Video" ||
+            state.title.startsWith("Video ")
+        ) {
+            return
+        }
+        if (lastHistorySavedPositionMs >= 0L && kotlin.math.abs(clampedPos - lastHistorySavedPositionMs) < 1_000L) {
+            return
+        }
+        lastHistorySavedPositionMs = clampedPos
+        val targetId = state.videoId
+        val meta = LocalVideoMetadata(state.title, state.channel, state.thumbnail)
+        val fraction = (clampedPos.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
+        viewModelScope.launch {
+            libraryRepository.recordHistory(targetId, meta, fraction)
+        }
+    }
+
+    fun maybePrefetchNext(positionMs: Long, durationMs: Long) {
+        if (durationMs <= 0L) return
+        val state = _uiState.value
+        if (state.offlineOnly) return
+        val nextItem = state.nextQueueItem ?: return
+        if (!nextItem.localUri.isNullOrBlank()) return
+        val remainingMs = durationMs - positionMs
+        val fraction = positionMs.toFloat() / durationMs.toFloat()
+        if (fraction < 0.75f && remainingMs > 25_000L) return
+        if (!prefetchedVideoIds.add(nextItem.videoId)) return
+        viewModelScope.launch {
+            youTubeRepository.prefetchYouTubeVideo(nextItem.videoId)
         }
     }
 
@@ -1731,7 +1875,7 @@ class PlayerViewModel(
         _uiState.update { it.copy(feedbackMessage = null) }
     }
 
-    private suspend fun loadDetailsInternal(targetVideoId: String) {
+    private suspend fun loadDetailsInternal(targetVideoId: String, forceRefresh: Boolean = false) {
         if (!Regex("^[\\w-]{6,20}$").matches(targetVideoId)) {
             if (targetVideoId == activeVideoId) {
                 _uiState.update { it.copy(detailsLoading = false, detailsError = "This video link is invalid.") }
@@ -1742,7 +1886,11 @@ class PlayerViewModel(
             if (cur.videoId != targetVideoId) cur else cur.copy(detailsLoading = true, detailsError = null)
         }
         runCatching {
-            val details = youTubeRepository.fetchYouTubeVideo(targetVideoId, ResolutionPurpose.PLAYBACK)
+            val details = youTubeRepository.fetchYouTubeVideo(
+                id = targetVideoId,
+                purpose = ResolutionPurpose.PLAYBACK,
+                forceRefresh = forceRefresh
+            )
             val candidates = MediaSelection.selectPlaybackCandidates(
                 sources = details.nativePlaybackCandidates,
                 preferSafeAvc = preferSafeAvc,
@@ -1760,6 +1908,8 @@ class PlayerViewModel(
             }
             details to candidates
         }.onSuccess { (details, candidates) ->
+            if (targetVideoId != activeVideoId) return@onSuccess
+            withTimeoutOrNull(150L) { historyLookupJob?.join() }
             if (targetVideoId != activeVideoId) return@onSuccess
             val combined = offlineCandidatesFor(activeLocalUri) + candidates
             val desiredHeight = pendingManualQualityHeight

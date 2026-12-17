@@ -104,6 +104,80 @@ data class LiveVideo(
     val duration: String? = null
 )
 
+data class StoryboardLevel(
+    val urlTemplate: String,
+    val width: Int,
+    val height: Int,
+    val count: Int,
+    val cols: Int,
+    val rows: Int,
+    val intervalMs: Long,
+    val sheetNameTemplate: String,
+    val sigh: String
+)
+
+data class StoryboardFrame(
+    val url: String,
+    val row: Int,
+    val col: Int,
+    val cols: Int,
+    val rows: Int,
+    val width: Int,
+    val height: Int
+)
+
+data class StoryboardSpec(
+    val levels: List<StoryboardLevel>
+) {
+    fun preferredLevel(): StoryboardLevel? {
+        return levels.lastOrNull {
+            it.width in 100..260 && it.height > 0 && it.cols > 0 && it.rows > 0 && it.count > 0 && it.intervalMs > 0L
+        } ?: levels.lastOrNull {
+            it.width > 0 && it.height > 0 && it.cols > 0 && it.rows > 0 && it.count > 0 && it.intervalMs > 0L
+        }
+    }
+
+    fun resolveFrameForPosition(positionMs: Long): StoryboardFrame? {
+        val level = preferredLevel() ?: return null
+        val levelIndex = levels.indexOf(level).coerceAtLeast(0)
+        val frameIdx = (positionMs.coerceAtLeast(0L) / level.intervalMs)
+            .toInt()
+            .coerceIn(0, (level.count - 1).coerceAtLeast(0))
+        val framesPerSheet = (level.cols * level.rows).coerceAtLeast(1)
+        val sheetIdx = frameIdx / framesPerSheet
+        val inSheetIdx = frameIdx % framesPerSheet
+        val row = inSheetIdx / level.cols
+        val col = inSheetIdx % level.cols
+        val sheetName = level.sheetNameTemplate
+            .replace("\$M", sheetIdx.toString())
+            .ifBlank { "M$sheetIdx" }
+        val base = level.urlTemplate
+            .replace("\$L", levelIndex.toString())
+            .replace("\$N", sheetName)
+        val finalUrl = if (level.sigh.isNotBlank()) {
+            val encodedSigh = java.net.URLEncoder.encode(level.sigh, "UTF-8")
+            val sep = if (base.contains('?')) '&' else '?'
+            "$base${sep}sigh=$encodedSigh"
+        } else {
+            base
+        }
+        return StoryboardFrame(
+            url = finalUrl,
+            row = row,
+            col = col,
+            cols = level.cols,
+            rows = level.rows,
+            width = level.width,
+            height = level.height
+        )
+    }
+}
+
+data class VideoChapter(
+    val title: String,
+    val startMs: Long
+)
+
 data class LiveVideoDetails(
     val id: String,
     val title: String,
@@ -121,7 +195,9 @@ data class LiveVideoDetails(
     val captionTracks: List<CaptionTrack>,
     val livestream: Boolean,
     val liveState: LiveState,
-    val provider: String = "innertube-direct"
+    val provider: String = "innertube-direct",
+    val storyboardSpec: StoryboardSpec? = null,
+    val chapters: List<VideoChapter> = emptyList()
 )
 
 data class LiveComment(
@@ -157,7 +233,77 @@ data class DownloadSourceSelection(
 
 object MediaSelection {
     private val BYTE_RANGE_REGEX = Regex("""^\d+-\d+$""")
+    private val MPD_REPRESENTATION_REGEX = Regex("""<Representation\b([^>]*)>""")
+    private val MPD_WIDTH_REGEX = Regex("""\bwidth="(\d+)"""")
     private val MPD_HEIGHT_REGEX = Regex("""\bheight="(\d+)"""")
+    private val CHAPTER_LINE_REGEX = Regex(
+        """^\s*(?:\[)?(?:(\d{1,2}):)?(\d{1,2}):(\d{2})(?:\])?\s*[-–—:|•]?\s*(.+?)\s*$"""
+    )
+
+    fun parseStoryboardSpec(spec: String?, durationMs: Long = 0L): StoryboardSpec? {
+        val raw = spec?.trim()?.takeIf { it.isNotBlank() } ?: return null
+        val parts = raw.split('|')
+        if (parts.size < 2) return null
+        val urlTemplate = parts[0].trim()
+        if (!urlTemplate.startsWith("https://")) return null
+        val levels = parts.drop(1).mapNotNull { entry ->
+            val fields = entry.split('#')
+            if (fields.size < 7) return@mapNotNull null
+            val width = fields[0].toIntOrNull()?.takeIf { it > 0 } ?: return@mapNotNull null
+            val height = fields[1].toIntOrNull()?.takeIf { it > 0 } ?: return@mapNotNull null
+            val count = fields[2].toIntOrNull()?.takeIf { it > 0 } ?: return@mapNotNull null
+            val cols = fields[3].toIntOrNull()?.takeIf { it > 0 } ?: return@mapNotNull null
+            val rows = fields[4].toIntOrNull()?.takeIf { it > 0 } ?: return@mapNotNull null
+            val rawInterval = fields[5].toLongOrNull() ?: 0L
+            val intervalMs = when {
+                rawInterval > 0L -> rawInterval
+                durationMs > 0L && count > 0 -> (durationMs / count).coerceAtLeast(1_000L)
+                else -> return@mapNotNull null
+            }
+            val sheetName = fields[6].trim()
+            val sigh = fields.getOrNull(7)?.trim().orEmpty()
+            StoryboardLevel(
+                urlTemplate = urlTemplate,
+                width = width,
+                height = height,
+                count = count,
+                cols = cols,
+                rows = rows,
+                intervalMs = intervalMs,
+                sheetNameTemplate = sheetName,
+                sigh = sigh
+            )
+        }
+        return if (levels.isNotEmpty()) StoryboardSpec(levels) else null
+    }
+
+    fun parseChaptersFromDescription(description: String?, durationMs: Long = 0L): List<VideoChapter> {
+        if (description.isNullOrBlank()) return emptyList()
+        val parsed = mutableListOf<VideoChapter>()
+        var lastStartMs = -1L
+        for (line in description.lineSequence()) {
+            val match = CHAPTER_LINE_REGEX.matchEntire(line) ?: continue
+            val hours = match.groupValues[1].toLongOrNull() ?: 0L
+            val mins = match.groupValues[2].toLongOrNull() ?: continue
+            val secs = match.groupValues[3].toLongOrNull() ?: continue
+            if (secs >= 60L || (hours > 0L && mins >= 60L)) continue
+            val title = match.groupValues[4].trim().trimStart('-', '–', '—', ':', '|', ' ')
+            if (title.isBlank()) continue
+            val startMs = ((hours * 3600L) + (mins * 60L) + secs) * 1000L
+            if (durationMs > 0L && startMs >= durationMs) continue
+            if (startMs < lastStartMs) continue
+            if (startMs == lastStartMs && parsed.isNotEmpty()) continue
+            lastStartMs = startMs
+            parsed.add(VideoChapter(title = title, startMs = startMs))
+        }
+        return if (parsed.size >= 2) parsed else emptyList()
+    }
+
+    fun chapterAt(chapters: List<VideoChapter>, positionMs: Long): VideoChapter? {
+        if (chapters.isEmpty()) return null
+        val target = positionMs.coerceAtLeast(0L)
+        return chapters.lastOrNull { it.startMs <= target } ?: chapters.firstOrNull()
+    }
 
     fun isFreshRemoteSource(source: PlaybackSource, now: Long = System.currentTimeMillis()): Boolean {
         return try {
@@ -316,10 +462,29 @@ object MediaSelection {
             it.container == MediaContainer.WEBM && (codecFamily(it) == "opus" || it.codecs.isEmpty())
         }
 
+        val maxAvcTier = mp4AvcVideos.maxOfOrNull {
+            effectiveResolutionTier(it.width, it.height) ?: (it.height ?: 0)
+        } ?: 0
+        val maxVp9Tier = webmVp9Videos.maxOfOrNull {
+            effectiveResolutionTier(it.width, it.height) ?: (it.height ?: 0)
+        } ?: 0
+        val avcDistinctTiers = mp4AvcVideos.distinctBy {
+            effectiveResolutionTier(it.width, it.height) ?: it.height
+        }.size
+        val vp9DistinctTiers = webmVp9Videos.distinctBy {
+            effectiveResolutionTier(it.width, it.height) ?: it.height
+        }.size
+        val preferVp9ForHigherResolution = !preferSafeAvc &&
+            vp9DistinctTiers >= 2 &&
+            webmOpusAudios.isNotEmpty() &&
+            maxVp9Tier > maxAvcTier
+
         val (selectedVideosRaw, selectedAudiosRaw, videoMime, audioMime) = when {
-            mp4AvcVideos.distinctBy { it.height }.size >= 2 && mp4AacAudios.isNotEmpty() ->
+            preferVp9ForHigherResolution ->
+                listOf(webmVp9Videos, webmOpusAudios, "video/webm", "audio/webm")
+            avcDistinctTiers >= 2 && mp4AacAudios.isNotEmpty() ->
                 listOf(mp4AvcVideos, mp4AacAudios, "video/mp4", "audio/mp4")
-            webmVp9Videos.distinctBy { it.height }.size >= 2 && webmOpusAudios.isNotEmpty() ->
+            vp9DistinctTiers >= 2 && webmOpusAudios.isNotEmpty() ->
                 listOf(webmVp9Videos, webmOpusAudios, "video/webm", "audio/webm")
             mp4AvcVideos.isNotEmpty() && mp4AacAudios.isNotEmpty() ->
                 listOf(mp4AvcVideos, mp4AacAudios, "video/mp4", "audio/mp4")
@@ -559,12 +724,13 @@ object MediaSelection {
         preferSafeAvc: Boolean
     ): List<PlaybackSource> {
         val bounded = if (preferSafeAvc) {
-            videos.filter { (it.height ?: 0) <= 1080 }.ifEmpty { videos }
+            videos.filter { (effectiveResolutionTier(it.width, it.height) ?: it.height ?: 0) <= 1080 }
+                .ifEmpty { videos }
         } else {
             videos
         }
         return bounded
-            .groupBy { it.height ?: 0 }
+            .groupBy { effectiveResolutionTier(it.width, it.height) ?: it.height ?: 0 }
             .values
             .map { group ->
                 group.sortedWith(
@@ -573,7 +739,7 @@ object MediaSelection {
                     }.thenByDescending { it.bitrate ?: 0L }
                 ).first()
             }
-            .sortedByDescending { it.height ?: 0 }
+            .sortedByDescending { effectiveResolutionTier(it.width, it.height) ?: it.height ?: 0 }
     }
 
     fun dashManifestHeights(dashManifestXml: String?): List<Int> {
@@ -583,8 +749,17 @@ object MediaSelection {
             .substringBefore("</AdaptationSet>", missingDelimiterValue = "")
         val scanTarget = videoBlock.ifBlank { dashManifestXml }
         val heights = LinkedHashSet<Int>()
-        for (match in MPD_HEIGHT_REGEX.findAll(scanTarget)) {
-            match.groupValues.getOrNull(1)?.toIntOrNull()?.takeIf { it > 0 }?.let(heights::add)
+        for (repMatch in MPD_REPRESENTATION_REGEX.findAll(scanTarget)) {
+            val attrs = repMatch.groupValues.getOrNull(1).orEmpty()
+            val w = MPD_WIDTH_REGEX.find(attrs)?.groupValues?.getOrNull(1)?.toIntOrNull()
+            val h = MPD_HEIGHT_REGEX.find(attrs)?.groupValues?.getOrNull(1)?.toIntOrNull()
+            val tier = effectiveResolutionTier(w, h) ?: h
+            if (tier != null && tier > 0) heights.add(tier)
+        }
+        if (heights.isEmpty()) {
+            for (match in MPD_HEIGHT_REGEX.findAll(scanTarget)) {
+                match.groupValues.getOrNull(1)?.toIntOrNull()?.takeIf { it > 0 }?.let(heights::add)
+            }
         }
         return heights.sortedDescending()
     }
@@ -635,31 +810,38 @@ object MediaSelection {
             val matchingResolutions = selectDashVideoRepresentations(matchingVideos, preferSafeAvc)
                 .let { reps ->
                     if (manifestHeights.isNotEmpty()) {
-                        reps.filter { (it.height ?: 0) in manifestHeights }.ifEmpty { reps }
+                        reps.filter {
+                            val tier = effectiveResolutionTier(it.width, it.height) ?: it.height ?: 0
+                            tier in manifestHeights || (it.height ?: 0) in manifestHeights
+                        }.ifEmpty { reps }
                     } else {
                         reps
                     }
                 }
                 .let { reps ->
                     if (supportedHeights.isNotEmpty()) {
-                        reps.filter { (it.height ?: 0) in supportedHeights }.ifEmpty { reps }
+                        reps.filter {
+                            val tier = effectiveResolutionTier(it.width, it.height) ?: it.height ?: 0
+                            tier in supportedHeights || (it.height ?: 0) in supportedHeights
+                        }.ifEmpty { reps }
                     } else {
                         reps
                     }
                 }
 
             matchingResolutions.forEach { src ->
-                val h = src.height ?: return@forEach
+                val rawH = src.height ?: return@forEach
+                val tier = effectiveResolutionTier(src.width, rawH) ?: rawH
                 val fpsPart = src.fps?.takeIf { it > 30 }?.let { " · ${it}fps" }.orEmpty()
                 val brPart = formatBitrateLabel(src.bitrate)?.let { " · $it" }.orEmpty()
-                val label = src.qualityLabel.ifBlank { "${h}p" }
+                val label = src.qualityLabel.ifBlank { "${tier}p" }
                 options.add(
                     QualityOption(
-                        id = "dash_${h}_${src.formatId ?: label}",
+                        id = "dash_${tier}_${src.formatId ?: label}",
                         label = label,
                         subtitle = "${formatCodecBadge(src)}$fpsPart$brPart",
                         candidateIndex = dashIdx,
-                        targetHeight = h,
+                        targetHeight = tier,
                         isAuto = false
                     )
                 )

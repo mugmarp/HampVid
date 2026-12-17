@@ -8,9 +8,11 @@ import org.junit.Test
 class PlayerGestureUtilsTest {
 
     @Test
-    fun `resolveTapZone splits left center and right zones cleanly`() {
+    fun `resolveTapZone splits outer double-tap thirds and center zone cleanly`() {
         assertEquals(PlayerTapZone.LEFT, PlayerGestureMath.resolveTapZone(100f, 1000f))
+        assertEquals(PlayerTapZone.CENTER, PlayerGestureMath.resolveTapZone(350f, 1000f))
         assertEquals(PlayerTapZone.CENTER, PlayerGestureMath.resolveTapZone(500f, 1000f))
+        assertEquals(PlayerTapZone.CENTER, PlayerGestureMath.resolveTapZone(650f, 1000f))
         assertEquals(PlayerTapZone.RIGHT, PlayerGestureMath.resolveTapZone(850f, 1000f))
     }
 
@@ -111,5 +113,25 @@ class PlayerGestureUtilsTest {
         assertFalse(PlayerGestureMath.isPortraitVideo(1920, 1080))
         assertFalse(PlayerGestureMath.shouldLockPortraitForFullscreen(1920, 1080))
         assertEquals(16f / 9f, PlayerGestureMath.compactContainerAspectRatio(1920, 1080), 0.001f)
+    }
+
+    @Test
+    fun `horizontal seek drag guards, delta scaling, and seekbar X mapping work accurately`() {
+        assertFalse(PlayerGestureMath.canStartHorizontalSeekDrag(10f, 250f, 1000f, 500f, 30f, 80f))
+        assertFalse(PlayerGestureMath.canStartHorizontalSeekDrag(500f, 450f, 1000f, 500f, 30f, 80f))
+        assertTrue(PlayerGestureMath.canStartHorizontalSeekDrag(500f, 250f, 1000f, 500f, 30f, 80f))
+
+        // Short 60s video -> full width covers 60s (half width = +30s)
+        assertEquals(30_000L, PlayerGestureMath.computeHorizontalSeekDeltaMs(500f, 1000f, 60_000L))
+        // Long 2h video -> capped span at 300s (half width = +150s)
+        assertEquals(150_000L, PlayerGestureMath.computeHorizontalSeekDeltaMs(500f, 1000f, 7_200_000L))
+
+        assertEquals(0L, PlayerGestureMath.computeScrubPositionFromX(0f, 20f, 960f, 100_000L))
+        assertEquals(50_000L, PlayerGestureMath.computeScrubPositionFromX(500f, 20f, 960f, 100_000L))
+        assertEquals(100_000L, PlayerGestureMath.computeScrubPositionFromX(1000f, 20f, 960f, 100_000L))
+
+        assertEquals("+45s", PlayerGestureMath.formatSignedDeltaLabel(45_000L))
+        assertEquals("-1:15", PlayerGestureMath.formatSignedDeltaLabel(-75_000L))
+        assertEquals("0s", PlayerGestureMath.formatSignedDeltaLabel(400L))
     }
 }

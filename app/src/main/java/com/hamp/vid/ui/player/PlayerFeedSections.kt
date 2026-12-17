@@ -58,6 +58,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import com.hamp.vid.domain.LiveVideo
+import com.hamp.vid.domain.MediaSelection
 import com.hamp.vid.ui.theme.HampVidColors
 
 @Composable
@@ -240,7 +241,9 @@ internal fun LazyListScope.playerFeedDetailsItems(
     onOpenVideo: (LiveVideo) -> Unit,
     onPrevious: () -> Unit = {},
     onNext: () -> Unit = {},
-    onOpenQueue: () -> Unit = {}
+    onOpenQueue: () -> Unit = {},
+    currentPositionMs: Long = 0L,
+    onSeekToPosition: (Long) -> Unit = {}
 ) {
     if (state.queue.size > 1 || state.playlistName != null) {
         item(key = "queue_summary_card") {
@@ -397,6 +400,78 @@ internal fun LazyListScope.playerFeedDetailsItems(
                         modifier = Modifier.testTag("player_play_online_button")
                     ) {
                         Text("Play online")
+                    }
+                }
+            }
+        }
+    }
+
+    val chapters = state.details?.chapters.orEmpty()
+    if (chapters.size >= 2) {
+        item(key = "chapters_row") {
+            val activeChapter = MediaSelection.chapterAt(chapters, currentPositionMs)
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 12.dp)
+            ) {
+                Text(
+                    text = "Chapters",
+                    style = MaterialTheme.typography.titleSmall,
+                    color = MaterialTheme.colorScheme.onBackground,
+                    modifier = Modifier.padding(horizontal = 14.dp)
+                )
+                LazyRow(
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    items(chapters, key = { "chap_${it.startMs}_${it.title}" }) { chapter ->
+                        val isActive = activeChapter == chapter
+                        Box(
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable(role = Role.Button) { onSeekToPosition(chapter.startMs) }
+                                .testTag("player_chapter_chip_${chapter.startMs}"),
+                            contentAlignment = Alignment.CenterStart
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(
+                                        if (isActive) {
+                                            MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)
+                                        } else {
+                                            MaterialTheme.colorScheme.surface
+                                        }
+                                    )
+                                    .border(
+                                        1.dp,
+                                        if (isActive) {
+                                            MaterialTheme.colorScheme.primary
+                                        } else {
+                                            MaterialTheme.colorScheme.outlineVariant
+                                        },
+                                        RoundedCornerShape(10.dp)
+                                    )
+                                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Text(
+                                    text = formatPlayerTime(chapter.startMs),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                                Text(
+                                    text = chapter.title,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onBackground,
+                                    maxLines = 1
+                                )
+                            }
+                        }
                     }
                 }
             }

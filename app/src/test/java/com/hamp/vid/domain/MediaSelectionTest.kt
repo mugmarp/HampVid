@@ -976,5 +976,152 @@ class MediaSelectionTest {
         assertEquals(720, fast5g.initialMaxVideoHeight)
         assertEquals(1_200_000L, fast5g.estimatedBitrateBps)
     }
+
+    @Test
+    fun `parseStoryboardSpec resolves sheet URLs, row, col, and sigh parameters cleanly`() {
+        val spec = "https://i.ytimg.com/sb/vid123/storyboard3_L\$L/\$N.jpg?sqp=abc|48#27#100#10#10#0#default#sig0|160#90#60#5#5#2000#M\$M#sig2"
+        val parsed = MediaSelection.parseStoryboardSpec(spec, durationMs = 120_000L)
+        assertNotNull(parsed)
+        val level = parsed!!.preferredLevel()
+        assertNotNull(level)
+        assertEquals(160, level!!.width)
+        assertEquals(90, level.height)
+
+        // Frame 27 (54_000ms / 2000ms = 27) -> sheet 1 (25 per sheet), inSheet = 2 -> row 0, col 2
+        val frame = parsed.resolveFrameForPosition(54_000L)
+        assertNotNull(frame)
+        assertEquals(1, frame!!.url.substringAfter("M").substringBefore(".jpg").toInt())
+        assertTrue(frame.url.contains("storyboard3_L1/M1.jpg"))
+        assertTrue(frame.url.contains("sigh=sig2"))
+        assertEquals(0, frame.row)
+        assertEquals(2, frame.col)
+    }
+
+    @Test
+    fun `parseChaptersFromDescription parses timestamps and ignores single timestamps or out-of-range lines`() {
+        val desc = """
+            Check out the video below:
+            0:00 Intro & Setup
+            02:30 - Deep Dive Architecture
+            [1:05:10] Long Benchmark
+            2:00:00 Past End Time
+        """.trimIndent()
+
+        val chapters = MediaSelection.parseChaptersFromDescription(desc, durationMs = 4_200_000L)
+        assertEquals(3, chapters.size)
+        assertEquals("Intro & Setup", chapters[0].title)
+        assertEquals(0L, chapters[0].startMs)
+        assertEquals("Deep Dive Architecture", chapters[1].title)
+        assertEquals(150_000L, chapters[1].startMs)
+        assertEquals("Long Benchmark", chapters[2].title)
+        assertEquals(3_910_000L, chapters[2].startMs)
+
+        assertEquals("Deep Dive Architecture", MediaSelection.chapterAt(chapters, 180_000L)?.title)
+        assertTrue(MediaSelection.parseChaptersFromDescription("0:00 Only One Timestamp").isEmpty())
+    }
+
+    @Test
+    fun `buildDashAdaptiveSource upgrades to WebM VP9 when VP9 offers higher resolution than AVC`() {
+        val v1080Avc = src(
+            uri = "https://cdn.example.com/v1080.mp4",
+            type = ContentType.ADAPTIVE_VIDEO,
+            codecs = listOf("avc1.640028"),
+            height = 1080,
+            bitrate = 2_800_000L,
+            formatId = "137"
+        ).copy(width = 1920, initRange = "0-740", indexRange = "741-1200", approxDurationMs = 199_000L)
+        val v720Avc = src(
+            uri = "https://cdn.example.com/v720.mp4",
+            type = ContentType.ADAPTIVE_VIDEO,
+            codecs = listOf("avc1.4d401f"),
+            height = 720,
+            bitrate = 1_400_000L,
+            formatId = "136"
+        ).copy(width = 1280, initRange = "0-740", indexRange = "741-1200", approxDurationMs = 199_000L)
+        val v2160Vp9 = src(
+            uri = "https://cdn.example.com/v2160.webm",
+            type = ContentType.ADAPTIVE_VIDEO,
+            container = MediaContainer.WEBM,
+            mime = "video/webm",
+            codecs = listOf("vp9"),
+            height = 2160,
+            bitrate = 12_000_000L,
+            formatId = "313"
+        ).copy(width = 3840, initRange = "0-220", indexRange = "221-600", approxDurationMs = 199_000L)
+        val v1080Vp9 = src(
+            uri = "https://cdn.example.com/v1080.webm",
+            type = ContentType.ADAPTIVE_VIDEO,
+            container = MediaContainer.WEBM,
+            mime = "video/webm",
+            codecs = listOf("vp9"),
+            height = 1080,
+            bitrate = 2_400_000L,
+            formatId = "248"
+        ).copy(width = 1920, initRange = "0-220", indexRange = "221-600", approxDurationMs = 199_000L)
+        val a128 = src(
+            uri = "https://cdn.example.com/a128.m4a",
+            type = ContentType.AUDIO,
+            mime = "audio/mp4",
+            codecs = listOf("mp4a.40.2"),
+            bitrate = 128_000L,
+            formatId = "140"
+        ).copy(initRange = "0-630", indexRange = "631-900", approxDurationMs = 199_000L)
+        val aOpus = src(
+            uri = "https://cdn.example.com/a160.webm",
+            type = ContentType.AUDIO,
+            container = MediaContainer.WEBM,
+            mime = "audio/webm",
+            codecs = listOf("opus"),
+            bitrate = 160_000L,
+            formatId = "251"
+        ).copy(initRange = "0-220", indexRange = "221-600", approxDurationMs = 199_000L)
+
+        val dash = MediaSelection.buildDashAdaptiveSource(
+            sources = listOf(v1080Avc, v720Avc, v2160Vp9, v1080Vp9, a128, aOpus),
+            durationSeconds = 199,
+            now = now,
+            preferSafeAvc = false
+        )
+        assertNotNull(dash)
+        assertEquals(MediaContainer.WEBM, dash!!.container)
+        assertEquals(listOf(2160, 1080), MediaSelection.dashManifestHeights(dash.dashManifestXml))
+    }
+
+    @Test
+    fun `portrait 9x16 DASH normalizes tier widths into standard 1080p 720p heights`() {
+        val p1080 = src(
+            uri = "https://cdn.example.com/p1080.mp4",
+            type = ContentType.ADAPTIVE_VIDEO,
+            codecs = listOf("avc1.640028"),
+            height = 1920,
+            bitrate = 2_800_000L,
+            formatId = "137"
+        ).copy(width = 1080, initRange = "0-740", indexRange = "741-1200", approxDurationMs = 45_000L)
+        val p720 = src(
+            uri = "https://cdn.example.com/p720.mp4",
+            type = ContentType.ADAPTIVE_VIDEO,
+            codecs = listOf("avc1.4d401f"),
+            height = 1280,
+            bitrate = 1_400_000L,
+            formatId = "136"
+        ).copy(width = 720, initRange = "0-740", indexRange = "741-1200", approxDurationMs = 45_000L)
+        val a128 = src(
+            uri = "https://cdn.example.com/a128.m4a",
+            type = ContentType.AUDIO,
+            mime = "audio/mp4",
+            codecs = listOf("mp4a.40.2"),
+            bitrate = 128_000L,
+            formatId = "140"
+        ).copy(initRange = "0-630", indexRange = "631-900", approxDurationMs = 45_000L)
+
+        val dash = MediaSelection.buildDashAdaptiveSource(
+            sources = listOf(p1080, p720, a128),
+            durationSeconds = 45,
+            now = now
+        )
+        assertNotNull(dash)
+        assertEquals(listOf(1080, 720), MediaSelection.dashManifestHeights(dash!!.dashManifestXml))
+    }
 }
+
 

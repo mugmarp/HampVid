@@ -111,6 +111,7 @@ import com.hamp.vid.playback.HampVidPlaybackService
 import com.hamp.vid.playback.isLikelyAudioOnlyUri
 import kotlinx.coroutines.delay
 import kotlin.math.roundToInt
+import kotlin.math.roundToLong
 
 @Immutable
 internal data class VideoContainerProps(
@@ -131,7 +132,11 @@ internal data class VideoContainerProps(
     val isBuffering: Boolean,
     val isSeekable: Boolean,
     val displayedPositionMs: Long,
+    val bufferedPositionMs: Long = 0L,
     val durationMs: Long,
+    val isScrubbing: Boolean = false,
+    val scrubOriginPositionMs: Long = 0L,
+    val isHorizontalGestureScrubbing: Boolean = false,
     val brightness: Float,
     val brightnessOverrideApplied: Boolean,
     val captionText: String,
@@ -160,6 +165,12 @@ internal data class VideoContainerProps(
     val onSeekBy: (Long) -> Unit,
     val onScrubChange: (Long) -> Unit,
     val onScrubFinish: () -> Unit,
+    val onScrubCancel: () -> Unit = {},
+    val onHorizontalScrubStart: () -> Unit = {},
+    val onHorizontalScrubBy: (Float) -> Unit = {},
+    val onHorizontalScrubFinish: () -> Unit = {},
+    val onHorizontalScrubCancel: () -> Unit = {},
+    val onRestartFromBeginning: () -> Unit = {},
     val onDragStartBrightness: () -> Unit,
     val onAdjustBrightness: (Float) -> Unit,
     val onSyncVolumeStart: () -> Unit,
@@ -241,10 +252,14 @@ fun PlayerScreen(
     }
 
     var isScrubbing by remember { mutableStateOf(false) }
+    var isHorizontalGestureScrubbing by remember { mutableStateOf(false) }
+    var scrubOriginPositionMs by remember { mutableLongStateOf(0L) }
     var scrubPositionMs by remember { mutableLongStateOf(0L) }
+    var horizontalScrubAccumFloatMs by remember { mutableFloatStateOf(0f) }
     var showControls by remember { mutableStateOf(true) }
     var controlsInteractionToken by remember { mutableIntStateOf(0) }
     var videoBoundsHint by remember { mutableStateOf<Rect?>(null) }
+    var lastFullscreenPortraitLock by remember { mutableStateOf<Boolean?>(null) }
 
     var brightnessOverrideApplied by remember(activity) {
         val current = activity?.window?.attributes?.screenBrightness
@@ -310,6 +325,10 @@ fun PlayerScreen(
             },
             onControlsReset = {
                 isScrubbing = false
+                isHorizontalGestureScrubbing = false
+                scrubOriginPositionMs = 0L
+                scrubPositionMs = 0L
+                horizontalScrubAccumFloatMs = 0f
                 seekBurst = null
                 descriptionExpanded = false
                 showQualitySheet = false
@@ -320,6 +339,13 @@ fun PlayerScreen(
         )
         onDispose {
             HampVidPlaybackHost.clearUiHooks()
+        }
+    }
+
+    LaunchedEffect(state.historyResumedFromMs) {
+        if (state.historyResumedFromMs != null) {
+            delay(4500L)
+            viewModel.clearHistoryResumedBanner()
         }
     }
 
@@ -367,15 +393,21 @@ fun PlayerScreen(
         }
     }
 
-    // Sync fullscreen orientation (respecting portrait 9:16 vs landscape 16:9 videos) and system bars
+    // Sync fullscreen orientation (preserving portrait/landscape lock across loading transitions) and system bars
     DisposableEffect(activity, state.isFullscreen, isInPipMode, runtime.videoWidth, runtime.videoHeight) {
         if (isInPipMode) return@DisposableEffect onDispose {}
         val window = activity?.window
         val insetsController = window?.let { WindowCompat.getInsetsController(it, it.decorView) }
         if (state.isFullscreen && activity != null && insetsController != null) {
-            activity.requestedOrientation = if (
-                PlayerGestureMath.shouldLockPortraitForFullscreen(runtime.videoWidth, runtime.videoHeight)
-            ) {
+            val hasKnownSize = runtime.videoWidth > 0 && runtime.videoHeight > 0
+            val lockPortrait = if (hasKnownSize) {
+                PlayerGestureMath.shouldLockPortraitForFullscreen(runtime.videoWidth, runtime.videoHeight).also {
+                    lastFullscreenPortraitLock = it
+                }
+            } else {
+                lastFullscreenPortraitLock ?: false
+            }
+            activity.requestedOrientation = if (lockPortrait) {
                 ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
             } else {
                 ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
@@ -384,6 +416,7 @@ fun PlayerScreen(
                 WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
             insetsController.hide(WindowInsetsCompat.Type.systemBars())
         } else if (activity != null && insetsController != null) {
+            lastFullscreenPortraitLock = null
             activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
             insetsController.show(WindowInsetsCompat.Type.systemBars())
         }
@@ -516,7 +549,7 @@ fun PlayerScreen(
                 nowMs = SystemClock.uptimeMillis()
             )
             seekBurst = nextBurst
-            player.seekTo(nextBurst.targetPositionMs)
+            HampVidPlaybackHost.performUserSeek(nextBurst.targetPositionMs, fastKeyFrame = false)
         }
     }
 
@@ -532,11 +565,22 @@ fun PlayerScreen(
 
     val performPrevious = {
         controlsInteractionToken++
-        HampVidPlaybackHost.shouldAutoPlay = true
-        HampVidPlaybackHost.pendingRestorePositionMs = 0L
-        HampVidPlaybackHost.restorePending = false
-        if (viewModel.playPrevious()) {
-            autoAdvanceSecondsLeft = null
+        autoAdvanceDismissedForVideo = false
+        val player = exoPlayer
+        val pos = player?.currentPosition?.coerceAtLeast(0L) ?: runtime.positionMs
+        if (pos > 5_000L && isSeekable) {
+            viewModel.prepareExplicitRestart()
+            HampVidPlaybackHost.performUserSeek(0L, fastKeyFrame = false)
+        } else {
+            HampVidPlaybackHost.shouldAutoPlay = true
+            HampVidPlaybackHost.pendingRestorePositionMs = 0L
+            HampVidPlaybackHost.restorePending = false
+            if (viewModel.playPrevious()) {
+                autoAdvanceSecondsLeft = null
+            } else if (isSeekable) {
+                viewModel.prepareExplicitRestart()
+                HampVidPlaybackHost.performUserSeek(0L, fastKeyFrame = false)
+            }
         }
     }
 
@@ -590,8 +634,14 @@ fun PlayerScreen(
 
                     if (player != null) {
                         val wasAutoPlay = HampVidPlaybackHost.shouldAutoPlay || player.playWhenReady
+                        val snapPos = HampVidPlaybackHost.snapshotCurrentPosition()
+                        val dur = player.duration.takeIf { it != androidx.media3.common.C.TIME_UNSET && it > 0L }
+                            ?: runtime.durationMs
+                        if (dur > 0L && !player.isCurrentMediaItemLive) {
+                            viewModel.flushProgress(snapPos, dur)
+                        }
                         viewModel.savePlaybackSnapshot(
-                            positionMs = HampVidPlaybackHost.snapshotCurrentPosition(),
+                            positionMs = snapPos,
                             autoPlay = wasAutoPlay
                         )
                         if (!inPipOrTransition && !keepAudioOnBackground) {
@@ -645,8 +695,16 @@ fun PlayerScreen(
     }
 
     // Auto-hide controls after 3.2s of inactivity while playing, not scrubbing, and no modal sheet open
-    LaunchedEffect(showControls, runtime.isPlaying, isScrubbing, anyModalOpen, isInPipMode, controlsInteractionToken) {
-        if (showControls && runtime.isPlaying && !isScrubbing && !anyModalOpen && !isInPipMode) {
+    LaunchedEffect(
+        showControls,
+        runtime.isPlaying,
+        isScrubbing,
+        isHorizontalGestureScrubbing,
+        anyModalOpen,
+        isInPipMode,
+        controlsInteractionToken
+    ) {
+        if (showControls && runtime.isPlaying && !isScrubbing && !isHorizontalGestureScrubbing && !anyModalOpen && !isInPipMode) {
             delay(3200L)
             showControls = false
         }
@@ -685,7 +743,7 @@ fun PlayerScreen(
     }
 
     val displayedPositionMs = when {
-        isScrubbing -> scrubPositionMs
+        isScrubbing || isHorizontalGestureScrubbing -> scrubPositionMs
         seekBurst != null -> seekBurst!!.targetPositionMs
         else -> runtime.positionMs
     }
@@ -731,7 +789,11 @@ fun PlayerScreen(
         isBuffering = runtime.isBuffering,
         isSeekable = isSeekable,
         displayedPositionMs = displayedPositionMs,
+        bufferedPositionMs = runtime.bufferedPositionMs,
         durationMs = runtime.durationMs,
+        isScrubbing = isScrubbing,
+        scrubOriginPositionMs = scrubOriginPositionMs,
+        isHorizontalGestureScrubbing = isHorizontalGestureScrubbing,
         brightness = brightness,
         brightnessOverrideApplied = brightnessOverrideApplied,
         captionText = captionText,
@@ -822,14 +884,59 @@ fun PlayerScreen(
         },
         onSeekBy = { deltaMs -> performSeekBy(deltaMs) },
         onScrubChange = { target ->
+            if (!isScrubbing) {
+                scrubOriginPositionMs = exoPlayer?.currentPosition?.coerceAtLeast(0L) ?: runtime.positionMs
+                HampVidPlaybackHost.beginUserScrub()
+            }
             isScrubbing = true
             scrubPositionMs = target
         },
         onScrubFinish = {
             controlsInteractionToken++
             autoAdvanceDismissedForVideo = false
-            exoPlayer?.seekTo(scrubPositionMs)
+            if (isScrubbing) {
+                HampVidPlaybackHost.finishUserScrub(scrubPositionMs)
+            }
             isScrubbing = false
+        },
+        onScrubCancel = {
+            if (isScrubbing) {
+                HampVidPlaybackHost.finishUserScrub(scrubOriginPositionMs)
+            }
+            isScrubbing = false
+        },
+        onHorizontalScrubStart = {
+            val curPos = exoPlayer?.currentPosition?.coerceAtLeast(0L) ?: runtime.positionMs
+            scrubOriginPositionMs = curPos
+            scrubPositionMs = curPos
+            horizontalScrubAccumFloatMs = curPos.toFloat()
+            isHorizontalGestureScrubbing = true
+            HampVidPlaybackHost.beginUserScrub()
+        },
+        onHorizontalScrubBy = { deltaMs ->
+            val maxDur = exoPlayer?.duration?.takeIf { it > 0L } ?: runtime.durationMs
+            if (maxDur > 0L) {
+                val nextFloat = (horizontalScrubAccumFloatMs + deltaMs).coerceIn(0f, maxDur.toFloat())
+                horizontalScrubAccumFloatMs = nextFloat
+                scrubPositionMs = nextFloat.roundToLong().coerceIn(0L, maxDur)
+            }
+        },
+        onHorizontalScrubFinish = {
+            controlsInteractionToken++
+            autoAdvanceDismissedForVideo = false
+            if (isHorizontalGestureScrubbing) {
+                HampVidPlaybackHost.finishUserScrub(scrubPositionMs)
+            }
+            isHorizontalGestureScrubbing = false
+        },
+        onHorizontalScrubCancel = {
+            isHorizontalGestureScrubbing = false
+            HampVidPlaybackHost.performUserSeek(scrubOriginPositionMs, fastKeyFrame = false)
+        },
+        onRestartFromBeginning = {
+            controlsInteractionToken++
+            viewModel.prepareExplicitRestart()
+            HampVidPlaybackHost.performUserSeek(0L, fastKeyFrame = false)
         },
         onDragStartBrightness = {
             if (!brightnessOverrideApplied) {
@@ -1030,7 +1137,14 @@ fun PlayerScreen(
                                 },
                                 onPrevious = { performPrevious() },
                                 onNext = { performNext() },
-                                onOpenQueue = { showQueueSheet = true }
+                                onOpenQueue = { showQueueSheet = true },
+                                currentPositionMs = displayedPositionMs,
+                                onSeekToPosition = { targetMs ->
+                                    if (isSeekable) {
+                                        controlsInteractionToken++
+                                        HampVidPlaybackHost.performUserSeek(targetMs, fastKeyFrame = false)
+                                    }
+                                }
                             )
                         }
                     }
@@ -1127,7 +1241,14 @@ fun PlayerScreen(
                                     },
                                     onPrevious = { performPrevious() },
                                     onNext = { performNext() },
-                                    onOpenQueue = { showQueueSheet = true }
+                                    onOpenQueue = { showQueueSheet = true },
+                                    currentPositionMs = displayedPositionMs,
+                                    onSeekToPosition = { targetMs ->
+                                        if (isSeekable) {
+                                            controlsInteractionToken++
+                                            HampVidPlaybackHost.performUserSeek(targetMs, fastKeyFrame = false)
+                                        }
+                                    }
                                 )
                             }
                         }
@@ -1221,7 +1342,7 @@ private fun PlayerVideoContainer(
         val isCompactWidth = maxWidth < 430.dp
         val isCompactHeight = maxHeight < 270.dp
         val showNativeVideo = exoPlayer != null && activeSource != null && state.playbackError == null
-        if (exoPlayer != null && activeSource != null && state.playbackError == null) {
+        if (exoPlayer != null && state.playbackError == null) {
             androidx.compose.runtime.key(props.useCompatibilityRenderer, exoPlayer) {
                 AndroidView(
                     factory = { ctx ->
@@ -1319,15 +1440,21 @@ private fun PlayerVideoContainer(
             )
         }
 
-        // Unified edge-safe gesture overlay (tap / cumulative double-tap seek / brightness & volume)
+        // Unified edge-safe gesture overlay (tap / cumulative double-tap seek / horizontal scrub / brightness & volume)
         PlayerGestureSurface(
             playerWidthPx = playerWidthPx,
             playerHeightPx = playerHeightPx,
+            durationMs = props.durationMs,
             showNativeVideo = showNativeVideo,
             isSeekable = props.isSeekable,
             isFullscreen = state.isFullscreen,
+            controlsVisible = props.showControls,
             onToggleControls = props.onToggleControls,
             onSeekBy = props.onSeekBy,
+            onHorizontalScrubStart = props.onHorizontalScrubStart,
+            onHorizontalScrubBy = props.onHorizontalScrubBy,
+            onHorizontalScrubFinish = props.onHorizontalScrubFinish,
+            onHorizontalScrubCancel = props.onHorizontalScrubCancel,
             onDragStartBrightness = props.onDragStartBrightness,
             onAdjustBrightness = props.onAdjustBrightness,
             onSyncVolumeStart = props.onSyncVolumeStart,

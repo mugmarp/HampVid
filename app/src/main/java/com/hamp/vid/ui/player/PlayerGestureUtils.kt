@@ -4,8 +4,10 @@ import android.content.Context
 import android.provider.Settings
 import androidx.compose.runtime.Immutable
 import androidx.compose.ui.graphics.vector.ImageVector
+import com.hamp.vid.domain.StoryboardFrame
 import kotlin.math.abs
 import kotlin.math.roundToInt
+import kotlin.math.roundToLong
 
 enum class PlayerTapZone {
     LEFT,
@@ -16,7 +18,8 @@ enum class PlayerTapZone {
 enum class PlayerDragMode {
     NONE,
     BRIGHTNESS,
-    VOLUME
+    VOLUME,
+    SEEK_HORIZONTAL
 }
 
 enum class SeekBurstSide {
@@ -43,6 +46,15 @@ data class VerticalGaugeHud(
 )
 
 @Immutable
+data class HorizontalScrubHud(
+    val originPositionMs: Long,
+    val targetPositionMs: Long,
+    val deltaMs: Long,
+    val chapterTitle: String? = null,
+    val storyboardFrame: StoryboardFrame? = null
+)
+
+@Immutable
 data class ToastHud(
     val icon: ImageVector,
     val label: String,
@@ -60,8 +72,8 @@ object PlayerGestureMath {
         if (widthPx <= 0f) return PlayerTapZone.CENTER
         val ratio = (x / widthPx).coerceIn(0f, 1f)
         return when {
-            ratio < 0.40f -> PlayerTapZone.LEFT
-            ratio > 0.60f -> PlayerTapZone.RIGHT
+            ratio < 0.28f -> PlayerTapZone.LEFT
+            ratio > 0.72f -> PlayerTapZone.RIGHT
             else -> PlayerTapZone.CENTER
         }
     }
@@ -84,6 +96,72 @@ object PlayerGestureMath {
             xRatio < 0.44f -> PlayerDragMode.BRIGHTNESS
             xRatio > 0.56f -> PlayerDragMode.VOLUME
             else -> PlayerDragMode.NONE
+        }
+    }
+
+    fun canStartHorizontalSeekDrag(
+        startX: Float,
+        startY: Float,
+        widthPx: Float,
+        heightPx: Float,
+        edgeGuardPx: Float,
+        bottomGuardPx: Float = 0f
+    ): Boolean {
+        if (widthPx <= 0f || heightPx <= 0f) return false
+        val guard = edgeGuardPx.coerceAtLeast(0f)
+        if (startX < guard || startX > widthPx - guard) return false
+        if (startY < guard) return false
+        val effectiveBottomGuard = maxOf(guard, bottomGuardPx.coerceAtLeast(0f))
+        if (startY > heightPx - effectiveBottomGuard) return false
+        return true
+    }
+
+    fun computeHorizontalSeekSpanMs(durationMs: Long): Long {
+        if (durationMs <= 0L) return 0L
+        if (durationMs <= 120_000L) return durationMs
+        return minOf(durationMs, maxOf(120_000L, durationMs / 5L)).coerceAtMost(300_000L)
+    }
+
+    fun computeHorizontalSeekDeltaMsExact(
+        dragAmountX: Float,
+        containerWidthPx: Float,
+        durationMs: Long
+    ): Float {
+        if (containerWidthPx <= 0f || durationMs <= 0L) return 0f
+        val spanMs = computeHorizontalSeekSpanMs(durationMs)
+        return (dragAmountX / containerWidthPx) * spanMs.toFloat()
+    }
+
+    fun computeHorizontalSeekDeltaMs(
+        dragAmountX: Float,
+        containerWidthPx: Float,
+        durationMs: Long
+    ): Long {
+        return computeHorizontalSeekDeltaMsExact(dragAmountX, containerWidthPx, durationMs).roundToLong()
+    }
+
+    fun computeScrubPositionFromX(
+        touchX: Float,
+        trackStartX: Float,
+        trackWidthPx: Float,
+        durationMs: Long
+    ): Long {
+        if (trackWidthPx <= 0f || durationMs <= 0L) return 0L
+        val fraction = ((touchX - trackStartX) / trackWidthPx).coerceIn(0f, 1f)
+        return (fraction.toDouble() * durationMs.toDouble()).roundToLong().coerceIn(0L, durationMs)
+    }
+
+    fun formatSignedDeltaLabel(deltaMs: Long): String {
+        val absSecs = abs(deltaMs) / 1000L
+        if (absSecs == 0L) return "0s"
+        val sign = if (deltaMs < 0L) "-" else "+"
+        val hrs = absSecs / 3600L
+        val mins = (absSecs % 3600L) / 60L
+        val secs = absSecs % 60L
+        return when {
+            hrs > 0L -> "$sign$hrs:${mins.toString().padStart(2, '0')}:${secs.toString().padStart(2, '0')}"
+            mins > 0L -> "$sign$mins:${secs.toString().padStart(2, '0')}"
+            else -> "$sign${secs}s"
         }
     }
 
@@ -132,12 +210,12 @@ object PlayerGestureMath {
                 (deltaMs > 0L && previous.cumulativeDeltaMs > 0L))
 
         val basePos = if (sameDirectionWithinWindow) {
-            previous!!.targetPositionMs
+            previous.targetPositionMs
         } else {
             livePlayerPosMs.coerceAtLeast(0L)
         }
         val cumulative = if (sameDirectionWithinWindow) {
-            previous!!.cumulativeDeltaMs + deltaMs
+            previous.cumulativeDeltaMs + deltaMs
         } else {
             deltaMs
         }
