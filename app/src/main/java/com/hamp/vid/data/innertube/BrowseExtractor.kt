@@ -130,12 +130,76 @@ object BrowseExtractor {
                 channelName = extractText(firstRowText)
             }
 
-            val thumbnailUrl = video?.optJSONObject("thumbnail")?.optJSONArray("thumbnails")
-                ?.optJSONObject(0)?.optString("url")?.takeIf { it.isNotBlank() }
-                ?: lockup?.optJSONObject("contentImage")?.optJSONObject("thumbnailViewModel")
+            val videoThumbList = buildList {
+                val arr = video?.optJSONObject("thumbnail")?.optJSONArray("thumbnails")
+                if (arr != null) {
+                    for (i in 0 until arr.length()) {
+                        val obj = arr.optJSONObject(i) ?: continue
+                        val url = obj.optString("url")
+                        if (url.isNotBlank()) add(url to obj.optInt("width", 0))
+                    }
+                }
+                val sources = lockup?.optJSONObject("contentImage")?.optJSONObject("thumbnailViewModel")
                     ?.optJSONObject("image")?.optJSONArray("sources")
-                    ?.optJSONObject(0)?.optString("url")?.takeIf { it.isNotBlank() }
+                if (sources != null) {
+                    for (i in 0 until sources.length()) {
+                        val obj = sources.optJSONObject(i) ?: continue
+                        val url = obj.optString("url")
+                        if (url.isNotBlank()) add(url to obj.optInt("width", 0))
+                    }
+                }
+            }
+            val thumbnailUrl = com.hamp.vid.domain.MediaSelection.pickBestThumbnailUrl(videoThumbList)
                 ?: "https://i.ytimg.com/vi/$id/hqdefault.jpg"
+
+            val avatarCandidates = buildList {
+                val rendererArr = video?.optJSONObject("channelThumbnailSupportedRenderers")
+                    ?.optJSONObject("channelThumbnailWithLinkRenderer")
+                    ?.optJSONObject("thumbnail")?.optJSONArray("thumbnails")
+                if (rendererArr != null) {
+                    for (i in 0 until rendererArr.length()) {
+                        val obj = rendererArr.optJSONObject(i) ?: continue
+                        val url = obj.optString("url")
+                        if (url.isNotBlank()) add(url to obj.optInt("width", 0))
+                    }
+                }
+                val lockupArr = lockupMeta?.optJSONObject("image")
+                    ?.optJSONObject("decoratedAvatarViewModel")
+                    ?.optJSONObject("avatar")
+                    ?.optJSONObject("avatarViewModel")
+                    ?.optJSONObject("image")
+                    ?.optJSONArray("sources")
+                if (lockupArr != null) {
+                    for (i in 0 until lockupArr.length()) {
+                        val obj = lockupArr.optJSONObject(i) ?: continue
+                        val url = obj.optString("url")
+                        if (url.isNotBlank()) add(url to obj.optInt("width", 0))
+                    }
+                }
+            }
+            val channelAvatarUrl = com.hamp.vid.domain.MediaSelection.pickBestThumbnailUrl(avatarCandidates).orEmpty()
+
+            val hasReelEndpoint = video?.optJSONObject("navigationEndpoint")?.has("reelWatchEndpoint") == true ||
+                lockup?.optJSONObject("rendererContext")?.optJSONObject("commandContext")
+                    ?.optJSONObject("onTap")?.optJSONObject("innertubeCommand")
+                    ?.has("reelWatchEndpoint") == true
+            val hasShortsOverlay = video?.optJSONArray("thumbnailOverlays")?.let { overlays ->
+                var found = false
+                for (i in 0 until overlays.length()) {
+                    val style = overlays.optJSONObject(i)
+                        ?.optJSONObject("thumbnailOverlayTimeStatusRenderer")
+                        ?.optString("style")
+                    if (style.equals("SHORTS", ignoreCase = true)) {
+                        found = true
+                        break
+                    }
+                }
+                found
+            } == true
+            val isShort = com.hamp.vid.domain.MediaSelection.isShortCandidate(
+                title = title,
+                explicitShort = hasReelEndpoint || hasShortsOverlay
+            )
 
             val views = extractText(video?.opt("viewCountText") ?: video?.opt("shortViewCountText"))
             val duration = extractText(video?.opt("lengthText")).takeIf { it.isNotBlank() }
@@ -150,7 +214,9 @@ object BrowseExtractor {
                 thumbnail = thumbnailUrl,
                 watchUrl = "https://www.youtube.com/watch?v=$id",
                 views = views.takeIf { it.isNotBlank() },
-                duration = duration
+                duration = duration,
+                isShort = isShort,
+                channelAvatar = channelAvatarUrl
             )
         }
 

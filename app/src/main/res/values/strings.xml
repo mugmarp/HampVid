@@ -13,7 +13,7 @@
     <string name="cd_close">Close</string>
 
     <string name="home_recent_heading">Recently watched on this device</string>
-    <string name="home_discovery_banner">Discover across music, gaming and science</string>
+    <string name="home_discovery_banner">Fresh mix · pull down to refresh</string>
     <string name="home_loading_videos">Loading videos…</string>
     <string name="home_error_title">Videos couldn’t be loaded</string>
     <string name="home_empty_title">No videos found</string>

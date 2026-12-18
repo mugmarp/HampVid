@@ -101,7 +101,9 @@ data class LiveVideo(
     val thumbnail: String,
     val watchUrl: String,
     val views: String? = null,
-    val duration: String? = null
+    val duration: String? = null,
+    val isShort: Boolean = false,
+    val channelAvatar: String = ""
 )
 
 data class StoryboardLevel(
@@ -275,6 +277,40 @@ object MediaSelection {
     private val CHAPTER_LINE_REGEX = Regex(
         """^\s*(?:\[)?(?:(\d{1,2}):)?(\d{1,2}):(\d{2})(?:\])?\s*[-–—:|•]?\s*(.+?)\s*$"""
     )
+    private val SHORT_HASHTAG_REGEX = Regex("""(?i)#shorts?\b""")
+    private val VIEW_UNIT_REGEX = Regex("""(?i)\b(?:views?|watching)\b""")
+
+    fun formatViewCount(raw: String?): String? {
+        val trimmed = raw?.trim()?.takeIf { it.isNotBlank() } ?: return null
+        return if (VIEW_UNIT_REGEX.containsMatchIn(trimmed)) trimmed else "$trimmed views"
+    }
+
+    fun isShortCandidate(title: String, explicitShort: Boolean = false): Boolean {
+        return explicitShort || SHORT_HASHTAG_REGEX.containsMatchIn(title)
+    }
+
+    fun normalizeMediaUrl(raw: String?): String? {
+        val trimmed = raw?.trim()?.takeIf { it.isNotBlank() } ?: return null
+        return when {
+            trimmed.startsWith("//") -> "https:$trimmed"
+            trimmed.startsWith("http://") -> "https://${trimmed.removePrefix("http://")}"
+            else -> trimmed
+        }
+    }
+
+    fun pickBestThumbnailUrl(candidates: List<Pair<String, Int>>): String? {
+        val normalized = candidates.mapNotNull { (url, width) ->
+            normalizeMediaUrl(url)?.let { it to width }
+        }
+        if (normalized.isEmpty()) return null
+        val withWidth = normalized.filter { it.second > 0 }
+        if (withWidth.isNotEmpty()) {
+            // Prefer the largest image up to 1280px wide so cards stay sharp without over-fetching 4K stills.
+            return withWidth.filter { it.second in 480..1280 }.maxByOrNull { it.second }?.first
+                ?: withWidth.maxByOrNull { it.second }?.first
+        }
+        return normalized.last().first
+    }
 
     fun parseStoryboardSpec(spec: String?, durationMs: Long = 0L): StoryboardSpec? {
         val raw = spec?.trim()?.takeIf { it.isNotBlank() } ?: return null

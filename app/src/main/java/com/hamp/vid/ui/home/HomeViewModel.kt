@@ -19,6 +19,7 @@ data class HomeUiState(
     val selectedCategory: String = "All",
     val videos: List<LiveVideo> = emptyList(),
     val isLoading: Boolean = true,
+    val isRefreshing: Boolean = false,
     val error: String? = null,
     val isDiscoveryMix: Boolean = false
 )
@@ -37,51 +38,81 @@ class HomeViewModel(
     val uiState: StateFlow<HomeUiState> = _uiState.asStateFlow()
 
     private var fetchJob: Job? = null
+    private var refreshNonce = 0
 
     init {
-        loadCategory("All", forceRefresh = false)
+        loadCategory("All", forceRefresh = false, asPullToRefresh = false)
     }
 
     fun selectCategory(category: String) {
         if (_uiState.value.selectedCategory == category && _uiState.value.error == null) return
-        loadCategory(category, forceRefresh = false)
+        loadCategory(category, forceRefresh = false, asPullToRefresh = false)
+    }
+
+    fun refresh() {
+        refreshNonce += 1
+        loadCategory(
+            category = _uiState.value.selectedCategory,
+            forceRefresh = true,
+            asPullToRefresh = _uiState.value.videos.isNotEmpty()
+        )
     }
 
     fun retry() {
-        loadCategory(_uiState.value.selectedCategory, forceRefresh = true)
+        refreshNonce += 1
+        loadCategory(_uiState.value.selectedCategory, forceRefresh = true, asPullToRefresh = false)
     }
 
-    private fun loadCategory(category: String, forceRefresh: Boolean) {
+    private fun loadCategory(
+        category: String,
+        forceRefresh: Boolean,
+        asPullToRefresh: Boolean
+    ) {
         fetchJob?.cancel()
+        val seed = refreshNonce
         _uiState.update {
             it.copy(
                 selectedCategory = category,
-                isLoading = true,
-                error = null
+                isLoading = !asPullToRefresh,
+                isRefreshing = asPullToRefresh,
+                error = if (asPullToRefresh) it.error else null
             )
         }
         fetchJob = viewModelScope.launch {
             runCatching {
                 if (category == "All") {
-                    youTubeRepository.fetchLiveFeed(forceRefresh = forceRefresh)
+                    youTubeRepository.fetchLiveFeed(forceRefresh = forceRefresh, refreshSeed = seed)
                 } else {
-                    youTubeRepository.searchYouTube(query = category, forceRefresh = forceRefresh)
+                    val res = youTubeRepository.searchYouTube(query = category, forceRefresh = forceRefresh)
+                    val cleaned = res.items.filterNot { it.isShort }.ifEmpty { res.items }
+                    val ordered = if (asPullToRefresh && cleaned.size > 1) {
+                        cleaned.shuffled(kotlin.random.Random(seed * 37L + System.currentTimeMillis() / 1_000L))
+                    } else {
+                        cleaned
+                    }
+                    res.copy(items = ordered)
                 }
             }.onSuccess { result ->
                 _uiState.update {
                     it.copy(
                         videos = result.items,
                         isLoading = false,
+                        isRefreshing = false,
                         error = null,
                         isDiscoveryMix = result.isDiscoveryMix
                     )
                 }
             }.onFailure { err ->
-                _uiState.update {
-                    it.copy(
-                        videos = emptyList(),
+                _uiState.update { current ->
+                    current.copy(
+                        videos = if (asPullToRefresh) current.videos else emptyList(),
                         isLoading = false,
-                        error = err.message ?: "Could not load videos."
+                        isRefreshing = false,
+                        error = if (asPullToRefresh && current.videos.isNotEmpty()) {
+                            null
+                        } else {
+                            err.message ?: "Could not load videos."
+                        }
                     )
                 }
             }

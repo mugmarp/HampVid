@@ -27,11 +27,15 @@ import androidx.compose.material.icons.outlined.VideocamOff
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
+import androidx.compose.material3.pulltorefresh.PullToRefreshDefaults
+import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
@@ -49,6 +53,7 @@ import com.hamp.vid.ui.components.HampVidCategoryChip
 import com.hamp.vid.ui.components.VideoCard
 import com.hamp.vid.ui.theme.HampVidColors
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun HomeScreen(
     viewModel: HomeViewModel,
@@ -61,6 +66,12 @@ fun HomeScreen(
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val history by viewModel.history.collectAsStateWithLifecycle()
     val progressById = remember(history) { history.associate { it.videoId to it.progress } }
+    val recentIds = remember(history) { history.take(8).mapTo(HashSet()) { it.videoId } }
+    val displayVideos = remember(state.videos, recentIds) {
+        val deduped = state.videos.filterNot { it.id in recentIds }
+        deduped.ifEmpty { state.videos }
+    }
+    val pullToRefreshState = rememberPullToRefreshState()
 
     Column(
         modifier = modifier
@@ -107,25 +118,42 @@ fun HomeScreen(
         }
         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant, thickness = 0.5.dp)
 
-        BoxWithConstraints(
-            modifier = Modifier.fillMaxSize(),
-            contentAlignment = Alignment.TopCenter
+        PullToRefreshBox(
+            isRefreshing = state.isRefreshing,
+            onRefresh = { viewModel.refresh() },
+            state = pullToRefreshState,
+            indicator = {
+                PullToRefreshDefaults.Indicator(
+                    state = pullToRefreshState,
+                    isRefreshing = state.isRefreshing,
+                    containerColor = MaterialTheme.colorScheme.surfaceVariant,
+                    color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.align(Alignment.TopCenter)
+                )
+            },
+            modifier = Modifier
+                .fillMaxSize()
+                .testTag("home_pull_to_refresh")
         ) {
-            val columnCount = when {
-                maxWidth >= 1200.dp -> 3
-                maxWidth >= 840.dp -> 2
-                else -> 1
-            }
-            val videoRows = remember(state.videos, columnCount) {
-                if (columnCount > 1) state.videos.chunked(columnCount) else emptyList()
-            }
-
-            LazyColumn(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .widthIn(max = if (columnCount > 1) 1280.dp else 720.dp),
-                contentPadding = PaddingValues(bottom = 24.dp)
+            BoxWithConstraints(
+                modifier = Modifier.fillMaxSize(),
+                contentAlignment = Alignment.TopCenter
             ) {
+                val columnCount = when {
+                    maxWidth >= 1200.dp -> 3
+                    maxWidth >= 840.dp -> 2
+                    else -> 1
+                }
+                val videoRows = remember(displayVideos, columnCount) {
+                    if (columnCount > 1) displayVideos.chunked(columnCount) else emptyList()
+                }
+
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .widthIn(max = if (columnCount > 1) 1280.dp else 720.dp),
+                    contentPadding = PaddingValues(bottom = 24.dp)
+                ) {
                 if (history.isNotEmpty()) {
                     item(key = "continue_watching") {
                         Column(modifier = Modifier.padding(top = 18.dp)) {
@@ -241,7 +269,7 @@ fun HomeScreen(
                         }
                     }
 
-                    state.videos.isEmpty() -> {
+                    displayVideos.isEmpty() -> {
                         item(key = "empty_state") {
                             Column(
                                 modifier = Modifier
@@ -296,7 +324,7 @@ fun HomeScreen(
                     }
 
                     else -> {
-                        items(state.videos, key = { it.id }) { video ->
+                        items(displayVideos, key = { it.id }) { video ->
                             VideoCard(
                                 video = video,
                                 progress = progressById[video.id],
@@ -305,6 +333,7 @@ fun HomeScreen(
                         }
                     }
                 }
+            }
             }
         }
     }

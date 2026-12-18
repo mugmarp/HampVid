@@ -35,12 +35,58 @@ class YouTubeRepository(
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, CachedVideoDetails>?): Boolean = size > 8
     }
 
+    companion object {
+        internal val HOME_TOPIC_POOLS: List<List<String>> = listOf(
+            listOf("Technology", "Music live", "Science explained"),
+            listOf("Gaming", "Documentary", "Nature 4K"),
+            listOf("Cooking recipes", "Travel vlog", "Space exploration"),
+            listOf("History documentary", "Product design", "Sports highlights"),
+            listOf("Indie music", "Architecture", "Engineering")
+        )
+
+        internal val EXPLORE_TOPIC_POOLS: List<List<String>> = listOf(
+            listOf("Trending documentary", "World travel", "Acoustic session"),
+            listOf("Tech review", "Short film", "Wildlife 4K"),
+            listOf("Photography tips", "Live concert", "Aviation"),
+            listOf("Astronomy", "Street food", "Motorsport")
+        )
+
+        internal fun mixDiscoveryResults(
+            lists: List<List<LiveVideo>>,
+            excludeShorts: Boolean = true,
+            shuffleSeed: Long? = null
+        ): List<LiveVideo> {
+            val cleaned = lists.map { list ->
+                if (excludeShorts) list.filterNot { it.isShort } else list
+            }
+            val interleaved = LinkedHashMap<String, LiveVideo>()
+            val maxLen = cleaned.maxOfOrNull { it.size } ?: 0
+            for (idx in 0 until maxLen) {
+                for (list in cleaned) {
+                    val item = list.getOrNull(idx)
+                    if (item != null && !interleaved.containsKey(item.id)) {
+                        interleaved[item.id] = item
+                    }
+                }
+            }
+            val combined = interleaved.values.toList()
+            return if (shuffleSeed != null && combined.size > 1) {
+                combined.shuffled(kotlin.random.Random(shuffleSeed))
+            } else {
+                combined
+            }
+        }
+    }
+
     suspend fun fetchLiveFeed(
         region: String = InnerTubeConstants.defaultRegion(),
-        forceRefresh: Boolean = false
+        forceRefresh: Boolean = false,
+        refreshSeed: Int = 0
     ): DiscoveryResult {
         val country = region.uppercase()
-        val key = "feed:$country"
+        val safeSeed = refreshSeed.coerceAtLeast(0)
+        val poolIdx = safeSeed % HOME_TOPIC_POOLS.size
+        val key = "home_feed:$country:$poolIdx"
         if (!forceRefresh) {
             cacheMutex.withLock {
                 discoveryCache[key]?.takeIf { it.expiresAt > System.currentTimeMillis() }?.let { return it.result }
@@ -48,54 +94,95 @@ class YouTubeRepository(
         }
 
         var firstError: Throwable? = null
-        val homeItems = runCatching {
-            withTimeoutOrNull(6500L) {
-                BrowseExtractor.extractBrowse(innerTube, "FEwhat_to_watch", null, country)
-            }
-        }.onFailure { firstError = it }.getOrNull()
+        // On initial load (seed == 0), try YouTube Home first; on explicit refresh rotate topic pools so upfront videos visibly change.
+        if (safeSeed == 0) {
+            val homeItems = runCatching {
+                withTimeoutOrNull(6500L) {
+                    BrowseExtractor.extractBrowse(innerTube, "FEwhat_to_watch", null, country)
+                }
+            }.onFailure { firstError = it }.getOrNull()
+                ?.filterNot { it.isShort }
 
-        if (!homeItems.isNullOrEmpty()) {
-            val result = DiscoveryResult(homeItems, "innertube-direct", isDiscoveryMix = false)
-            cacheResult(key, result)
-            return result
+            if (!homeItems.isNullOrEmpty()) {
+                val result = DiscoveryResult(homeItems, "innertube-direct", isDiscoveryMix = false)
+                cacheResult(key, result)
+                return result
+            }
         }
 
-        val mixResult = coroutineScope {
-            val queries = listOf("Music", "Gaming", "Science")
-            val jobs = queries.map { q ->
-                async {
-                    runCatching {
-                        withTimeoutOrNull(6000L) {
-                            BrowseExtractor.extractSearch(innerTube, q, country)
-                        }.orEmpty()
-                    }
-                }
-            }
-            val settled = jobs.map { it.await() }
-            val lists = settled.mapNotNull { it.getOrNull() }
-            val interleaved = LinkedHashMap<String, LiveVideo>()
-            val maxLen = lists.maxOfOrNull { it.size } ?: 0
-            for (idx in 0 until maxLen) {
-                for (list in lists) {
-                    val item = list.getOrNull(idx)
-                    if (item != null && !interleaved.containsKey(item.id)) {
-                        interleaved[item.id] = item
-                    }
-                }
-            }
-            if (interleaved.isNotEmpty()) {
-                DiscoveryResult(interleaved.values.toList(), "innertube-direct", isDiscoveryMix = true)
+        val mixResult = fetchTopicMix(
+            queries = HOME_TOPIC_POOLS[poolIdx],
+            country = country,
+            shuffleSeed = if (safeSeed > 0 || forceRefresh) {
+                safeSeed * 31L + (System.currentTimeMillis() / 1_000L)
             } else {
-                val failure = settled.firstNotNullOfOrNull { it.exceptionOrNull() } ?: firstError
-                if (failure != null) throw failure
-                DiscoveryResult(emptyList(), "innertube-direct", isDiscoveryMix = true)
-            }
-        }
-
+                null
+            },
+            fallbackError = firstError
+        )
         if (mixResult.items.isNotEmpty()) {
             cacheResult(key, mixResult)
         }
         return mixResult
+    }
+
+    suspend fun fetchExploreFeed(
+        region: String = InnerTubeConstants.defaultRegion(),
+        forceRefresh: Boolean = false,
+        refreshSeed: Int = 0
+    ): DiscoveryResult {
+        val country = region.uppercase()
+        val safeSeed = refreshSeed.coerceAtLeast(0)
+        val poolIdx = safeSeed % EXPLORE_TOPIC_POOLS.size
+        val key = "explore_feed:$country:$poolIdx"
+        if (!forceRefresh) {
+            cacheMutex.withLock {
+                discoveryCache[key]?.takeIf { it.expiresAt > System.currentTimeMillis() }?.let { return it.result }
+            }
+        }
+
+        val mixResult = fetchTopicMix(
+            queries = EXPLORE_TOPIC_POOLS[poolIdx],
+            country = country,
+            shuffleSeed = if (safeSeed > 0 || forceRefresh) {
+                safeSeed * 47L + (System.currentTimeMillis() / 1_000L)
+            } else {
+                null
+            },
+            fallbackError = null
+        )
+        if (mixResult.items.isNotEmpty()) {
+            cacheResult(key, mixResult)
+        }
+        return mixResult
+    }
+
+    private suspend fun fetchTopicMix(
+        queries: List<String>,
+        country: String,
+        shuffleSeed: Long?,
+        fallbackError: Throwable?
+    ): DiscoveryResult = coroutineScope {
+        val jobs = queries.map { q ->
+            async {
+                runCatching {
+                    withTimeoutOrNull(6000L) {
+                        BrowseExtractor.extractSearch(innerTube, q, country)
+                    }.orEmpty()
+                }
+            }
+        }
+        val settled = jobs.map { it.await() }
+        val lists = settled.mapNotNull { it.getOrNull() }
+        val mixed = mixDiscoveryResults(lists, excludeShorts = true, shuffleSeed = shuffleSeed)
+            .ifEmpty { mixDiscoveryResults(lists, excludeShorts = false, shuffleSeed = shuffleSeed) }
+        if (mixed.isNotEmpty()) {
+            DiscoveryResult(mixed, "innertube-direct", isDiscoveryMix = true)
+        } else {
+            val failure = settled.firstNotNullOfOrNull { it.exceptionOrNull() } ?: fallbackError
+            if (failure != null) throw failure
+            DiscoveryResult(emptyList(), "innertube-direct", isDiscoveryMix = true)
+        }
     }
 
     suspend fun searchYouTube(

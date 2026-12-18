@@ -40,6 +40,7 @@ import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import com.hamp.vid.data.db.HistoryEntity
 import com.hamp.vid.domain.LiveVideo
+import com.hamp.vid.domain.MediaSelection
 import com.hamp.vid.ui.theme.HampVidColors
 
 @Composable
@@ -52,7 +53,7 @@ fun VideoCard(
 ) {
     val channelInitials = video.channel.trim().take(2).uppercase().ifEmpty { "YT" }
     val statsText = listOfNotNull(
-        video.views?.takeIf { it.isNotBlank() }?.let { "$it views" },
+        MediaSelection.formatViewCount(video.views),
         video.publishedAt.takeIf { it.isNotBlank() }
     ).joinToString(" · ").ifEmpty { "YouTube video" }
 
@@ -95,7 +96,7 @@ fun VideoCard(
                     .padding(8.dp)
             ) {
                 Text(
-                    text = video.duration ?: "Video",
+                    text = if (video.isShort) "SHORT" else (video.duration ?: "Video"),
                     color = HampVidColors.PlayerOverlayForeground,
                     style = MaterialTheme.typography.labelMedium,
                     fontWeight = FontWeight.SemiBold,

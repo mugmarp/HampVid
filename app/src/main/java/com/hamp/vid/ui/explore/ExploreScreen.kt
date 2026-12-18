@@ -28,6 +28,7 @@ import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -35,6 +36,9 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
+import androidx.compose.material3.pulltorefresh.PullToRefreshDefaults
+import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
@@ -53,6 +57,7 @@ import com.hamp.vid.ui.components.HampVidCategoryChip
 import com.hamp.vid.ui.components.VideoCard
 import com.hamp.vid.ui.theme.HampVidColors
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ExploreScreen(
     viewModel: ExploreViewModel,
@@ -65,6 +70,7 @@ fun ExploreScreen(
     val focusManager = LocalFocusManager.current
     val normalizedQuery = state.query.trim()
     val isSearching = normalizedQuery.length >= 2
+    val pullToRefreshState = rememberPullToRefreshState()
 
     Column(
         modifier = modifier
@@ -278,6 +284,27 @@ fun ExploreScreen(
                 val trendingRows = remember(state.trendingVideos, columnCount) {
                     if (columnCount > 1) state.trendingVideos.chunked(columnCount) else emptyList()
                 }
+                PullToRefreshBox(
+                    isRefreshing = state.trendingRefreshing,
+                    onRefresh = { viewModel.refreshTrending() },
+                    state = pullToRefreshState,
+                    indicator = {
+                        PullToRefreshDefaults.Indicator(
+                            state = pullToRefreshState,
+                            isRefreshing = state.trendingRefreshing,
+                            containerColor = MaterialTheme.colorScheme.surfaceVariant,
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.align(Alignment.TopCenter)
+                        )
+                    },
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .testTag("explore_pull_to_refresh")
+                ) {
+                Box(
+                    modifier = Modifier.fillMaxSize(),
+                    contentAlignment = Alignment.TopCenter
+                ) {
                 LazyColumn(
                     modifier = Modifier
                         .fillMaxSize()
@@ -422,6 +449,8 @@ fun ExploreScreen(
                             }
                         }
                     }
+                }
+                }
                 }
             }
         }

@@ -1155,6 +1155,42 @@ class MediaSelectionTest {
         assertTrue(adjacent[0].contains("M0.jpg"))
         assertTrue(adjacent[1].contains("M2.jpg"))
     }
+
+    @Test
+    fun `formatViewCount avoids duplicate views suffix and handles blank or live labels`() {
+        assertNull(MediaSelection.formatViewCount(null))
+        assertNull(MediaSelection.formatViewCount("   "))
+        assertEquals("816,932 views", MediaSelection.formatViewCount("816,932 views"))
+        assertEquals("17,404,749 views", MediaSelection.formatViewCount("17,404,749"))
+        assertEquals("1 view", MediaSelection.formatViewCount("1 view"))
+        assertEquals("4.2K watching", MediaSelection.formatViewCount("4.2K watching"))
+    }
+
+    @Test
+    fun `isShortCandidate detects hashtag and explicit Shorts without false positives`() {
+        assertTrue(MediaSelection.isShortCandidate("Funny moment #shorts #gaming"))
+        assertTrue(MediaSelection.isShortCandidate("Quick tip #Short"))
+        assertTrue(MediaSelection.isShortCandidate("Vertical clip", explicitShort = true))
+        assertFalse(MediaSelection.isShortCandidate("Short Film: The Lighthouse"))
+        assertFalse(MediaSelection.isShortCandidate("How to build shorter bridges"))
+    }
+
+    @Test
+    fun `pickBestThumbnailUrl chooses sharp resolution and normalizes protocol`() {
+        val candidates = listOf(
+            "http://i.ytimg.com/vi/abc/default.jpg" to 120,
+            "//i.ytimg.com/vi/abc/mqdefault.jpg" to 320,
+            "https://i.ytimg.com/vi/abc/hq720.jpg" to 1280,
+            "https://i.ytimg.com/vi/abc/maxresdefault.jpg" to 1920
+        )
+        assertEquals("https://i.ytimg.com/vi/abc/hq720.jpg", MediaSelection.pickBestThumbnailUrl(candidates))
+
+        val noWidths = listOf(
+            "http://i.ytimg.com/vi/abc/small.jpg" to 0,
+            "//i.ytimg.com/vi/abc/large.jpg" to 0
+        )
+        assertEquals("https://i.ytimg.com/vi/abc/large.jpg", MediaSelection.pickBestThumbnailUrl(noWidths))
+    }
 }
 
 

@@ -104,7 +104,9 @@ internal fun VideoInfoBlock(
                 val subtitle = when {
                     state.details != null -> {
                         val d = state.details
-                        "${d.views} views · ${if (d.livestream) "Live" else d.publishedAt}"
+                        val viewsLabel = MediaSelection.formatViewCount(d.views)
+                        val ageLabel = if (d.livestream) "Live" else d.publishedAt.takeIf { it.isNotBlank() }
+                        listOfNotNull(viewsLabel, ageLabel).joinToString(" · ").ifEmpty { "YouTube video" }
                     }
                     state.detailsLoading -> "Loading video details…"
                     else -> "Video details unavailable"
