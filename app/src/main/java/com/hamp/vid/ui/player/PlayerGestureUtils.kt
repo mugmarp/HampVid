@@ -51,7 +51,8 @@ data class HorizontalScrubHud(
     val targetPositionMs: Long,
     val deltaMs: Long,
     val chapterTitle: String? = null,
-    val storyboardFrame: StoryboardFrame? = null
+    val storyboardFrame: StoryboardFrame? = null,
+    val fineScrubScale: Float = 1f
 )
 
 @Immutable
@@ -149,6 +150,24 @@ object PlayerGestureMath {
         if (trackWidthPx <= 0f || durationMs <= 0L) return 0L
         val fraction = ((touchX - trackStartX) / trackWidthPx).coerceIn(0f, 1f)
         return (fraction.toDouble() * durationMs.toDouble()).roundToLong().coerceIn(0L, durationMs)
+    }
+
+    fun computeFineScrubScale(verticalLiftDp: Float): Float {
+        return when {
+            verticalLiftDp >= 72f -> 0.25f
+            verticalLiftDp >= 36f -> 0.50f
+            else -> 1.0f
+        }
+    }
+
+    fun computeScrubDeltaMsFloat(
+        dragAmountX: Float,
+        trackWidthPx: Float,
+        durationMs: Long,
+        precisionScale: Float
+    ): Float {
+        if (trackWidthPx <= 0f || durationMs <= 0L) return 0f
+        return (dragAmountX / trackWidthPx) * durationMs.toFloat() * precisionScale.coerceIn(0.1f, 1.0f)
     }
 
     fun formatSignedDeltaLabel(deltaMs: Long): String {

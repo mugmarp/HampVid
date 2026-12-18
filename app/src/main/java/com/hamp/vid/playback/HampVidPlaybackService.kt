@@ -207,6 +207,9 @@ object HampVidPlaybackHost {
     private var loadedSessionNonce: Int = -1
     private var loadedVideoId: String? = null
     private var seekGraceUntilMs: Long = 0L
+    private var pendingPostSeekTargetMs: Long = -1L
+    private var pendingPostSeekUntilMs: Long = 0L
+    private var wasPlayingBeforeLiveScrub: Boolean? = null
     private var lastAppliedQualityNonce: Int = -1
     private var lastAppliedManualHeight: Int? = null
     private var hasAppliedQualityParamsOnce: Boolean = false
@@ -508,7 +511,8 @@ object HampVidPlaybackHost {
             newPosition: Player.PositionInfo,
             reason: Int
         ) {
-            val pos = newPosition.positionMs.coerceAtLeast(0L)
+            val rawPos = newPosition.positionMs.coerceAtLeast(0L)
+            val pos = resolveSettledPosition(rawPos)
             val buf = player.bufferedPosition.coerceAtLeast(pos)
             _runtimeState.update { it.copy(positionMs = pos, bufferedPositionMs = buf) }
         }
@@ -574,7 +578,7 @@ object HampVidPlaybackHost {
                         null
                     }
                 }
-                val finalPos = restoredPos ?: player.currentPosition.coerceAtLeast(0L)
+                val finalPos = resolveSettledPosition(restoredPos ?: player.currentPosition.coerceAtLeast(0L))
                 _runtimeState.update { cur ->
                     cur.copy(
                         durationMs = validDuration,
@@ -621,7 +625,8 @@ object HampVidPlaybackHost {
             while (isActive) {
                 val player = exoPlayer ?: break
                 if (!player.isPlaying) break
-                val pos = player.currentPosition.coerceAtLeast(0L)
+                val rawPos = player.currentPosition.coerceAtLeast(0L)
+                val pos = resolveSettledPosition(rawPos)
                 val buf = player.bufferedPosition.coerceAtLeast(pos)
                 val rawDur = player.duration
                 val dur = if (rawDur != C.TIME_UNSET && rawDur > 0L) rawDur else 0L
@@ -731,6 +736,9 @@ object HampVidPlaybackHost {
                     loadedVideoId = state.videoId
                     loadedSourceSignature = null
                     useCompatibilityRenderer = false
+                    pendingPostSeekTargetMs = -1L
+                    pendingPostSeekUntilMs = 0L
+                    wasPlayingBeforeLiveScrub = null
                     stopStallWatchdog()
                     val snapshotPos = viewModel.savedPositionMs
                     pendingRestorePositionMs = snapshotPos
@@ -975,14 +983,51 @@ object HampVidPlaybackHost {
         }
     }
 
-    fun beginUserScrub() {
+    private fun resolveSettledPosition(reportedPosMs: Long): Long {
+        val target = pendingPostSeekTargetMs
+        if (target < 0L) return reportedPosMs
+        val now = SystemClock.elapsedRealtime()
+        if (now > pendingPostSeekUntilMs || kotlin.math.abs(reportedPosMs - target) <= 2_000L) {
+            pendingPostSeekTargetMs = -1L
+            pendingPostSeekUntilMs = 0L
+            return reportedPosMs
+        }
+        return target
+    }
+
+    fun beginUserScrub(pauseForLivePreview: Boolean = false) {
         seekGraceUntilMs = SystemClock.elapsedRealtime() + 12_000L
-        exoPlayer?.setSeekParameters(SeekParameters.CLOSEST_SYNC)
+        val player = exoPlayer ?: return
+        player.setSeekParameters(SeekParameters.CLOSEST_SYNC)
+        if (pauseForLivePreview && wasPlayingBeforeLiveScrub == null) {
+            val wasPlaying = player.isPlaying || player.playWhenReady
+            wasPlayingBeforeLiveScrub = wasPlaying
+            if (wasPlaying) {
+                player.pause()
+            }
+        }
+    }
+
+    fun scrubPreviewSeek(targetPositionMs: Long) {
+        val player = exoPlayer ?: return
+        if (player.mediaItemCount == 0 || player.isCurrentMediaItemLive) return
+        val rawDur = player.duration
+        val dur = if (rawDur != C.TIME_UNSET && rawDur > 0L) rawDur else _runtimeState.value.durationMs
+        val maxPos = if (dur > 0L) dur else Long.MAX_VALUE
+        val target = targetPositionMs.coerceIn(0L, maxPos)
+        seekGraceUntilMs = SystemClock.elapsedRealtime() + 12_000L
+        player.setSeekParameters(SeekParameters.CLOSEST_SYNC)
+        player.seekTo(target)
     }
 
     fun finishUserScrub(targetPositionMs: Long) {
+        val resumePlay = wasPlayingBeforeLiveScrub
+        wasPlayingBeforeLiveScrub = null
         exoPlayer?.setSeekParameters(SeekParameters.DEFAULT)
         performUserSeek(targetPositionMs, fastKeyFrame = false)
+        if (resumePlay == true && shouldAutoPlay) {
+            exoPlayer?.play()
+        }
     }
 
     fun performUserSeek(positionMs: Long, fastKeyFrame: Boolean = false) {
@@ -992,6 +1037,8 @@ object HampVidPlaybackHost {
         val maxPos = if (dur > 0L) dur else Long.MAX_VALUE
         val target = positionMs.coerceIn(0L, maxPos)
         seekGraceUntilMs = SystemClock.elapsedRealtime() + 8_000L
+        pendingPostSeekTargetMs = target
+        pendingPostSeekUntilMs = SystemClock.elapsedRealtime() + 900L
         stopStallWatchdog()
         player.setSeekParameters(if (fastKeyFrame) SeekParameters.CLOSEST_SYNC else SeekParameters.DEFAULT)
         _runtimeState.update { cur ->

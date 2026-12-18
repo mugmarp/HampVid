@@ -1122,6 +1122,39 @@ class MediaSelectionTest {
         assertNotNull(dash)
         assertEquals(listOf(1080, 720), MediaSelection.dashManifestHeights(dash!!.dashManifestXml))
     }
+
+    @Test
+    fun `parseStoryboardSpec preserves original levelIndex and literal dollar in sigh tokens`() {
+        // L0 has interval=0 and no video durationMs at first, or test skipped L0 with duration=0 when L1 has explicit interval
+        val spec = "https://i.ytimg.com/sb/vid999/storyboard3_L\$L/\$N.jpg?sqp=xyz|48#27#100#10#10#0#default#rs\$AOn4CL_L0|160#90#80#5#5#0#M\$M#rs\$AOn4CL_L1|320#180#120#5#5#1000#M\$M#rs\$AOn4CL_L2"
+        // With durationMs = 0L, L0 and L1 have interval 0 and are dropped, leaving L2 whose $L must still be 2!
+        val parsedNoDur = MediaSelection.parseStoryboardSpec(spec, durationMs = 0L)
+        assertNotNull(parsedNoDur)
+        val level2 = parsedNoDur!!.preferredLevel()!!
+        assertEquals(2, level2.levelIndex)
+        val frame2 = parsedNoDur.resolveFrameForPosition(27_000L)!!
+        assertTrue(frame2.url.contains("storyboard3_L2/M1.jpg"))
+        assertTrue("Literal dollar in sigh must be preserved", frame2.url.contains("sigh=rs\$AOn4CL_L2"))
+
+        // With durationMs = 160_000L, L1 derives proportionally without losing final frames to integer truncation
+        val specDerived = "https://i.ytimg.com/sb/vid999/storyboard3_L\$L/\$N.jpg?sqp=xyz|48#27#100#10#10#0#default#rs\$AOn4CL_L0|160#90#80#5#5#0#M\$M#rs\$AOn4CL_L1"
+        val parsedDerived = MediaSelection.parseStoryboardSpec(specDerived, durationMs = 160_000L)!!
+        val lastFrame = parsedDerived.resolveFrameForPosition(159_500L)!!
+        // Frame 79 of 80 -> 25 frames/sheet -> sheet 3 (index 3), inSheet 4 -> row 0, col 4
+        assertTrue(lastFrame.url.contains("storyboard3_L1/M3.jpg"))
+        assertEquals(0, lastFrame.row)
+        assertEquals(4, lastFrame.col)
+
+        val preloads = parsedDerived.initialPreloadUrls(maxSheets = 3)
+        assertEquals(3, preloads.size)
+        assertTrue(preloads[0].contains("M0.jpg"))
+        assertTrue(preloads[2].contains("M2.jpg"))
+
+        val adjacent = parsedDerived.resolveAdjacentSheetUrls(60_000L) // frame ~30 -> sheet 1 -> adjacent 0, 2
+        assertEquals(2, adjacent.size)
+        assertTrue(adjacent[0].contains("M0.jpg"))
+        assertTrue(adjacent[1].contains("M2.jpg"))
+    }
 }
 
 

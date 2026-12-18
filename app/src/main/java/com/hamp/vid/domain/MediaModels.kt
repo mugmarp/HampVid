@@ -105,6 +105,7 @@ data class LiveVideo(
 )
 
 data class StoryboardLevel(
+    val levelIndex: Int,
     val urlTemplate: String,
     val width: Int,
     val height: Int,
@@ -113,7 +114,9 @@ data class StoryboardLevel(
     val rows: Int,
     val intervalMs: Long,
     val sheetNameTemplate: String,
-    val sigh: String
+    val sigh: String,
+    val totalDurationMs: Long = 0L,
+    val isDerivedInterval: Boolean = false
 )
 
 data class StoryboardFrame(
@@ -137,32 +140,65 @@ data class StoryboardSpec(
         }
     }
 
-    fun resolveFrameForPosition(positionMs: Long): StoryboardFrame? {
-        val level = preferredLevel() ?: return null
-        val levelIndex = levels.indexOf(level).coerceAtLeast(0)
-        val frameIdx = (positionMs.coerceAtLeast(0L) / level.intervalMs)
-            .toInt()
-            .coerceIn(0, (level.count - 1).coerceAtLeast(0))
-        val framesPerSheet = (level.cols * level.rows).coerceAtLeast(1)
-        val sheetIdx = frameIdx / framesPerSheet
-        val inSheetIdx = frameIdx % framesPerSheet
-        val row = inSheetIdx / level.cols
-        val col = inSheetIdx % level.cols
+    fun resolveSheetUrl(level: StoryboardLevel, sheetIdx: Int): String {
+        val safeSheetIdx = sheetIdx.coerceAtLeast(0)
         val sheetName = level.sheetNameTemplate
-            .replace("\$M", sheetIdx.toString())
-            .ifBlank { "M$sheetIdx" }
+            .replace("\$M", safeSheetIdx.toString())
+            .ifBlank { "M$safeSheetIdx" }
         val base = level.urlTemplate
-            .replace("\$L", levelIndex.toString())
+            .replace("\$L", level.levelIndex.toString())
             .replace("\$N", sheetName)
-        val finalUrl = if (level.sigh.isNotBlank()) {
-            val encodedSigh = java.net.URLEncoder.encode(level.sigh, "UTF-8")
+        return if (level.sigh.isNotBlank()) {
+            // Preserve literal '$' inside YouTube CDN sigh tokens (e.g. rs$AOn4CL...)
+            val encodedSigh = java.net.URLEncoder.encode(level.sigh, "UTF-8").replace("%24", "$")
             val sep = if (base.contains('?')) '&' else '?'
             "$base${sep}sigh=$encodedSigh"
         } else {
             base
         }
+    }
+
+    private fun resolveFrameIndex(level: StoryboardLevel, positionMs: Long): Int {
+        val pos = positionMs.coerceAtLeast(0L)
+        val maxIdx = (level.count - 1).coerceAtLeast(0)
+        val rawIdx = if (level.isDerivedInterval && level.totalDurationMs > 0L && level.count > 1) {
+            ((pos.toDouble() / level.totalDurationMs.toDouble()) * level.count.toDouble()).toInt()
+        } else {
+            (pos / level.intervalMs.coerceAtLeast(1L)).toInt()
+        }
+        return rawIdx.coerceIn(0, maxIdx)
+    }
+
+    fun initialPreloadUrls(maxSheets: Int = 3): List<String> {
+        val level = preferredLevel() ?: return emptyList()
+        val framesPerSheet = (level.cols * level.rows).coerceAtLeast(1)
+        val totalSheets = ((level.count + framesPerSheet - 1) / framesPerSheet).coerceAtLeast(1)
+        val limit = maxSheets.coerceIn(1, totalSheets)
+        return (0 until limit).map { sheetIdx -> resolveSheetUrl(level, sheetIdx) }
+    }
+
+    fun resolveAdjacentSheetUrls(positionMs: Long): List<String> {
+        val level = preferredLevel() ?: return emptyList()
+        val frameIdx = resolveFrameIndex(level, positionMs)
+        val framesPerSheet = (level.cols * level.rows).coerceAtLeast(1)
+        val totalSheets = ((level.count + framesPerSheet - 1) / framesPerSheet).coerceAtLeast(1)
+        val sheetIdx = frameIdx / framesPerSheet
+        return listOf(sheetIdx - 1, sheetIdx + 1)
+            .filter { it in 0 until totalSheets }
+            .distinct()
+            .map { resolveSheetUrl(level, it) }
+    }
+
+    fun resolveFrameForPosition(positionMs: Long): StoryboardFrame? {
+        val level = preferredLevel() ?: return null
+        val frameIdx = resolveFrameIndex(level, positionMs)
+        val framesPerSheet = (level.cols * level.rows).coerceAtLeast(1)
+        val sheetIdx = frameIdx / framesPerSheet
+        val inSheetIdx = frameIdx % framesPerSheet
+        val row = inSheetIdx / level.cols
+        val col = inSheetIdx % level.cols
         return StoryboardFrame(
-            url = finalUrl,
+            url = resolveSheetUrl(level, sheetIdx),
             row = row,
             col = col,
             cols = level.cols,
@@ -246,23 +282,25 @@ object MediaSelection {
         if (parts.size < 2) return null
         val urlTemplate = parts[0].trim()
         if (!urlTemplate.startsWith("https://")) return null
-        val levels = parts.drop(1).mapNotNull { entry ->
+        val levels = parts.drop(1).mapIndexedNotNull { idx, entry ->
             val fields = entry.split('#')
-            if (fields.size < 7) return@mapNotNull null
-            val width = fields[0].toIntOrNull()?.takeIf { it > 0 } ?: return@mapNotNull null
-            val height = fields[1].toIntOrNull()?.takeIf { it > 0 } ?: return@mapNotNull null
-            val count = fields[2].toIntOrNull()?.takeIf { it > 0 } ?: return@mapNotNull null
-            val cols = fields[3].toIntOrNull()?.takeIf { it > 0 } ?: return@mapNotNull null
-            val rows = fields[4].toIntOrNull()?.takeIf { it > 0 } ?: return@mapNotNull null
+            if (fields.size < 7) return@mapIndexedNotNull null
+            val width = fields[0].toIntOrNull()?.takeIf { it > 0 } ?: return@mapIndexedNotNull null
+            val height = fields[1].toIntOrNull()?.takeIf { it > 0 } ?: return@mapIndexedNotNull null
+            val count = fields[2].toIntOrNull()?.takeIf { it > 0 } ?: return@mapIndexedNotNull null
+            val cols = fields[3].toIntOrNull()?.takeIf { it > 0 } ?: return@mapIndexedNotNull null
+            val rows = fields[4].toIntOrNull()?.takeIf { it > 0 } ?: return@mapIndexedNotNull null
             val rawInterval = fields[5].toLongOrNull() ?: 0L
+            val isDerived = rawInterval <= 0L
             val intervalMs = when {
                 rawInterval > 0L -> rawInterval
                 durationMs > 0L && count > 0 -> (durationMs / count).coerceAtLeast(1_000L)
-                else -> return@mapNotNull null
+                else -> return@mapIndexedNotNull null
             }
             val sheetName = fields[6].trim()
             val sigh = fields.getOrNull(7)?.trim().orEmpty()
             StoryboardLevel(
+                levelIndex = idx,
                 urlTemplate = urlTemplate,
                 width = width,
                 height = height,
@@ -271,7 +309,9 @@ object MediaSelection {
                 rows = rows,
                 intervalMs = intervalMs,
                 sheetNameTemplate = sheetName,
-                sigh = sigh
+                sigh = sigh,
+                totalDurationMs = durationMs,
+                isDerivedInterval = isDerived
             )
         }
         return if (levels.isNotEmpty()) StoryboardSpec(levels) else null

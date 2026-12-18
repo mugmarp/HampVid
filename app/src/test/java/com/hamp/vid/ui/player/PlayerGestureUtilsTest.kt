@@ -134,4 +134,21 @@ class PlayerGestureUtilsTest {
         assertEquals("-1:15", PlayerGestureMath.formatSignedDeltaLabel(-75_000L))
         assertEquals("0s", PlayerGestureMath.formatSignedDeltaLabel(400L))
     }
+
+    @Test
+    fun `fine scrub vertical lift scales precision smoothly`() {
+        assertEquals(1.0f, PlayerGestureMath.computeFineScrubScale(0f), 0.001f)
+        assertEquals(1.0f, PlayerGestureMath.computeFineScrubScale(35f), 0.001f)
+        assertEquals(0.50f, PlayerGestureMath.computeFineScrubScale(36f), 0.001f)
+        assertEquals(0.50f, PlayerGestureMath.computeFineScrubScale(71f), 0.001f)
+        assertEquals(0.25f, PlayerGestureMath.computeFineScrubScale(72f), 0.001f)
+
+        val fullDelta = PlayerGestureMath.computeScrubDeltaMsFloat(100f, 1000f, 120_000L, 1.0f)
+        val halfDelta = PlayerGestureMath.computeScrubDeltaMsFloat(100f, 1000f, 120_000L, 0.50f)
+        val quarterDelta = PlayerGestureMath.computeScrubDeltaMsFloat(100f, 1000f, 120_000L, 0.25f)
+
+        assertEquals(12_000f, fullDelta, 0.01f)
+        assertEquals(6_000f, halfDelta, 0.01f)
+        assertEquals(3_000f, quarterDelta, 0.01f)
+    }
 }

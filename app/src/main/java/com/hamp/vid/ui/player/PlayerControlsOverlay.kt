@@ -73,11 +73,13 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshots.SnapshotStateMap
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -597,6 +599,7 @@ internal fun BoxScope.PlayerControlsLayer(
     isCompactHeight: Boolean,
     isSeekable: Boolean
 ) {
+    val context = LocalContext.current
     val state = props.state
     val activeSource = props.activeSource
     val controlsCutoutPadding = when {
@@ -615,13 +618,80 @@ internal fun BoxScope.PlayerControlsLayer(
     val showingAutoAdvance = autoAdvanceSeconds != null && upcomingItem != null
     val isScrubActive = (props.isScrubbing || props.isHorizontalGestureScrubbing) && props.durationMs > 0L && !isLive
 
+    // Per-video bounded sprite-sheet bitmap cache to eliminate blank flashes across sheet boundaries
+    val sheetBitmapCache = remember(state.videoId) { mutableStateMapOf<String, ImageBitmap>() }
+    val storyboardSpec = state.details?.storyboardSpec
+    val activeScrubTargetMs = if (isScrubActive) {
+        props.displayedPositionMs.coerceIn(0L, props.durationMs)
+    } else {
+        0L
+    }
+
+    LaunchedEffect(state.videoId, state.offlineOnly, storyboardSpec) {
+        if (state.offlineOnly || storyboardSpec == null) return@LaunchedEffect
+        val preloadUrls = storyboardSpec.initialPreloadUrls(maxSheets = 3)
+        val loader = context.imageLoader
+        preloadUrls.forEach { url ->
+            if (!sheetBitmapCache.containsKey(url)) {
+                val loaded = withContext(Dispatchers.IO) {
+                    runCatching {
+                        val req = ImageRequest.Builder(context)
+                            .data(url)
+                            .allowHardware(false)
+                            .build()
+                        val res = loader.execute(req) as? SuccessResult
+                        (res?.drawable as? BitmapDrawable)?.bitmap?.asImageBitmap()
+                    }.getOrNull()
+                }
+                if (loaded != null) {
+                    if (sheetBitmapCache.size >= 16) {
+                        sheetBitmapCache.keys.firstOrNull()?.let { oldest -> sheetBitmapCache.remove(oldest) }
+                    }
+                    sheetBitmapCache[url] = loaded
+                }
+            }
+        }
+    }
+
+    val currentSheetUrl = if (isScrubActive) {
+        storyboardSpec?.resolveFrameForPosition(activeScrubTargetMs)?.url
+    } else {
+        null
+    }
+
+    LaunchedEffect(isScrubActive, currentSheetUrl, storyboardSpec) {
+        if (!isScrubActive || state.offlineOnly || storyboardSpec == null) return@LaunchedEffect
+        val adjacentUrls = storyboardSpec.resolveAdjacentSheetUrls(activeScrubTargetMs)
+        val loader = context.imageLoader
+        adjacentUrls.forEach { url ->
+            if (!sheetBitmapCache.containsKey(url)) {
+                val loaded = withContext(Dispatchers.IO) {
+                    runCatching {
+                        val req = ImageRequest.Builder(context)
+                            .data(url)
+                            .allowHardware(false)
+                            .build()
+                        val res = loader.execute(req) as? SuccessResult
+                        (res?.drawable as? BitmapDrawable)?.bitmap?.asImageBitmap()
+                    }.getOrNull()
+                }
+                if (loaded != null) {
+                    if (sheetBitmapCache.size >= 16) {
+                        sheetBitmapCache.keys.firstOrNull()?.let { oldest -> sheetBitmapCache.remove(oldest) }
+                    }
+                    sheetBitmapCache[url] = loaded
+                }
+            }
+        }
+    }
+
     // WebVTT Caption Overlay cleanly clears the measured bottom seek bar & time row
     if (props.captionText.isNotBlank() && showNativeVideo && !isScrubActive) {
-        val visibleOffset = (measuredBottomBarDp + 6.dp).coerceAtLeast(
-            if (isCompactHeight) 94.dp else 104.dp
+        val visibleOffset = (measuredBottomBarDp + 4.dp).coerceAtLeast(
+            if (isCompactHeight) 82.dp else 98.dp
         )
         val captionBottom by animateDpAsState(
-            targetValue = if (props.showControls) visibleOffset else 16.dp,
+            targetValue = if (props.showControls) visibleOffset else 14.dp,
             animationSpec = tween(durationMillis = 150),
             label = "caption_bottom_padding"
         )
@@ -654,79 +724,636 @@ internal fun BoxScope.PlayerControlsLayer(
         )
     }
 
-    // Floating Storyboard + Chapter + Delta Scrubbing HUD
-    if (isScrubActive) {
-        val targetPos = props.displayedPositionMs.coerceIn(0L, props.durationMs)
-        val frame = state.details?.storyboardSpec?.resolveFrameForPosition(targetPos)
+    // Non-overlapping Vertical Chrome Stack: Top Bar + Flexible Middle Zone + Bottom Bar
+    Column(modifier = Modifier.fillMaxSize()) {
+        // Top Player Bar (auto-hides during active scrubbing so preview card has full headroom)
+        AnimatedVisibility(
+            visible = props.showControls && !isScrubActive && !props.isHorizontalGestureScrubbing,
+            enter = fadeIn(tween(150)),
+            exit = fadeOut(tween(120))
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .then(controlsCutoutPadding)
+                    .padding(
+                        horizontal = 6.dp,
+                        vertical = if (isCompactHeight) 0.dp else 4.dp
+                    ),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                IconButton(
+                    onClick = props.onBackOrExitFullscreen,
+                    modifier = Modifier.testTag("player_back_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.KeyboardArrowDown,
+                        contentDescription = if (state.isFullscreen) "Exit fullscreen" else "Close player",
+                        tint = Color.White,
+                        modifier = Modifier.size(if (isCompactHeight) 24.dp else 28.dp)
+                    )
+                }
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(horizontal = 4.dp)
+                ) {
+                    Text(
+                        text = state.title,
+                        color = Color.White,
+                        style = MaterialTheme.typography.titleSmall,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    if (state.channel.isNotBlank() && !isCompactHeight) {
+                        Text(
+                            text = state.channel,
+                            color = Color.White.copy(alpha = 0.72f),
+                            style = MaterialTheme.typography.labelMedium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+
+                val showQueuePill = state.queue.size > 1 || state.playlistName != null
+                if (showQueuePill) {
+                    PlayerControlPill(
+                        onClick = props.onOpenQueue,
+                        testTag = "player_queue_button"
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(3.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Outlined.PlaylistPlay,
+                                contentDescription = "Open playback queue",
+                                tint = Color.White,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Text(
+                                text = "${state.queueIndex + 1}/${state.queue.size}",
+                                color = Color.White,
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1
+                            )
+                        }
+                    }
+                }
+
+                if (isCompactWidth && props.pipSupported) {
+                    PlayerControlPill(
+                        onClick = props.onEnterPip,
+                        testTag = "player_pip_button",
+                        enabled = props.canEnterPipManually && showNativeVideo
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.PictureInPictureAlt,
+                            contentDescription = stringResource(R.string.cd_pip_enter),
+                            tint = if (props.canEnterPipManually && showNativeVideo) {
+                                Color.White
+                            } else {
+                                Color.White.copy(alpha = 0.4f)
+                            },
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
+                }
+
+                if ((!state.offlineOnly || state.queue.size > 1) && (!isCompactWidth || (!showQueuePill && !props.pipSupported))) {
+                    PlayerControlPill(
+                        onClick = props.onToggleAutoplayNext,
+                        testTag = "player_autoplay_button"
+                    ) {
+                        Icon(
+                            imageVector = if (state.autoplayNextEnabled) {
+                                Icons.Filled.PlayCircle
+                            } else {
+                                Icons.Outlined.PauseCircle
+                            },
+                            contentDescription = if (state.autoplayNextEnabled) {
+                                "Autoplay next on"
+                            } else {
+                                "Autoplay next off"
+                            },
+                            tint = if (state.autoplayNextEnabled) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                Color.White.copy(alpha = 0.7f)
+                            },
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
+                }
+
+                if (!state.offlineOnly) {
+                    PlayerControlPill(
+                        onClick = props.onOpenCaptions,
+                        testTag = "player_captions_button"
+                    ) {
+                        Text(
+                            text = "CC",
+                            color = if (state.selectedCaptionTrack != null) MaterialTheme.colorScheme.primary else Color.White,
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+
+                if (activeSource != null) {
+                    Box(
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable(role = Role.Button, onClick = props.onOpenQuality)
+                            .testTag("player_quality_button"),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.28f))
+                                .border(1.dp, MaterialTheme.colorScheme.primary, RoundedCornerShape(8.dp))
+                                .padding(horizontal = 8.dp, vertical = 4.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = state.qualityBadgeLabel.ifBlank { activeSource.qualityLabel },
+                                color = Color.White,
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // Flexible Middle Zone: mathematically guarantees zero overlap between Top Bar and Bottom SeekBar/Controls
+        Box(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth(),
+            contentAlignment = Alignment.Center
+        ) {
+            if (isScrubActive && (props.isHorizontalGestureScrubbing || !props.showControls)) {
+                val targetPos = activeScrubTargetMs
+                val frame = storyboardSpec?.resolveFrameForPosition(targetPos)
+                val chapter = MediaSelection.chapterAt(state.details?.chapters.orEmpty(), targetPos)
+                val scrubHud = HorizontalScrubHud(
+                    originPositionMs = props.scrubOriginPositionMs,
+                    targetPositionMs = targetPos,
+                    deltaMs = targetPos - props.scrubOriginPositionMs,
+                    chapterTitle = chapter?.title,
+                    storyboardFrame = frame,
+                    fineScrubScale = props.fineScrubScale
+                )
+                StoryboardScrubPreviewCard(
+                    hud = scrubHud,
+                    durationMs = props.durationMs,
+                    isCompactHeight = isCompactHeight,
+                    showDeltaBadge = true,
+                    sheetBitmapCache = sheetBitmapCache
+                )
+            } else {
+                androidx.compose.animation.AnimatedVisibility(
+                    visible = (props.showControls || showingAutoAdvance) && !isScrubActive,
+                    enter = fadeIn(tween(150)),
+                    exit = fadeOut(tween(140))
+                ) {
+                    if (showingAutoAdvance) {
+                        UpNextCountdownOverlayCard(
+                            nextItem = upcomingItem,
+                            secondsLeft = autoAdvanceSeconds,
+                            isCompactHeight = isCompactHeight,
+                            onPlayNow = props.onPlayNextNow,
+                            onCancel = props.onCancelAutoAdvance
+                        )
+                    } else if (!showNativeVideo) {
+                        val hasAdjacent = state.hasAnyAdjacentTrack
+                        val skipIconSize = if (isCompactHeight) 24.dp else 30.dp
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(if (isCompactHeight) 14.dp else 24.dp)
+                        ) {
+                            if (hasAdjacent) {
+                                IconButton(
+                                    onClick = props.onPrevious,
+                                    enabled = state.hasPrevious,
+                                    modifier = Modifier.testTag("player_previous_button")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.SkipPrevious,
+                                        contentDescription = "Previous video",
+                                        tint = if (state.hasPrevious) Color.White else Color.White.copy(alpha = 0.35f),
+                                        modifier = Modifier.size(skipIconSize)
+                                    )
+                                }
+                            }
+
+                            if (state.detailsLoading) {
+                                Column(
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    CircularProgressIndicator(
+                                        color = Color.White,
+                                        modifier = Modifier.size(if (isCompactHeight) 28.dp else 36.dp)
+                                    )
+                                    Text(
+                                        text = "Loading video…",
+                                        color = Color.White,
+                                        style = MaterialTheme.typography.titleSmall
+                                    )
+                                }
+                            } else {
+                                Button(
+                                    onClick = {
+                                        if (state.offlineOnly) props.onPlayOnline() else props.onRetryDetails()
+                                    },
+                                    shape = RoundedCornerShape(24.dp),
+                                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary),
+                                    modifier = Modifier.testTag("player_retry_playback_button")
+                                ) {
+                                    Icon(imageVector = Icons.Filled.Refresh, contentDescription = null)
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Text(if (state.offlineOnly) "Play online" else "Retry playback")
+                                }
+                            }
+
+                            if (hasAdjacent) {
+                                val hasNext = state.nextQueueItem != null
+                                IconButton(
+                                    onClick = props.onNext,
+                                    enabled = hasNext,
+                                    modifier = Modifier.testTag("player_next_button")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.SkipNext,
+                                        contentDescription = "Next video",
+                                        tint = if (hasNext) Color.White else Color.White.copy(alpha = 0.35f),
+                                        modifier = Modifier.size(skipIconSize)
+                                    )
+                                }
+                            }
+                        }
+                    } else {
+                        val hasAdjacent = state.hasAnyAdjacentTrack
+                        val centerButtonSize = if (isCompactHeight) 48.dp else 56.dp
+                        val centerIconSize = if (isCompactHeight) 26.dp else 32.dp
+                        val seekIconSize = if (isCompactHeight) 24.dp else 30.dp
+                        val skipIconSize = if (isCompactHeight) 24.dp else 30.dp
+                        val centerSpacing = if (isCompactHeight) 16.dp else 26.dp
+
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(centerSpacing)
+                        ) {
+                            if (hasAdjacent) {
+                                val canRestartOrPrev = state.hasPrevious || (isSeekable && props.displayedPositionMs > 5_000L)
+                                IconButton(
+                                    onClick = props.onPrevious,
+                                    enabled = canRestartOrPrev,
+                                    modifier = Modifier.testTag("player_previous_button")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.SkipPrevious,
+                                        contentDescription = if (isSeekable && props.displayedPositionMs > 5_000L) {
+                                            "Restart video"
+                                        } else {
+                                            "Previous video"
+                                        },
+                                        tint = if (canRestartOrPrev) Color.White else Color.White.copy(alpha = 0.35f),
+                                        modifier = Modifier.size(skipIconSize)
+                                    )
+                                }
+                            } else {
+                                IconButton(
+                                    onClick = { props.onSeekBy(-PlayerGestureMath.DEFAULT_SEEK_STEP_MS) },
+                                    enabled = isSeekable,
+                                    modifier = Modifier.testTag("player_rewind_button")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.FastRewind,
+                                        contentDescription = "Rewind 10 seconds",
+                                        tint = if (isSeekable) Color.White else Color.White.copy(alpha = 0.35f),
+                                        modifier = Modifier.size(seekIconSize)
+                                    )
+                                }
+                            }
+
+                            Box(
+                                modifier = Modifier
+                                    .size(centerButtonSize)
+                                    .clip(CircleShape)
+                                    .background(Color.White.copy(alpha = 0.16f))
+                                    .border(1.5.dp, Color.White.copy(alpha = 0.35f), CircleShape)
+                                    .clickable(role = Role.Button, onClick = props.onPlayPause)
+                                    .testTag("player_play_pause_button"),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                if (props.isBuffering) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(if (isCompactHeight) 22.dp else 28.dp),
+                                        strokeWidth = 2.5.dp,
+                                        color = Color.White
+                                    )
+                                } else {
+                                    Icon(
+                                        imageVector = when {
+                                            props.isPlaying -> Icons.Filled.Pause
+                                            props.isEnded -> Icons.Filled.Replay
+                                            else -> Icons.Filled.PlayArrow
+                                        },
+                                        contentDescription = when {
+                                            props.isPlaying -> "Pause"
+                                            props.isEnded -> "Replay"
+                                            else -> "Play"
+                                        },
+                                        tint = Color.White,
+                                        modifier = Modifier.size(centerIconSize)
+                                    )
+                                }
+                            }
+
+                            if (hasAdjacent) {
+                                val hasNext = state.nextQueueItem != null
+                                IconButton(
+                                    onClick = props.onNext,
+                                    enabled = hasNext,
+                                    modifier = Modifier.testTag("player_next_button")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.SkipNext,
+                                        contentDescription = "Next video",
+                                        tint = if (hasNext) Color.White else Color.White.copy(alpha = 0.35f),
+                                        modifier = Modifier.size(skipIconSize)
+                                    )
+                                }
+                            } else {
+                                IconButton(
+                                    onClick = { props.onSeekBy(PlayerGestureMath.DEFAULT_SEEK_STEP_MS) },
+                                    enabled = isSeekable,
+                                    modifier = Modifier.testTag("player_forward_button")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.FastForward,
+                                        contentDescription = "Forward 10 seconds",
+                                        tint = if (isSeekable) Color.White else Color.White.copy(alpha = 0.35f),
+                                        modifier = Modifier.size(seekIconSize)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Bottom Seek Bar (with buffered progress + chapter ticks + fine scrub) & Controls Row
+        AnimatedVisibility(
+            visible = (props.showControls || props.isScrubbing) && !showingAutoAdvance && !props.isHorizontalGestureScrubbing,
+            enter = fadeIn(tween(150)),
+            exit = fadeOut(tween(180))
+        ) {
+            val chapters = state.details?.chapters.orEmpty()
+            val currentChapter = if (showNativeVideo && chapters.isNotEmpty() && !isLive) {
+                MediaSelection.chapterAt(chapters, props.displayedPositionMs)
+            } else {
+                null
+            }
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .onSizeChanged { bottomBarHeightPx = it.height }
+                    .then(controlsCutoutPadding)
+                    .padding(horizontal = if (isCompactWidth) 6.dp else 10.dp)
+            ) {
+                if (showNativeVideo && (!isLive || props.durationMs > 0L)) {
+                    PlayerSeekBar(
+                        positionMs = props.displayedPositionMs,
+                        bufferedPositionMs = props.bufferedPositionMs,
+                        durationMs = props.durationMs,
+                        chapters = chapters,
+                        isScrubbing = props.isScrubbing,
+                        isCompactHeight = isCompactHeight,
+                        enabled = props.durationMs > 0L,
+                        onScrubChange = props.onScrubChange,
+                        onScrubFinish = props.onScrubFinish,
+                        onScrubCancel = props.onScrubCancel
+                    )
+                }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 4.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    if (isLive) {
+                        Row(
+                            modifier = Modifier
+                                .weight(1f)
+                                .padding(end = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(4.dp))
+                                    .background(MaterialTheme.colorScheme.primary)
+                                    .padding(horizontal = 6.dp, vertical = 2.dp)
+                            ) {
+                                Text(
+                                    text = "LIVE",
+                                    color = Color.White,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
+                            }
+                            Text(
+                                text = if (props.durationMs > 0L) formatPlayerTime(props.durationMs) else "Streaming",
+                                color = Color.White.copy(alpha = 0.85f),
+                                style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    } else {
+                        val timeLabel = if (showNativeVideo) {
+                            "${formatPlayerTime(props.displayedPositionMs)} / ${
+                                if (props.durationMs > 0L) formatPlayerTime(props.durationMs) else state.details?.duration ?: "--:--"
+                            }"
+                        } else {
+                            "--:-- / ${state.details?.duration ?: "--:--"}"
+                        }
+                        Row(
+                            modifier = Modifier
+                                .weight(1f)
+                                .padding(end = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Text(
+                                text = timeLabel,
+                                color = Color.White.copy(alpha = 0.90f),
+                                style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                            if (currentChapter != null) {
+                                Text(
+                                    text = "· ${currentChapter.title}",
+                                    color = Color.White.copy(alpha = 0.68f),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    }
+
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        PlayerControlPill(
+                            onClick = props.onOpenSpeed,
+                            testTag = "player_speed_button",
+                            enabled = showNativeVideo
+                        ) {
+                            Text(
+                                text = if (state.playbackSpeed == 1.0f) "1×" else "${state.playbackSpeed}×",
+                                color = if (showNativeVideo) Color.White else Color.White.copy(alpha = 0.4f),
+                                style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        }
+
+                        PlayerControlPill(
+                            onClick = props.onToggleAspectRatio,
+                            testTag = "player_aspect_button",
+                            enabled = showNativeVideo
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.AspectRatio,
+                                contentDescription = "Toggle aspect ratio",
+                                tint = when {
+                                    !showNativeVideo -> Color.White.copy(alpha = 0.4f)
+                                    state.fillScreen -> MaterialTheme.colorScheme.primary
+                                    else -> Color.White
+                                },
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
+
+                        if (!isCompactWidth && props.pipSupported) {
+                            PlayerControlPill(
+                                onClick = props.onEnterPip,
+                                testTag = "player_pip_button",
+                                enabled = props.canEnterPipManually && showNativeVideo
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.PictureInPictureAlt,
+                                    contentDescription = stringResource(R.string.cd_pip_enter),
+                                    tint = if (props.canEnterPipManually && showNativeVideo) {
+                                        Color.White
+                                    } else {
+                                        Color.White.copy(alpha = 0.4f)
+                                    },
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            }
+                        }
+
+                        IconButton(
+                            onClick = props.onToggleFullscreen,
+                            modifier = Modifier.testTag("player_fullscreen_button")
+                        ) {
+                            Icon(
+                                imageVector = if (state.isFullscreen) {
+                                    Icons.Outlined.FullscreenExit
+                                } else {
+                                    Icons.Outlined.Fullscreen
+                                },
+                                contentDescription = if (state.isFullscreen) "Exit fullscreen" else "Enter fullscreen",
+                                tint = Color.White,
+                                modifier = Modifier.size(22.dp)
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Track-aligned Storyboard Preview Card during SeekBar Drag (unobstructed headroom since Top/Center hide)
+    if (isScrubActive && props.showControls && !props.isHorizontalGestureScrubbing) {
+        val targetPos = activeScrubTargetMs
+        val frame = storyboardSpec?.resolveFrameForPosition(targetPos)
         val chapter = MediaSelection.chapterAt(state.details?.chapters.orEmpty(), targetPos)
         val scrubHud = HorizontalScrubHud(
             originPositionMs = props.scrubOriginPositionMs,
             targetPositionMs = targetPos,
             deltaMs = targetPos - props.scrubOriginPositionMs,
             chapterTitle = chapter?.title,
-            storyboardFrame = frame
+            storyboardFrame = frame,
+            fineScrubScale = props.fineScrubScale
         )
-        if (props.isHorizontalGestureScrubbing || !props.showControls) {
-            Box(
-                modifier = Modifier
-                    .align(Alignment.Center)
-                    .padding(horizontal = 16.dp)
-            ) {
+        BoxWithConstraints(
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .fillMaxWidth()
+                .then(controlsCutoutPadding)
+                .padding(
+                    start = 10.dp,
+                    end = 10.dp,
+                    bottom = measuredBottomBarDp.coerceAtLeast(if (isCompactHeight) 82.dp else 94.dp) + 4.dp
+                )
+        ) {
+            val cardWidth = if (scrubHud.storyboardFrame != null) {
+                if (isCompactHeight) 114.dp else 156.dp
+            } else {
+                if (isCompactHeight) 128.dp else 148.dp
+            }
+            val fraction = (targetPos.toFloat() / props.durationMs.coerceAtLeast(1L).toFloat()).coerceIn(0f, 1f)
+            val maxOffsetDp = (maxWidth - cardWidth).coerceAtLeast(0.dp)
+            val targetX = ((maxWidth * fraction) - (cardWidth / 2f)).coerceIn(0.dp, maxOffsetDp)
+            Box(modifier = Modifier.offset(x = targetX)) {
                 StoryboardScrubPreviewCard(
                     hud = scrubHud,
                     durationMs = props.durationMs,
                     isCompactHeight = isCompactHeight,
-                    showDeltaBadge = true
+                    showDeltaBadge = abs(scrubHud.deltaMs) >= 1_000L,
+                    sheetBitmapCache = sheetBitmapCache
                 )
-            }
-        } else {
-            BoxWithConstraints(
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .fillMaxWidth()
-                    .then(controlsCutoutPadding)
-                    .padding(
-                        start = 10.dp,
-                        end = 10.dp,
-                        bottom = measuredBottomBarDp.coerceAtLeast(64.dp) + 6.dp
-                    )
-            ) {
-                val cardWidth = if (scrubHud.storyboardFrame != null) {
-                    if (isCompactHeight) 132.dp else 156.dp
-                } else {
-                    148.dp
-                }
-                val fraction = (targetPos.toFloat() / props.durationMs.coerceAtLeast(1L).toFloat()).coerceIn(0f, 1f)
-                val maxOffsetDp = (maxWidth - cardWidth).coerceAtLeast(0.dp)
-                val targetX = ((maxWidth * fraction) - (cardWidth / 2f)).coerceIn(0.dp, maxOffsetDp)
-                Box(modifier = Modifier.offset(x = targetX)) {
-                    StoryboardScrubPreviewCard(
-                        hud = scrubHud,
-                        durationMs = props.durationMs,
-                        isCompactHeight = isCompactHeight,
-                        showDeltaBadge = abs(scrubHud.deltaMs) >= 1_000L
-                    )
-                }
             }
         }
     }
 
-    // Watch-history Auto-Resume notice pill ("Resumed from MM:SS · Start over")
+    // Watch-history Auto-Resume notice pill ("Resumed from MM:SS · Start over") positioned safely without collision
     val resumedMs = state.historyResumedFromMs
     AnimatedVisibility(
-        visible = resumedMs != null && showNativeVideo && !showingAutoAdvance && !isScrubActive,
+        visible = resumedMs != null && showNativeVideo && !showingAutoAdvance && !isScrubActive &&
+            !(isCompactHeight && props.showControls && props.toastHud != null),
         enter = fadeIn(tween(180)),
         exit = fadeOut(tween(220)),
         modifier = Modifier
-            .align(Alignment.BottomStart)
+            .align(if (isCompactHeight && props.showControls) Alignment.TopCenter else Alignment.BottomStart)
             .then(controlsCutoutPadding)
             .padding(
                 start = 12.dp,
                 end = 12.dp,
-                bottom = if (props.showControls) {
-                    measuredBottomBarDp.coerceAtLeast(72.dp) + 8.dp
-                } else {
-                    16.dp
+                top = if (isCompactHeight && props.showControls) 50.dp else 0.dp,
+                bottom = when {
+                    isCompactHeight && props.showControls -> 0.dp
+                    props.showControls -> measuredBottomBarDp.coerceAtLeast(72.dp) + 8.dp
+                    else -> 16.dp
                 }
             )
     ) {
@@ -771,526 +1398,6 @@ internal fun BoxScope.PlayerControlsLayer(
             }
         }
     }
-
-    // Top Player Bar: Back + Title/Channel + Queue/Autoplay + CC + Quality
-    AnimatedVisibility(
-        visible = props.showControls && !props.isHorizontalGestureScrubbing,
-        enter = fadeIn(tween(150)),
-        exit = fadeOut(tween(180)),
-        modifier = Modifier.align(Alignment.TopCenter)
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .then(controlsCutoutPadding)
-                .padding(
-                    horizontal = 6.dp,
-                    vertical = if (isCompactHeight) 2.dp else 6.dp
-                ),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            IconButton(
-                onClick = props.onBackOrExitFullscreen,
-                modifier = Modifier.testTag("player_back_button")
-            ) {
-                Icon(
-                    imageVector = Icons.Filled.KeyboardArrowDown,
-                    contentDescription = if (state.isFullscreen) "Exit fullscreen" else "Close player",
-                    tint = Color.White,
-                    modifier = Modifier.size(28.dp)
-                )
-            }
-            Column(
-                modifier = Modifier
-                    .weight(1f)
-                    .padding(horizontal = 6.dp)
-            ) {
-                Text(
-                    text = state.title,
-                    color = Color.White,
-                    style = MaterialTheme.typography.titleSmall,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                if (state.channel.isNotBlank() && !isCompactHeight) {
-                    Text(
-                        text = state.channel,
-                        color = Color.White.copy(alpha = 0.72f),
-                        style = MaterialTheme.typography.labelMedium,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-            }
-
-            val showQueuePill = state.queue.size > 1 || state.playlistName != null
-            if (showQueuePill) {
-                PlayerControlPill(
-                    onClick = props.onOpenQueue,
-                    testTag = "player_queue_button"
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(3.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Outlined.PlaylistPlay,
-                            contentDescription = "Open playback queue",
-                            tint = Color.White,
-                            modifier = Modifier.size(16.dp)
-                        )
-                        Text(
-                            text = "${state.queueIndex + 1}/${state.queue.size}",
-                            color = Color.White,
-                            style = MaterialTheme.typography.labelSmall,
-                            fontWeight = FontWeight.SemiBold,
-                            maxLines = 1
-                        )
-                    }
-                }
-            }
-
-            if ((!state.offlineOnly || state.queue.size > 1) && (!isCompactWidth || !showQueuePill)) {
-                PlayerControlPill(
-                    onClick = props.onToggleAutoplayNext,
-                    testTag = "player_autoplay_button"
-                ) {
-                    Icon(
-                        imageVector = if (state.autoplayNextEnabled) {
-                            Icons.Filled.PlayCircle
-                        } else {
-                            Icons.Outlined.PauseCircle
-                        },
-                        contentDescription = if (state.autoplayNextEnabled) {
-                            "Autoplay next on"
-                        } else {
-                            "Autoplay next off"
-                        },
-                        tint = if (state.autoplayNextEnabled) {
-                            MaterialTheme.colorScheme.primary
-                        } else {
-                            Color.White.copy(alpha = 0.7f)
-                        },
-                        modifier = Modifier.size(16.dp)
-                    )
-                }
-            }
-
-            if (!state.offlineOnly) {
-                PlayerControlPill(
-                    onClick = props.onOpenCaptions,
-                    testTag = "player_captions_button"
-                ) {
-                    Text(
-                        text = "CC",
-                        color = if (state.selectedCaptionTrack != null) MaterialTheme.colorScheme.primary else Color.White,
-                        style = MaterialTheme.typography.labelMedium,
-                        fontWeight = FontWeight.Bold
-                    )
-                }
-            }
-
-            if (activeSource != null) {
-                Box(
-                    modifier = Modifier
-                        .minimumInteractiveComponentSize()
-                        .clip(RoundedCornerShape(8.dp))
-                        .clickable(role = Role.Button, onClick = props.onOpenQuality)
-                        .testTag("player_quality_button"),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(8.dp))
-                            .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.28f))
-                            .border(1.dp, MaterialTheme.colorScheme.primary, RoundedCornerShape(8.dp))
-                            .padding(horizontal = 8.dp, vertical = 4.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            text = state.qualityBadgeLabel.ifBlank { activeSource.qualityLabel },
-                            color = Color.White,
-                            style = MaterialTheme.typography.labelMedium,
-                            fontWeight = FontWeight.SemiBold,
-                            maxLines = 1
-                        )
-                    }
-                }
-            }
-        }
-    }
-
-    // Center Transport / Loading / Retry / Up Next Countdown
-    AnimatedVisibility(
-        visible = (props.showControls || showingAutoAdvance) && !props.isHorizontalGestureScrubbing,
-        enter = fadeIn(tween(150)),
-        exit = fadeOut(tween(180)),
-        modifier = Modifier.align(Alignment.Center)
-    ) {
-        if (showingAutoAdvance) {
-            UpNextCountdownOverlayCard(
-                nextItem = upcomingItem,
-                secondsLeft = autoAdvanceSeconds,
-                isCompactHeight = isCompactHeight,
-                onPlayNow = props.onPlayNextNow,
-                onCancel = props.onCancelAutoAdvance
-            )
-        } else if (!showNativeVideo) {
-            val hasAdjacent = state.hasAnyAdjacentTrack
-            val skipIconSize = if (isCompactHeight) 26.dp else 30.dp
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(if (isCompactHeight) 16.dp else 24.dp)
-            ) {
-                if (hasAdjacent) {
-                    IconButton(
-                        onClick = props.onPrevious,
-                        enabled = state.hasPrevious,
-                        modifier = Modifier.testTag("player_previous_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Filled.SkipPrevious,
-                            contentDescription = "Previous video",
-                            tint = if (state.hasPrevious) Color.White else Color.White.copy(alpha = 0.35f),
-                            modifier = Modifier.size(skipIconSize)
-                        )
-                    }
-                }
-
-                if (state.detailsLoading) {
-                    Column(
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        CircularProgressIndicator(color = Color.White)
-                        Text(
-                            text = "Loading video…",
-                            color = Color.White,
-                            style = MaterialTheme.typography.titleSmall
-                        )
-                    }
-                } else {
-                    Button(
-                        onClick = {
-                            if (state.offlineOnly) props.onPlayOnline() else props.onRetryDetails()
-                        },
-                        shape = RoundedCornerShape(24.dp),
-                        colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary),
-                        modifier = Modifier.testTag("player_retry_playback_button")
-                    ) {
-                        Icon(imageVector = Icons.Filled.Refresh, contentDescription = null)
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text(if (state.offlineOnly) "Play online" else "Retry playback")
-                    }
-                }
-
-                if (hasAdjacent) {
-                    val hasNext = state.nextQueueItem != null
-                    IconButton(
-                        onClick = props.onNext,
-                        enabled = hasNext,
-                        modifier = Modifier.testTag("player_next_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Filled.SkipNext,
-                            contentDescription = "Next video",
-                            tint = if (hasNext) Color.White else Color.White.copy(alpha = 0.35f),
-                            modifier = Modifier.size(skipIconSize)
-                        )
-                    }
-                }
-            }
-        } else {
-            val hasAdjacent = state.hasAnyAdjacentTrack
-            val centerButtonSize = if (isCompactHeight) 48.dp else 56.dp
-            val centerIconSize = if (isCompactHeight) 26.dp else 32.dp
-            val seekIconSize = if (isCompactHeight) 24.dp else 30.dp
-            val skipIconSize = if (isCompactHeight) 26.dp else 30.dp
-            val centerSpacing = when {
-                isCompactHeight -> 18.dp
-                else -> 26.dp
-            }
-
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(centerSpacing)
-            ) {
-                if (hasAdjacent) {
-                    val canRestartOrPrev = state.hasPrevious || (isSeekable && props.displayedPositionMs > 5_000L)
-                    IconButton(
-                        onClick = props.onPrevious,
-                        enabled = canRestartOrPrev,
-                        modifier = Modifier.testTag("player_previous_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Filled.SkipPrevious,
-                            contentDescription = if (isSeekable && props.displayedPositionMs > 5_000L) {
-                                "Restart video"
-                            } else {
-                                "Previous video"
-                            },
-                            tint = if (canRestartOrPrev) Color.White else Color.White.copy(alpha = 0.35f),
-                            modifier = Modifier.size(skipIconSize)
-                        )
-                    }
-                } else {
-                    IconButton(
-                        onClick = { props.onSeekBy(-PlayerGestureMath.DEFAULT_SEEK_STEP_MS) },
-                        enabled = isSeekable,
-                        modifier = Modifier.testTag("player_rewind_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Filled.FastRewind,
-                            contentDescription = "Rewind 10 seconds",
-                            tint = if (isSeekable) Color.White else Color.White.copy(alpha = 0.35f),
-                            modifier = Modifier.size(seekIconSize)
-                        )
-                    }
-                }
-
-                Box(
-                    modifier = Modifier
-                        .size(centerButtonSize)
-                        .clip(CircleShape)
-                        .background(Color.White.copy(alpha = 0.16f))
-                        .border(1.5.dp, Color.White.copy(alpha = 0.35f), CircleShape)
-                        .clickable(role = Role.Button, onClick = props.onPlayPause)
-                        .testTag("player_play_pause_button"),
-                    contentAlignment = Alignment.Center
-                ) {
-                    if (props.isBuffering) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(if (isCompactHeight) 24.dp else 28.dp),
-                            strokeWidth = 2.5.dp,
-                            color = Color.White
-                        )
-                    } else {
-                        Icon(
-                            imageVector = when {
-                                props.isPlaying -> Icons.Filled.Pause
-                                props.isEnded -> Icons.Filled.Replay
-                                else -> Icons.Filled.PlayArrow
-                            },
-                            contentDescription = when {
-                                props.isPlaying -> "Pause"
-                                props.isEnded -> "Replay"
-                                else -> "Play"
-                            },
-                            tint = Color.White,
-                            modifier = Modifier.size(centerIconSize)
-                        )
-                    }
-                }
-
-                if (hasAdjacent) {
-                    val hasNext = state.nextQueueItem != null
-                    IconButton(
-                        onClick = props.onNext,
-                        enabled = hasNext,
-                        modifier = Modifier.testTag("player_next_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Filled.SkipNext,
-                            contentDescription = "Next video",
-                            tint = if (hasNext) Color.White else Color.White.copy(alpha = 0.35f),
-                            modifier = Modifier.size(skipIconSize)
-                        )
-                    }
-                } else {
-                    IconButton(
-                        onClick = { props.onSeekBy(PlayerGestureMath.DEFAULT_SEEK_STEP_MS) },
-                        enabled = isSeekable,
-                        modifier = Modifier.testTag("player_forward_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Filled.FastForward,
-                            contentDescription = "Forward 10 seconds",
-                            tint = if (isSeekable) Color.White else Color.White.copy(alpha = 0.35f),
-                            modifier = Modifier.size(seekIconSize)
-                        )
-                    }
-                }
-            }
-        }
-    }
-
-    // Bottom Seek Bar (with buffered progress + chapter ticks) & Controls Row
-    AnimatedVisibility(
-        visible = props.showControls && !showingAutoAdvance && !props.isHorizontalGestureScrubbing,
-        enter = fadeIn(tween(150)),
-        exit = fadeOut(tween(180)),
-        modifier = Modifier.align(Alignment.BottomCenter)
-    ) {
-        val chapters = state.details?.chapters.orEmpty()
-        val currentChapter = if (showNativeVideo && chapters.isNotEmpty() && !isLive) {
-            MediaSelection.chapterAt(chapters, props.displayedPositionMs)
-        } else {
-            null
-        }
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .onSizeChanged { bottomBarHeightPx = it.height }
-                .then(controlsCutoutPadding)
-                .padding(horizontal = 10.dp, vertical = if (isCompactHeight) 0.dp else 2.dp)
-        ) {
-            if (showNativeVideo && (!isLive || props.durationMs > 0L)) {
-                PlayerSeekBar(
-                    positionMs = props.displayedPositionMs,
-                    bufferedPositionMs = props.bufferedPositionMs,
-                    durationMs = props.durationMs,
-                    chapters = chapters,
-                    isScrubbing = props.isScrubbing,
-                    enabled = props.durationMs > 0L,
-                    onScrubChange = props.onScrubChange,
-                    onScrubFinish = props.onScrubFinish,
-                    onScrubCancel = props.onScrubCancel
-                )
-            }
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 4.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                if (isLive) {
-                    Row(
-                        modifier = Modifier
-                            .weight(1f)
-                            .padding(end = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(4.dp))
-                                .background(MaterialTheme.colorScheme.primary)
-                                .padding(horizontal = 6.dp, vertical = 2.dp)
-                        ) {
-                            Text(
-                                text = "LIVE",
-                                color = Color.White,
-                                style = MaterialTheme.typography.labelSmall,
-                                fontWeight = FontWeight.Bold,
-                                maxLines = 1,
-                                softWrap = false
-                            )
-                        }
-                        Text(
-                            text = if (props.durationMs > 0L) formatPlayerTime(props.durationMs) else "Streaming",
-                            color = Color.White.copy(alpha = 0.85f),
-                            style = MaterialTheme.typography.labelMedium,
-                            maxLines = 1,
-                            softWrap = false,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                } else {
-                    val timeLabel = if (showNativeVideo) {
-                        "${formatPlayerTime(props.displayedPositionMs)} / ${
-                            if (props.durationMs > 0L) formatPlayerTime(props.durationMs) else state.details?.duration ?: "--:--"
-                        }"
-                    } else {
-                        "--:-- / ${state.details?.duration ?: "--:--"}"
-                    }
-                    Row(
-                        modifier = Modifier
-                            .weight(1f)
-                            .padding(end = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        Text(
-                            text = timeLabel,
-                            color = Color.White.copy(alpha = 0.88f),
-                            style = MaterialTheme.typography.labelMedium,
-                            maxLines = 1,
-                            softWrap = false
-                        )
-                        if (currentChapter != null && !isCompactWidth) {
-                            Text(
-                                text = "· ${currentChapter.title}",
-                                color = Color.White.copy(alpha = 0.68f),
-                                style = MaterialTheme.typography.labelSmall,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                    }
-                }
-
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    PlayerControlPill(
-                        onClick = props.onOpenSpeed,
-                        testTag = "player_speed_button",
-                        enabled = showNativeVideo
-                    ) {
-                        Text(
-                            text = if (state.playbackSpeed == 1.0f) "1×" else "${state.playbackSpeed}×",
-                            color = if (showNativeVideo) Color.White else Color.White.copy(alpha = 0.4f),
-                            style = MaterialTheme.typography.labelMedium,
-                            fontWeight = FontWeight.Bold,
-                            maxLines = 1,
-                            softWrap = false
-                        )
-                    }
-
-                    PlayerControlPill(
-                        onClick = props.onToggleAspectRatio,
-                        testTag = "player_aspect_button",
-                        enabled = showNativeVideo
-                    ) {
-                        Icon(
-                            imageVector = Icons.Outlined.AspectRatio,
-                            contentDescription = "Toggle aspect ratio",
-                            tint = when {
-                                !showNativeVideo -> Color.White.copy(alpha = 0.4f)
-                                state.fillScreen -> MaterialTheme.colorScheme.primary
-                                else -> Color.White
-                            },
-                            modifier = Modifier.size(16.dp)
-                        )
-                    }
-
-                    if (props.pipSupported) {
-                        PlayerControlPill(
-                            onClick = props.onEnterPip,
-                            testTag = "player_pip_button",
-                            enabled = props.canEnterPipManually && showNativeVideo
-                        ) {
-                            Icon(
-                                imageVector = Icons.Outlined.PictureInPictureAlt,
-                                contentDescription = stringResource(R.string.cd_pip_enter),
-                                tint = if (props.canEnterPipManually && showNativeVideo) {
-                                    Color.White
-                                } else {
-                                    Color.White.copy(alpha = 0.4f)
-                                },
-                                modifier = Modifier.size(16.dp)
-                            )
-                        }
-                    }
-
-                    IconButton(
-                        onClick = props.onToggleFullscreen,
-                        modifier = Modifier.testTag("player_fullscreen_button")
-                    ) {
-                        Icon(
-                            imageVector = if (state.isFullscreen) {
-                                Icons.Outlined.FullscreenExit
-                            } else {
-                                Icons.Outlined.Fullscreen
-                            },
-                            contentDescription = if (state.isFullscreen) "Exit fullscreen" else "Enter fullscreen",
-                            tint = Color.White,
-                            modifier = Modifier.size(22.dp)
-                        )
-                    }
-                }
-            }
-        }
-    }
 }
 
 @Composable
@@ -1300,20 +1407,21 @@ private fun PlayerSeekBar(
     durationMs: Long,
     chapters: List<VideoChapter>,
     isScrubbing: Boolean,
+    isCompactHeight: Boolean,
     enabled: Boolean,
-    onScrubChange: (Long) -> Unit,
+    onScrubChange: (Long, Float) -> Unit,
     onScrubFinish: () -> Unit,
     onScrubCancel: () -> Unit
 ) {
     val density = LocalDensity.current
-    val horizontalPadPx = remember(density) { with(density) { 10.dp.toPx() } }
+    val horizontalPadPx = remember(density) { with(density) { 14.dp.toPx() } }
     val trackHeightDp by animateDpAsState(
-        targetValue = if (isScrubbing) 6.dp else 3.5.dp,
+        targetValue = if (isScrubbing) 5.5.dp else 3.5.dp,
         animationSpec = tween(durationMillis = 120),
         label = "seekbar_track_height"
     )
     val thumbRadiusDp by animateDpAsState(
-        targetValue = if (isScrubbing) 10.dp else 6.5.dp,
+        targetValue = if (isScrubbing) 9.5.dp else 6.5.dp,
         animationSpec = tween(durationMillis = 120),
         label = "seekbar_thumb_radius"
     )
@@ -1322,7 +1430,7 @@ private fun PlayerSeekBar(
     val clampedPos = positionMs.coerceIn(0L, safeDuration)
     val progressFraction = if (durationMs > 0L) (clampedPos.toFloat() / safeDuration.toFloat()).coerceIn(0f, 1f) else 0f
     val bufferedFraction = if (durationMs > 0L) {
-        (bufferedPositionMs.coerceIn(clampedPos, safeDuration).toFloat() / safeDuration.toFloat()).coerceIn(progressFraction, 1f)
+        (bufferedPositionMs.coerceIn(0L, safeDuration).toFloat() / safeDuration.toFloat()).coerceIn(0f, 1f)
     } else {
         0f
     }
@@ -1347,13 +1455,13 @@ private fun PlayerSeekBar(
                 if (enabled && durationMs > 0L) {
                     setProgress { target ->
                         val clamped = target.toLong().coerceIn(0L, durationMs)
-                        currentOnScrubChange(clamped)
+                        currentOnScrubChange(clamped, 1f)
                         currentOnScrubFinish()
                         true
                     }
                 }
             }
-            .pointerInput(horizontalPadPx) {
+            .pointerInput(horizontalPadPx, density.density) {
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false)
                     if (!currentEnabled || currentDuration <= 0L) {
@@ -1361,14 +1469,18 @@ private fun PlayerSeekBar(
                     }
                     down.consume()
                     val trackWidth = (size.width.toFloat() - horizontalPadPx * 2f).coerceAtLeast(1f)
-                    currentOnScrubChange(
-                        PlayerGestureMath.computeScrubPositionFromX(
-                            touchX = down.position.x,
-                            trackStartX = horizontalPadPx,
-                            trackWidthPx = trackWidth,
-                            durationMs = currentDuration
-                        )
+                    val initialPosMs = PlayerGestureMath.computeScrubPositionFromX(
+                        touchX = down.position.x,
+                        trackStartX = horizontalPadPx,
+                        trackWidthPx = trackWidth,
+                        durationMs = currentDuration
                     )
+                    var accumFloatMs = initialPosMs.toFloat()
+                    var lastTouchX = down.position.x
+                    val anchorY = down.position.y
+                    var hasEnteredFineScrub = false
+                    currentOnScrubChange(initialPosMs, 1f)
+
                     var finishedCleanly = false
                     try {
                         while (true) {
@@ -1384,14 +1496,34 @@ private fun PlayerSeekBar(
                             }
                             change.consume()
                             val activeTrackWidth = (size.width.toFloat() - horizontalPadPx * 2f).coerceAtLeast(1f)
-                            currentOnScrubChange(
-                                PlayerGestureMath.computeScrubPositionFromX(
+                            val liftDp = ((anchorY - change.position.y) / density.density).coerceAtLeast(0f)
+                            val precisionScale = PlayerGestureMath.computeFineScrubScale(liftDp)
+                            if (precisionScale < 1f) {
+                                hasEnteredFineScrub = true
+                            }
+                            val dx = change.position.x - lastTouchX
+                            lastTouchX = change.position.x
+                            val dur = currentDuration
+                            val nextPosMs = if (precisionScale == 1f && !hasEnteredFineScrub) {
+                                val direct = PlayerGestureMath.computeScrubPositionFromX(
                                     touchX = change.position.x,
                                     trackStartX = horizontalPadPx,
                                     trackWidthPx = activeTrackWidth,
-                                    durationMs = currentDuration
+                                    durationMs = dur
                                 )
-                            )
+                                accumFloatMs = direct.toFloat()
+                                direct
+                            } else {
+                                val deltaMs = PlayerGestureMath.computeScrubDeltaMsFloat(
+                                    dragAmountX = dx,
+                                    trackWidthPx = activeTrackWidth,
+                                    durationMs = dur,
+                                    precisionScale = precisionScale
+                                )
+                                accumFloatMs = (accumFloatMs + deltaMs).coerceIn(0f, dur.toFloat())
+                                accumFloatMs.toLong().coerceIn(0L, dur)
+                            }
+                            currentOnScrubChange(nextPosMs, precisionScale)
                         }
                     } catch (ce: CancellationException) {
                         currentOnScrubCancel()
@@ -1412,7 +1544,7 @@ private fun PlayerSeekBar(
             val trackEnd = (size.width - horizontalPadPx).coerceAtLeast(trackStart + 1f)
             val trackWidth = (trackEnd - trackStart).coerceAtLeast(1f)
             val trackHeight = trackHeightDp.toPx()
-            val centerY = size.height / 2f
+            val centerY = size.height * if (isCompactHeight) 0.58f else 0.52f
             val topY = centerY - trackHeight / 2f
             val corner = CornerRadius(trackHeight / 2f, trackHeight / 2f)
 
@@ -1424,10 +1556,10 @@ private fun PlayerSeekBar(
                 cornerRadius = corner
             )
 
-            // Buffered range track
+            // True buffered range track
             if (bufferedFraction > 0f) {
                 drawRoundRect(
-                    color = Color.White.copy(alpha = 0.50f),
+                    color = Color.White.copy(alpha = 0.48f),
                     topLeft = Offset(trackStart, topY),
                     size = Size(trackWidth * bufferedFraction, trackHeight),
                     cornerRadius = corner
@@ -1486,27 +1618,29 @@ private fun StoryboardScrubPreviewCard(
     hud: HorizontalScrubHud,
     durationMs: Long,
     isCompactHeight: Boolean,
-    showDeltaBadge: Boolean
+    showDeltaBadge: Boolean,
+    sheetBitmapCache: SnapshotStateMap<String, ImageBitmap>
 ) {
     val cardWidth = if (hud.storyboardFrame != null) {
-        if (isCompactHeight) 132.dp else 156.dp
+        if (isCompactHeight) 114.dp else 156.dp
     } else {
-        148.dp
+        if (isCompactHeight) 128.dp else 148.dp
     }
     Column(
         modifier = Modifier
             .width(cardWidth)
             .clip(RoundedCornerShape(10.dp))
-            .background(Color.Black.copy(alpha = 0.86f))
+            .background(Color.Black.copy(alpha = 0.88f))
             .border(1.dp, Color.White.copy(alpha = 0.24f), RoundedCornerShape(10.dp))
-            .padding(6.dp)
+            .padding(if (isCompactHeight) 4.dp else 6.dp)
             .testTag("player_scrub_preview_card"),
         horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(4.dp)
+        verticalArrangement = Arrangement.spacedBy(if (isCompactHeight) 2.dp else 4.dp)
     ) {
         hud.storyboardFrame?.let { frame ->
             StoryboardSpriteThumbnail(
                 frame = frame,
+                sheetBitmapCache = sheetBitmapCache,
                 modifier = Modifier
                     .fillMaxWidth()
                     .aspectRatio((frame.width.toFloat() / frame.height.coerceAtLeast(1).toFloat()).coerceIn(0.5f, 2.5f))
@@ -1516,12 +1650,12 @@ private fun StoryboardScrubPreviewCard(
         }
         Row(
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
+            horizontalArrangement = Arrangement.spacedBy(5.dp)
         ) {
             Text(
                 text = formatPlayerTime(hud.targetPositionMs),
                 color = Color.White,
-                style = MaterialTheme.typography.labelLarge,
+                style = MaterialTheme.typography.labelLarge.copy(fontFeatureSettings = "tnum"),
                 fontWeight = FontWeight.Bold,
                 maxLines = 1
             )
@@ -1529,7 +1663,7 @@ private fun StoryboardScrubPreviewCard(
                 Text(
                     text = PlayerGestureMath.formatSignedDeltaLabel(hud.deltaMs),
                     color = MaterialTheme.colorScheme.primary,
-                    style = MaterialTheme.typography.labelMedium,
+                    style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
                     fontWeight = FontWeight.SemiBold,
                     maxLines = 1
                 )
@@ -1537,12 +1671,21 @@ private fun StoryboardScrubPreviewCard(
                 Text(
                     text = "/ ${formatPlayerTime(durationMs)}",
                     color = Color.White.copy(alpha = 0.65f),
-                    style = MaterialTheme.typography.labelSmall,
+                    style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
                     maxLines = 1
                 )
             }
         }
-        if (!hud.chapterTitle.isNullOrBlank()) {
+        if (hud.fineScrubScale < 1f) {
+            val precisionText = if (hud.fineScrubScale <= 0.30f) "0.25× Precision" else "0.5× Fine"
+            Text(
+                text = precisionText,
+                color = MaterialTheme.colorScheme.primary,
+                style = MaterialTheme.typography.labelSmall,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1
+            )
+        } else if (!hud.chapterTitle.isNullOrBlank()) {
             Text(
                 text = hud.chapterTitle,
                 color = Color.White.copy(alpha = 0.86f),
@@ -1558,12 +1701,14 @@ private fun StoryboardScrubPreviewCard(
 @Composable
 private fun StoryboardSpriteThumbnail(
     frame: StoryboardFrame,
+    sheetBitmapCache: SnapshotStateMap<String, ImageBitmap>,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
-    var sheetBitmap by remember(frame.url) { mutableStateOf<ImageBitmap?>(null) }
+    val cachedBitmap = sheetBitmapCache[frame.url]
 
     LaunchedEffect(frame.url) {
+        if (sheetBitmapCache.containsKey(frame.url)) return@LaunchedEffect
         val loader = context.imageLoader
         val loaded = withContext(Dispatchers.IO) {
             runCatching {
@@ -1575,11 +1720,16 @@ private fun StoryboardSpriteThumbnail(
                 (result?.drawable as? BitmapDrawable)?.bitmap?.asImageBitmap()
             }.getOrNull()
         }
-        sheetBitmap = loaded
+        if (loaded != null) {
+            if (sheetBitmapCache.size >= 16) {
+                sheetBitmapCache.keys.firstOrNull()?.let { oldest -> sheetBitmapCache.remove(oldest) }
+            }
+            sheetBitmapCache[frame.url] = loaded
+        }
     }
 
     Canvas(modifier = modifier) {
-        val bmp = sheetBitmap ?: return@Canvas
+        val bmp = cachedBitmap ?: return@Canvas
         val cols = frame.cols.coerceAtLeast(1)
         val rows = frame.rows.coerceAtLeast(1)
         val tileW = (bmp.width / cols).coerceAtLeast(1)

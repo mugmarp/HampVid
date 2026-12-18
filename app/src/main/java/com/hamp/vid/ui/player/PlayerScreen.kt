@@ -136,6 +136,7 @@ internal data class VideoContainerProps(
     val durationMs: Long,
     val isScrubbing: Boolean = false,
     val scrubOriginPositionMs: Long = 0L,
+    val fineScrubScale: Float = 1f,
     val isHorizontalGestureScrubbing: Boolean = false,
     val brightness: Float,
     val brightnessOverrideApplied: Boolean,
@@ -163,7 +164,7 @@ internal data class VideoContainerProps(
     val onPlayNextNow: () -> Unit = {},
     val onCancelAutoAdvance: () -> Unit = {},
     val onSeekBy: (Long) -> Unit,
-    val onScrubChange: (Long) -> Unit,
+    val onScrubChange: (Long, Float) -> Unit,
     val onScrubFinish: () -> Unit,
     val onScrubCancel: () -> Unit = {},
     val onHorizontalScrubStart: () -> Unit = {},
@@ -255,6 +256,8 @@ fun PlayerScreen(
     var isHorizontalGestureScrubbing by remember { mutableStateOf(false) }
     var scrubOriginPositionMs by remember { mutableLongStateOf(0L) }
     var scrubPositionMs by remember { mutableLongStateOf(0L) }
+    var fineScrubScale by remember { mutableFloatStateOf(1f) }
+    var lastLivePreviewSeekAtMs by remember { mutableLongStateOf(0L) }
     var horizontalScrubAccumFloatMs by remember { mutableFloatStateOf(0f) }
     var showControls by remember { mutableStateOf(true) }
     var controlsInteractionToken by remember { mutableIntStateOf(0) }
@@ -328,6 +331,8 @@ fun PlayerScreen(
                 isHorizontalGestureScrubbing = false
                 scrubOriginPositionMs = 0L
                 scrubPositionMs = 0L
+                fineScrubScale = 1f
+                lastLivePreviewSeekAtMs = 0L
                 horizontalScrubAccumFloatMs = 0f
                 seekBurst = null
                 descriptionExpanded = false
@@ -793,6 +798,7 @@ fun PlayerScreen(
         durationMs = runtime.durationMs,
         isScrubbing = isScrubbing,
         scrubOriginPositionMs = scrubOriginPositionMs,
+        fineScrubScale = fineScrubScale,
         isHorizontalGestureScrubbing = isHorizontalGestureScrubbing,
         brightness = brightness,
         brightnessOverrideApplied = brightnessOverrideApplied,
@@ -883,55 +889,80 @@ fun PlayerScreen(
             autoAdvanceSecondsLeft = null
         },
         onSeekBy = { deltaMs -> performSeekBy(deltaMs) },
-        onScrubChange = { target ->
+        onScrubChange = { target, precisionScale ->
+            val hasStoryboard = state.details?.storyboardSpec != null
             if (!isScrubbing) {
                 scrubOriginPositionMs = exoPlayer?.currentPosition?.coerceAtLeast(0L) ?: runtime.positionMs
-                HampVidPlaybackHost.beginUserScrub()
+                HampVidPlaybackHost.beginUserScrub(pauseForLivePreview = !hasStoryboard)
             }
             isScrubbing = true
             scrubPositionMs = target
+            fineScrubScale = precisionScale
+            if (!hasStoryboard && isSeekable) {
+                val now = SystemClock.uptimeMillis()
+                val interval = if (state.offlineOnly) 180L else 360L
+                if (now - lastLivePreviewSeekAtMs >= interval) {
+                    lastLivePreviewSeekAtMs = now
+                    HampVidPlaybackHost.scrubPreviewSeek(target)
+                }
+            }
         },
         onScrubFinish = {
             controlsInteractionToken++
             autoAdvanceDismissedForVideo = false
+            fineScrubScale = 1f
             if (isScrubbing) {
                 HampVidPlaybackHost.finishUserScrub(scrubPositionMs)
             }
             isScrubbing = false
         },
         onScrubCancel = {
+            fineScrubScale = 1f
             if (isScrubbing) {
                 HampVidPlaybackHost.finishUserScrub(scrubOriginPositionMs)
             }
             isScrubbing = false
         },
         onHorizontalScrubStart = {
+            val hasStoryboard = state.details?.storyboardSpec != null
             val curPos = exoPlayer?.currentPosition?.coerceAtLeast(0L) ?: runtime.positionMs
             scrubOriginPositionMs = curPos
             scrubPositionMs = curPos
+            fineScrubScale = 1f
             horizontalScrubAccumFloatMs = curPos.toFloat()
             isHorizontalGestureScrubbing = true
-            HampVidPlaybackHost.beginUserScrub()
+            HampVidPlaybackHost.beginUserScrub(pauseForLivePreview = !hasStoryboard)
         },
         onHorizontalScrubBy = { deltaMs ->
             val maxDur = exoPlayer?.duration?.takeIf { it > 0L } ?: runtime.durationMs
             if (maxDur > 0L) {
                 val nextFloat = (horizontalScrubAccumFloatMs + deltaMs).coerceIn(0f, maxDur.toFloat())
                 horizontalScrubAccumFloatMs = nextFloat
-                scrubPositionMs = nextFloat.roundToLong().coerceIn(0L, maxDur)
+                val nextTarget = nextFloat.roundToLong().coerceIn(0L, maxDur)
+                scrubPositionMs = nextTarget
+                if (state.details?.storyboardSpec == null && isSeekable) {
+                    val now = SystemClock.uptimeMillis()
+                    val interval = if (state.offlineOnly) 180L else 360L
+                    if (now - lastLivePreviewSeekAtMs >= interval) {
+                        lastLivePreviewSeekAtMs = now
+                        HampVidPlaybackHost.scrubPreviewSeek(nextTarget)
+                    }
+                }
             }
         },
         onHorizontalScrubFinish = {
             controlsInteractionToken++
             autoAdvanceDismissedForVideo = false
+            fineScrubScale = 1f
             if (isHorizontalGestureScrubbing) {
                 HampVidPlaybackHost.finishUserScrub(scrubPositionMs)
             }
             isHorizontalGestureScrubbing = false
         },
         onHorizontalScrubCancel = {
+            fineScrubScale = 1f
             isHorizontalGestureScrubbing = false
-            HampVidPlaybackHost.performUserSeek(scrubOriginPositionMs, fastKeyFrame = false)
+            HampVidPlaybackHost.finishUserScrub(scrubOriginPositionMs)
         },
         onRestartFromBeginning = {
             controlsInteractionToken++
