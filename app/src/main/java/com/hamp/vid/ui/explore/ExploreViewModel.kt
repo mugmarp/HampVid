@@ -22,7 +22,9 @@ data class ExploreUiState(
     val results: List<LiveVideo> = emptyList(),
     val resultsQuery: String = "",
     val searchLoading: Boolean = false,
+    val searchRefreshing: Boolean = false,
     val searchError: String? = null,
+    val searchRefreshError: String? = null,
     val trendingVideos: List<LiveVideo> = emptyList(),
     val trendingLoading: Boolean = true,
     val trendingRefreshing: Boolean = false,
@@ -61,7 +63,9 @@ class ExploreViewModel(
                     results = emptyList(),
                     resultsQuery = "",
                     searchLoading = false,
-                    searchError = null
+                    searchRefreshing = false,
+                    searchError = null,
+                    searchRefreshError = null
                 )
             }
             return
@@ -69,19 +73,29 @@ class ExploreViewModel(
         _uiState.update {
             it.copy(
                 searchLoading = true,
+                searchRefreshing = false,
                 searchError = null,
+                searchRefreshError = null,
                 results = emptyList()
             )
         }
         searchJob = viewModelScope.launch {
             delay(450L)
-            executeSearch(normalized, forceRefresh = false)
+            executeSearch(normalized, forceRefresh = false, asPullToRefresh = false)
         }
     }
 
     fun searchCategoryNow(category: String) {
         val normalized = category.trim()
         if (normalized.length < 2) return
+        val current = _uiState.value
+        if (current.resultsQuery.equals(normalized, ignoreCase = true) &&
+            current.results.isNotEmpty() &&
+            current.searchError == null &&
+            !current.searchLoading
+        ) {
+            return
+        }
         searchJob?.cancel()
         _uiState.update {
             it.copy(
@@ -89,11 +103,13 @@ class ExploreViewModel(
                 results = emptyList(),
                 resultsQuery = "",
                 searchLoading = true,
-                searchError = null
+                searchRefreshing = false,
+                searchError = null,
+                searchRefreshError = null
             )
         }
         searchJob = viewModelScope.launch {
-            executeSearch(normalized, forceRefresh = false)
+            executeSearch(normalized, forceRefresh = false, asPullToRefresh = false)
         }
     }
 
@@ -101,9 +117,27 @@ class ExploreViewModel(
         val normalized = _uiState.value.query.trim()
         if (normalized.length < 2) return
         searchJob?.cancel()
-        _uiState.update { it.copy(searchLoading = true, searchError = null) }
+        _uiState.update { it.copy(searchLoading = true, searchRefreshing = false, searchError = null, searchRefreshError = null) }
         searchJob = viewModelScope.launch {
-            executeSearch(normalized, forceRefresh = true)
+            executeSearch(normalized, forceRefresh = true, asPullToRefresh = false)
+        }
+    }
+
+    fun refreshSearch() {
+        val normalized = _uiState.value.query.trim()
+        if (normalized.length < 2) return
+        searchJob?.cancel()
+        val keepExisting = _uiState.value.resultsQuery == normalized && _uiState.value.results.isNotEmpty()
+        _uiState.update {
+            it.copy(
+                searchLoading = !keepExisting,
+                searchRefreshing = keepExisting,
+                searchError = if (keepExisting) it.searchError else null,
+                searchRefreshError = null
+            )
+        }
+        searchJob = viewModelScope.launch {
+            executeSearch(normalized, forceRefresh = true, asPullToRefresh = keepExisting)
         }
     }
 
@@ -128,7 +162,11 @@ class ExploreViewModel(
         _uiState.update { it.copy(trendingRefreshError = null) }
     }
 
-    private suspend fun executeSearch(normalized: String, forceRefresh: Boolean) {
+    fun clearSearchRefreshError() {
+        _uiState.update { it.copy(searchRefreshError = null) }
+    }
+
+    private suspend fun executeSearch(normalized: String, forceRefresh: Boolean, asPullToRefresh: Boolean) {
         try {
             val res = youTubeRepository.searchYouTube(normalized, forceRefresh = forceRefresh)
             if (_uiState.value.query.trim() != normalized) return
@@ -137,17 +175,23 @@ class ExploreViewModel(
                     results = res.items,
                     resultsQuery = normalized,
                     searchLoading = false,
-                    searchError = null
+                    searchRefreshing = false,
+                    searchError = null,
+                    searchRefreshError = null
                 )
             }
         } catch (e: CancellationException) {
             throw e
         } catch (err: Throwable) {
             if (_uiState.value.query.trim() != normalized) return
-            _uiState.update {
-                it.copy(
+            val msg = err.message ?: "Could not search YouTube."
+            _uiState.update { current ->
+                val keepItems = asPullToRefresh && current.resultsQuery == normalized && current.results.isNotEmpty()
+                current.copy(
                     searchLoading = false,
-                    searchError = err.message ?: "Could not search YouTube."
+                    searchRefreshing = false,
+                    searchError = if (keepItems) null else msg,
+                    searchRefreshError = if (keepItems) msg else null
                 )
             }
         }

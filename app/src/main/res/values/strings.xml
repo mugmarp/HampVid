@@ -17,7 +17,7 @@
     <string name="home_loading_videos">Loading videos…</string>
     <string name="home_error_title">Videos couldn’t be loaded</string>
     <string name="home_empty_title">No videos found</string>
-    <string name="home_empty_detail">The provider returned no videos for this category.</string>
+    <string name="home_empty_detail">No videos are available for this category right now.</string>
     <string name="action_try_again">Try again</string>
 
     <string name="explore_search_placeholder">Search videos, channels…</string>
@@ -28,7 +28,7 @@
     <string name="explore_no_recommendations">No recommendations were returned.</string>
 
     <string name="profile_title_anonymous">Your HampVid</string>
-    <string name="profile_subtitle_anonymous">Anonymous local mode · no sign-in required.</string>
+    <string name="profile_subtitle_anonymous">On this device · no sign-in required.</string>
     <string name="settings_title">Settings</string>
 
     <string name="cd_pip_enter">Picture-in-Picture</string>

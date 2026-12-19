@@ -162,6 +162,7 @@ private fun HampVidAppShell(widthSizeClass: WindowWidthSizeClass) {
     var pendingLibraryTabRequestId by rememberSaveable { mutableLongStateOf(0L) }
     var homeReselectToken by rememberSaveable { mutableLongStateOf(0L) }
     var exploreReselectToken by rememberSaveable { mutableLongStateOf(0L) }
+    var libraryReselectToken by rememberSaveable { mutableLongStateOf(0L) }
 
     val topLevelTabs = listOf(
         HampVidTabDestination(R.string.tab_home, Icons.Filled.Home, Icons.Outlined.Home, "nav_home", HomeRoute),
@@ -185,6 +186,10 @@ private fun HampVidAppShell(widthSizeClass: WindowWidthSizeClass) {
         }
         if (route is ExploreRoute && currentDest?.hasRoute<ExploreRoute>() == true) {
             exploreReselectToken += 1L
+            return
+        }
+        if (route is LibraryRoute && currentDest?.hasRoute<LibraryRoute>() == true && pendingLibraryTabKey == null) {
+            libraryReselectToken += 1L
             return
         }
         navController.navigate(route) {
@@ -377,7 +382,8 @@ private fun HampVidAppShell(widthSizeClass: WindowWidthSizeClass) {
                                         queueOfflineDownloads = queueOffline
                                     )
                                 )
-                            }
+                            },
+                            reselectToken = libraryReselectToken
                         )
                     }
 

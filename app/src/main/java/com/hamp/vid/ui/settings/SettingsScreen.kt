@@ -147,12 +147,12 @@ fun SettingsScreen(
                     SettingsSection(title = "GOOGLE ACCOUNT & YOUTUBE SYNC") {
                         SettingsRow(
                             icon = Icons.Outlined.AccountCircle,
-                            label = if (authState.isSignedIn) "Connected Google account" else "Anonymous local mode",
+                            label = if (authState.isSignedIn) "Connected Google account" else "On this device only",
                             value = authState.email?.takeIf { authState.isSignedIn } ?: "Not signed in",
                             detail = when {
                                 authState.hasYouTubeScope -> "YouTube subscriptions and playlists sync in two-way mode."
                                 authState.isCloudSynced -> "Cloud backup is active. YouTube sync is optional on Profile."
-                                authState.isSignedIn -> "Open Profile tab and tap Authorize YouTube to grant read/write sync."
+                                authState.isSignedIn -> "Open the Profile tab and tap Authorize YouTube to sync subscriptions and playlists."
                                 else -> "Sign in optionally on the Profile tab to sync your YouTube subscriptions and playlists."
                             }
                         )
@@ -171,7 +171,7 @@ fun SettingsScreen(
                             SettingsRow(
                                 icon = Icons.AutoMirrored.Filled.Logout,
                                 label = "Sign out & keep local data",
-                                detail = "Clears OAuth token and synced cache while preserving local playlists & history.",
+                                detail = "Disconnects your Google account and removes synced YouTube data while keeping your local playlists and history.",
                                 onClick = { confirmSignOut = true },
                                 testTag = "settings_sign_out_row"
                             )

@@ -87,7 +87,7 @@ fun ExploreScreen(
         if (reselectToken > 0L) {
             if (isSearching) {
                 if (searchListState.firstVisibleItemIndex == 0 && searchListState.firstVisibleItemScrollOffset == 0) {
-                    viewModel.submitSearchNow()
+                    viewModel.refreshSearch()
                 } else {
                     searchListState.animateScrollToItem(0)
                 }
@@ -111,6 +111,13 @@ fun ExploreScreen(
         if (msg != null) {
             snackbarHostState.showSnackbar(msg)
             viewModel.clearTrendingRefreshError()
+        }
+    }
+    LaunchedEffect(state.searchRefreshError) {
+        val msg = state.searchRefreshError
+        if (msg != null) {
+            snackbarHostState.showSnackbar(msg)
+            viewModel.clearSearchRefreshError()
         }
     }
 
@@ -198,6 +205,27 @@ fun ExploreScreen(
                 val resultRows = remember(visibleResults, columnCount) {
                     if (columnCount > 1) visibleResults.chunked(columnCount) else emptyList()
                 }
+                PullToRefreshBox(
+                    isRefreshing = state.searchRefreshing,
+                    onRefresh = { viewModel.refreshSearch() },
+                    state = pullToRefreshState,
+                    indicator = {
+                        PullToRefreshDefaults.Indicator(
+                            state = pullToRefreshState,
+                            isRefreshing = state.searchRefreshing,
+                            containerColor = MaterialTheme.colorScheme.surfaceVariant,
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.align(Alignment.TopCenter)
+                        )
+                    },
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .testTag("explore_search_pull_to_refresh")
+                ) {
+                Box(
+                    modifier = Modifier.fillMaxSize(),
+                    contentAlignment = Alignment.TopCenter
+                ) {
                 LazyColumn(
                     state = searchListState,
                     modifier = Modifier
@@ -335,6 +363,8 @@ fun ExploreScreen(
                             }
                         }
                     }
+                }
+                }
                 }
             } else {
                 val trendingRows = remember(state.trendingVideos, columnCount) {

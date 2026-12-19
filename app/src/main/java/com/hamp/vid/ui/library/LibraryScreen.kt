@@ -28,6 +28,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -118,6 +119,7 @@ fun LibraryScreen(
         startIndex: Int,
         queueOfflineDownloads: Boolean
     ) -> Unit,
+    reselectToken: Long = 0L,
     modifier: Modifier = Modifier
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
@@ -134,6 +136,7 @@ fun LibraryScreen(
     val context = LocalContext.current
     val snackbarHostState = remember { SnackbarHostState() }
     val pullToRefreshState = rememberPullToRefreshState()
+    val listState = rememberLazyListState()
 
     var playlistToDelete by remember { mutableStateOf<PlaylistModel?>(null) }
     var downloadToDelete by remember { mutableStateOf<OfflineDownloadItem?>(null) }
@@ -173,6 +176,22 @@ fun LibraryScreen(
         viewModel.selectPlaylist(null)
     }
 
+    LaunchedEffect(state.activeTab, selectedPlaylist?.id) {
+        listState.scrollToItem(0)
+    }
+    LaunchedEffect(reselectToken) {
+        if (reselectToken > 0L) {
+            if (selectedPlaylist != null) {
+                viewModel.selectPlaylist(null)
+            } else if (listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 0) {
+                listState.animateScrollToItem(0)
+            } else if (authState.hasYouTubeScope && state.activeTab == LibraryTab.PLAYLISTS) {
+                viewModel.syncYouTubeLibrary()
+            } else if (state.activeTab == LibraryTab.OFFLINE) {
+                viewModel.refreshOfflineDownloads()
+            }
+        }
+    }
     LaunchedEffect(state.snackbarMessage) {
         val msg = state.snackbarMessage
         if (msg != null) {
@@ -315,12 +334,12 @@ fun LibraryScreen(
                 ) {
                     val isTwoColumn = maxWidth >= 840.dp
                     LazyColumn(
+                        state = listState,
                         modifier = Modifier
                             .fillMaxSize()
                             .widthIn(max = if (isTwoColumn) 1040.dp else 720.dp),
                         contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp)
                     ) {
-                    val activePlaylist = selectedPlaylist
                     if (activePlaylist != null) {
                         if (!activePlaylist.isSyncedWithYouTube && authState.hasYouTubeScope) {
                             item(key = "playlist_upload_banner") {

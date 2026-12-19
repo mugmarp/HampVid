@@ -55,7 +55,6 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import androidx.compose.runtime.remember
 import com.hamp.vid.domain.LiveVideo
@@ -132,8 +131,8 @@ internal fun VideoInfoBlock(
                             else MaterialTheme.colorScheme.primary
                         )
                         .border(
-                            1.dp,
-                            if (isSubscribed) MaterialTheme.colorScheme.outline else MaterialTheme.colorScheme.primary,
+                            if (isSubscribed) 0.5.dp else 1.dp,
+                            if (isSubscribed) MaterialTheme.colorScheme.outlineVariant else MaterialTheme.colorScheme.primary,
                             RoundedCornerShape(20.dp)
                         )
                         .clickable(role = Role.Button, onClick = onToggleSubscribe)
@@ -259,7 +258,7 @@ internal fun LazyListScope.playerFeedDetailsItems(
                     .padding(horizontal = 14.dp, vertical = 10.dp)
                     .clip(RoundedCornerShape(12.dp))
                     .background(MaterialTheme.colorScheme.surface)
-                    .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(12.dp))
+                    .border(0.5.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(12.dp))
                     .clickable(role = Role.Button, onClick = onOpenQueue)
                     .padding(horizontal = 12.dp, vertical = 8.dp)
                     .testTag("player_queue_summary_card"),
@@ -274,7 +273,7 @@ internal fun LazyListScope.playerFeedDetailsItems(
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = "${state.playlistName ?: "Playback Queue"} · ${state.queueIndex + 1}/${state.queue.size}",
-                        style = MaterialTheme.typography.titleSmall,
+                        style = MaterialTheme.typography.titleSmall.copy(fontFeatureSettings = "tnum"),
                         color = MaterialTheme.colorScheme.onBackground,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
@@ -327,12 +326,12 @@ internal fun LazyListScope.playerFeedDetailsItems(
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(12.dp))
                             .background(MaterialTheme.colorScheme.surface)
-                            .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(12.dp))
+                            .border(0.5.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(12.dp))
                             .padding(horizontal = 12.dp, vertical = 10.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         Text(
-                            text = "Native stream extraction failed",
+                            text = "Couldn’t load this video",
                             style = MaterialTheme.typography.titleSmall,
                             color = MaterialTheme.colorScheme.onBackground
                         )
@@ -344,7 +343,7 @@ internal fun LazyListScope.playerFeedDetailsItems(
                         ) {
                             Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(Modifier.width(6.dp))
-                            Text("Retry extraction")
+                            Text("Try again")
                         }
                         TextButton(
                             onClick = onToggleDiagnostics,
@@ -354,7 +353,7 @@ internal fun LazyListScope.playerFeedDetailsItems(
                                 .testTag("player_toggle_diagnostics_button")
                         ) {
                             Text(
-                                text = if (showNativeDiagnostics) "Hide stream diagnostics" else "Show stream diagnostics",
+                                text = if (showNativeDiagnostics) "Hide technical details" else "Show technical details",
                                 style = MaterialTheme.typography.labelMedium,
                                 color = HampVidColors.ForegroundMuted
                             )
@@ -374,7 +373,7 @@ internal fun LazyListScope.playerFeedDetailsItems(
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(12.dp))
                             .background(MaterialTheme.colorScheme.surface)
-                            .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(12.dp))
+                            .border(0.5.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(12.dp))
                             .padding(horizontal = 12.dp, vertical = 10.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
@@ -513,7 +512,7 @@ internal fun LazyListScope.playerFeedDetailsItems(
             val countSuffix = state.commentCount?.let { " · $it" }.orEmpty()
             Text(
                 text = "Comments$countSuffix",
-                style = MaterialTheme.typography.titleMedium,
+                style = MaterialTheme.typography.titleMedium.copy(fontFeatureSettings = "tnum"),
                 color = MaterialTheme.colorScheme.onBackground
             )
             Spacer(modifier = Modifier.height(10.dp))
@@ -634,7 +633,7 @@ internal fun LazyListScope.playerFeedDetailsItems(
                     if (comment.likes > 0) {
                         Spacer(modifier = Modifier.height(6.dp))
                         Text(
-                            text = "${comment.likes} likes",
+                            text = if (comment.likes == 1L) "1 like" else "${comment.likes} likes",
                             style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
                             color = HampVidColors.ForegroundMuted
                         )

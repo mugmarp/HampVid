@@ -89,12 +89,14 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.ProgressBarRangeInfo
@@ -110,7 +112,6 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import coil.imageLoader
 import coil.request.ImageRequest
@@ -707,7 +708,7 @@ internal fun BoxScope.PlayerControlsLayer(
             Text(
                 text = props.captionText,
                 color = Color.White,
-                fontSize = if (isCompactHeight) 13.sp else 15.sp,
+                style = if (isCompactHeight) MaterialTheme.typography.labelLarge else MaterialTheme.typography.bodyLarge,
                 textAlign = TextAlign.Center
             )
         }
@@ -1207,7 +1208,7 @@ internal fun BoxScope.PlayerControlsLayer(
                                 maxLines = 1,
                                 softWrap = false
                             )
-                            if (currentChapter != null) {
+                            if (currentChapter != null && !(isCompactWidth && timeLabel.length >= 15)) {
                                 Text(
                                     text = "· ${currentChapter.title}",
                                     color = Color.White.copy(alpha = 0.68f),
@@ -1225,8 +1226,13 @@ internal fun BoxScope.PlayerControlsLayer(
                             testTag = "player_speed_button",
                             enabled = showNativeVideo
                         ) {
+                            val speedLabel = if (state.playbackSpeed % 1f == 0f) {
+                                "${state.playbackSpeed.toInt()}×"
+                            } else {
+                                "${state.playbackSpeed}×"
+                            }
                             Text(
-                                text = if (state.playbackSpeed == 1.0f) "1×" else "${state.playbackSpeed}×",
+                                text = speedLabel,
                                 color = if (showNativeVideo) Color.White else Color.White.copy(alpha = 0.4f),
                                 style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
                                 fontWeight = FontWeight.Bold,
@@ -1305,25 +1311,31 @@ internal fun BoxScope.PlayerControlsLayer(
             storyboardFrame = frame,
             fineScrubScale = props.fineScrubScale
         )
+        val barOuterPadDp = if (isCompactWidth) 6.dp else 10.dp
+        val previewBottomDp = if (isCompactHeight) {
+            (measuredBottomBarDp - 8.dp).coerceAtLeast(70.dp)
+        } else {
+            measuredBottomBarDp.coerceAtLeast(94.dp) + 2.dp
+        }
         BoxWithConstraints(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .fillMaxWidth()
                 .then(controlsCutoutPadding)
-                .padding(
-                    start = 10.dp,
-                    end = 10.dp,
-                    bottom = measuredBottomBarDp.coerceAtLeast(if (isCompactHeight) 82.dp else 94.dp) + 4.dp
-                )
+                .padding(bottom = previewBottomDp)
         ) {
             val cardWidth = if (scrubHud.storyboardFrame != null) {
-                if (isCompactHeight) 114.dp else 156.dp
+                if (isCompactHeight) 96.dp else 156.dp
             } else {
-                if (isCompactHeight) 128.dp else 148.dp
+                if (isCompactHeight) 116.dp else 148.dp
             }
+            val trackStartDp = barOuterPadDp + 14.dp
+            val trackWidthDp = (maxWidth - trackStartDp * 2f).coerceAtLeast(1.dp)
             val fraction = (targetPos.toFloat() / props.durationMs.coerceAtLeast(1L).toFloat()).coerceIn(0f, 1f)
-            val maxOffsetDp = (maxWidth - cardWidth).coerceAtLeast(0.dp)
-            val targetX = ((maxWidth * fraction) - (cardWidth / 2f)).coerceIn(0.dp, maxOffsetDp)
+            val edgeMarginDp = if (isCompactWidth) 6.dp else 10.dp
+            val maxOffsetDp = (maxWidth - cardWidth - edgeMarginDp).coerceAtLeast(edgeMarginDp)
+            val thumbCenterDp = trackStartDp + (trackWidthDp * fraction)
+            val targetX = (thumbCenterDp - (cardWidth / 2f)).coerceIn(edgeMarginDp, maxOffsetDp)
             Box(modifier = Modifier.offset(x = targetX)) {
                 StoryboardScrubPreviewCard(
                     hud = scrubHud,
@@ -1441,6 +1453,7 @@ private fun PlayerSeekBar(
     val currentOnScrubChange by rememberUpdatedState(onScrubChange)
     val currentOnScrubFinish by rememberUpdatedState(onScrubFinish)
     val currentOnScrubCancel by rememberUpdatedState(onScrubCancel)
+    val haptic = LocalHapticFeedback.current
 
     Box(
         modifier = Modifier
@@ -1479,6 +1492,7 @@ private fun PlayerSeekBar(
                     var lastTouchX = down.position.x
                     val anchorY = down.position.y
                     var hasEnteredFineScrub = false
+                    var lastPrecisionScale = 1f
                     currentOnScrubChange(initialPosMs, 1f)
 
                     var finishedCleanly = false
@@ -1498,6 +1512,10 @@ private fun PlayerSeekBar(
                             val activeTrackWidth = (size.width.toFloat() - horizontalPadPx * 2f).coerceAtLeast(1f)
                             val liftDp = ((anchorY - change.position.y) / density.density).coerceAtLeast(0f)
                             val precisionScale = PlayerGestureMath.computeFineScrubScale(liftDp)
+                            if (precisionScale != lastPrecisionScale) {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                lastPrecisionScale = precisionScale
+                            }
                             if (precisionScale < 1f) {
                                 hasEnteredFineScrub = true
                             }
@@ -1622,9 +1640,9 @@ private fun StoryboardScrubPreviewCard(
     sheetBitmapCache: SnapshotStateMap<String, ImageBitmap>
 ) {
     val cardWidth = if (hud.storyboardFrame != null) {
-        if (isCompactHeight) 114.dp else 156.dp
+        if (isCompactHeight) 96.dp else 156.dp
     } else {
-        if (isCompactHeight) 128.dp else 148.dp
+        if (isCompactHeight) 116.dp else 148.dp
     }
     Column(
         modifier = Modifier
@@ -1770,7 +1788,7 @@ private fun UpNextCountdownOverlayCard(
         Text(
             text = "Up next in ${secondsLeft}s",
             color = MaterialTheme.colorScheme.primary,
-            style = MaterialTheme.typography.labelLarge,
+            style = MaterialTheme.typography.labelLarge.copy(fontFeatureSettings = "tnum"),
             fontWeight = FontWeight.Bold
         )
         Row(
