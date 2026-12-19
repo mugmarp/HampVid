@@ -970,7 +970,7 @@ internal fun BoxScope.PlayerControlsLayer(
                                         style = MaterialTheme.typography.titleSmall
                                     )
                                 }
-                            } else if (state.offlineOnly || state.detailsError == null) {
+                            } else if (!state.offlineOnly && state.detailsError == null && state.playbackError == null) {
                                 Button(
                                     onClick = {
                                         if (state.offlineOnly) props.onPlayOnline() else props.onRetryDetails()

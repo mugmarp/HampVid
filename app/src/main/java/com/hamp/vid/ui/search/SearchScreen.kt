@@ -46,7 +46,10 @@ import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
@@ -82,10 +85,17 @@ fun SearchScreen(
     val pullToRefreshState = rememberPullToRefreshState()
     val normalizedQuery = state.query.trim()
     val isSearching = normalizedQuery.length >= 2
+    var lastScrolledQuery by rememberSaveable { mutableStateOf(state.resultsQuery) }
 
     LaunchedEffect(Unit) {
         if (state.query.isBlank()) {
             focusRequester.requestFocus()
+        }
+    }
+    LaunchedEffect(state.resultsQuery) {
+        if (state.resultsQuery.isNotBlank() && state.resultsQuery != lastScrolledQuery) {
+            lastScrolledQuery = state.resultsQuery
+            listState.scrollToItem(0)
         }
     }
     LaunchedEffect(state.refreshError) {

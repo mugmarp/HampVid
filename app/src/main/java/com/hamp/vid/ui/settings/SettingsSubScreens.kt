@@ -8,20 +8,26 @@ import android.content.pm.PackageManager
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Logout
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.outlined.AccountCircle
+import androidx.compose.material.icons.outlined.CloudDone
 import androidx.compose.material.icons.outlined.CloudDownload
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Headphones
 import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.Info
+import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.PeopleOutline
 import androidx.compose.material.icons.outlined.PhoneAndroid
 import androidx.compose.material.icons.outlined.PictureInPictureAlt
@@ -31,9 +37,11 @@ import androidx.compose.material.icons.outlined.Sync
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -41,11 +49,12 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.platform.testTag
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.hamp.vid.BuildConfig
@@ -89,7 +98,11 @@ fun SettingsAccountScreen(
         item(key = "account_actions") {
             SettingsSection {
                 SettingsRow(
-                    icon = Icons.Outlined.AccountCircle,
+                    icon = when {
+                        authState.hasYouTubeScope || authState.isCloudSynced -> Icons.Outlined.CloudDone
+                        authState.isSignedIn -> Icons.Outlined.AccountCircle
+                        else -> Icons.Outlined.Lock
+                    },
                     label = if (authState.isSignedIn) (authState.displayName ?: "Google account") else "Local library only",
                     detail = when {
                         authState.hasYouTubeScope -> authState.email ?: "Cloud backup & YouTube sync active"
@@ -112,6 +125,7 @@ fun SettingsAccountScreen(
                                 )
                             }
                         } else null,
+                        showProgress = authState.isAuthorizing,
                         testTag = "settings_google_signin_row"
                     )
                 } else {
@@ -127,6 +141,7 @@ fun SettingsAccountScreen(
                                     }
                                 }
                             } else null,
+                            showProgress = authState.isAuthorizing,
                             testTag = "settings_authorize_youtube_row"
                         )
                     } else {
@@ -135,6 +150,7 @@ fun SettingsAccountScreen(
                             label = if (authState.isSyncing) "Syncing…" else "Sync now",
                             detail = authState.statusMessage ?: "Refresh subscriptions & playlists",
                             onClick = if (!authState.isSyncing) ({ viewModel.syncNow() }) else null,
+                            showProgress = authState.isSyncing,
                             testTag = "settings_sync_youtube_row"
                         )
                     }
@@ -147,6 +163,63 @@ fun SettingsAccountScreen(
                         destructive = true,
                         testTag = "settings_sign_out_row"
                     )
+                }
+            }
+        }
+        authState.statusMessage?.let { msg ->
+            item(key = "account_status") {
+                val isNeutralStatus = msg.contains("cancelled", ignoreCase = true) ||
+                    msg.contains("signed out", ignoreCase = true)
+                Text(
+                    text = msg,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (isNeutralStatus) {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    } else {
+                        HampVidColors.Success
+                    },
+                    modifier = Modifier.padding(horizontal = 4.dp)
+                )
+            }
+        }
+        authState.nonBlockingNotice?.let { notice ->
+            item(key = "account_notice") {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(MaterialTheme.colorScheme.surfaceVariant)
+                        .border(0.5.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(10.dp))
+                        .padding(start = 12.dp, top = 8.dp, bottom = 8.dp, end = 4.dp)
+                        .testTag("settings_account_notice"),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Info,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Text(
+                        text = notice,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.weight(1f)
+                    )
+                    IconButton(
+                        onClick = { viewModel.dismissAuthNotice() },
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .testTag("settings_dismiss_notice_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Close,
+                            contentDescription = stringResource(R.string.cd_close),
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
                 }
             }
         }
@@ -268,12 +341,13 @@ fun SettingsStorageScreen(
         backButtonTestTag = "settings_storage_back_button",
         modifier = modifier
     ) {
+        val isClearing = clearAllState is ClearAllDataState.InProgress
         item(key = "storage_usage") {
             SettingsSection(title = "STORAGE") {
                 SettingsRow(
                     icon = Icons.Outlined.CloudDownload,
                     label = "Offline downloads",
-                    value = storageUsedMB?.let { String.format(Locale.US, "%.1f MB", it) } ?: "0.0 MB",
+                    value = storageUsedMB?.let { String.format(Locale.US, "%.1f MB", it) } ?: "—",
                     detail = "Saved files on this device"
                 )
             }
@@ -285,17 +359,19 @@ fun SettingsStorageScreen(
                     label = "Clear watch history",
                     value = history.size.toString(),
                     detail = "Keeps saved videos and playlists",
-                    onClick = if (history.isNotEmpty()) ({ confirmClearHistory = true }) else null,
-                    dimmed = history.isEmpty(),
+                    onClick = if (history.isNotEmpty() && !isClearing) ({ confirmClearHistory = true }) else null,
+                    dimmed = history.isEmpty() || isClearing,
                     testTag = "settings_clear_history_row"
                 )
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant, thickness = 0.5.dp)
                 SettingsRow(
                     icon = Icons.Outlined.DeleteOutline,
-                    label = "Clear all HampVid data",
+                    label = if (isClearing) "Clearing data…" else "Clear all HampVid data",
                     detail = "Deletes likes, saves, playlists, history & files",
-                    onClick = { confirmClearAll = true },
+                    onClick = if (!isClearing) ({ confirmClearAll = true }) else null,
+                    dimmed = isClearing,
                     destructive = true,
+                    showProgress = isClearing,
                     testTag = "settings_clear_all_row"
                 )
             }
@@ -489,7 +565,12 @@ fun SettingsAboutScreen(
                 SettingsRow(
                     icon = Icons.Outlined.Security,
                     label = "Privacy",
-                    value = if (authState.isCloudSynced) "Private cloud" else "On-device",
+                    value = when {
+                        authState.hasYouTubeScope -> "Cloud & YouTube"
+                        authState.isCloudSynced -> "Private cloud"
+                        authState.isSignedIn -> "Signed in"
+                        else -> "On-device"
+                    },
                     detail = "No account required. Sync runs only if you sign in."
                 )
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant, thickness = 0.5.dp)

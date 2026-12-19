@@ -13,11 +13,9 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.PlayCircle
 import androidx.compose.material.icons.outlined.BrokenImage
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -37,14 +35,11 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
-import com.hamp.vid.data.db.HistoryEntity
 import com.hamp.vid.domain.LiveVideo
 import com.hamp.vid.domain.MediaSelection
 import com.hamp.vid.ui.theme.HampVidColors
@@ -186,7 +181,10 @@ fun VideoCard(
                             loadedAvatarUrls.add(video.channelAvatar)
                             avatarLoaded = true
                         },
-                        onError = { avatarLoaded = false },
+                        onError = {
+                            loadedAvatarUrls.remove(video.channelAvatar)
+                            avatarLoaded = false
+                        },
                         modifier = Modifier.fillMaxSize()
                     )
                 }
@@ -217,94 +215,6 @@ fun VideoCard(
                     overflow = TextOverflow.Ellipsis
                 )
             }
-        }
-    }
-}
-
-@Composable
-fun ContinueCard(
-    item: HistoryEntity,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    Column(
-        modifier = modifier
-            .width(200.dp)
-            .clip(RoundedCornerShape(10.dp))
-            .clickable(role = Role.Button, onClick = onClick)
-            .semantics { contentDescription = "Continue watching ${item.title}" }
-            .testTag("continue_card_${item.videoId}")
-    ) {
-        Box(
-            modifier = Modifier
-                .width(200.dp)
-                .height(112.dp)
-                .clip(RoundedCornerShape(10.dp))
-                .background(HampVidColors.BackgroundElevated)
-        ) {
-            if (item.thumbnail.isNotBlank()) {
-                AsyncImage(
-                    model = item.thumbnail,
-                    contentDescription = item.title,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize()
-                )
-            }
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(HampVidColors.Background.copy(alpha = 0.26f))
-            )
-            Icon(
-                imageVector = Icons.Filled.PlayCircle,
-                contentDescription = null,
-                tint = HampVidColors.PlayerOverlayForeground.copy(alpha = 0.92f),
-                modifier = Modifier
-                    .size(34.dp)
-                    .align(Alignment.Center)
-            )
-            if (item.progress > 0f) {
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.BottomCenter)
-                        .fillMaxWidth()
-                        .height(3.dp)
-                        .background(HampVidColors.PlayerOverlayForeground.copy(alpha = 0.28f))
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth(item.progress.coerceIn(0f, 1f))
-                            .height(3.dp)
-                            .background(MaterialTheme.colorScheme.primary)
-                    )
-                }
-            }
-        }
-        Spacer(modifier = Modifier.height(8.dp))
-        Text(
-            text = item.title,
-            color = MaterialTheme.colorScheme.onBackground,
-            style = MaterialTheme.typography.bodyMedium,
-            fontWeight = FontWeight.SemiBold,
-            maxLines = 2,
-            overflow = TextOverflow.Ellipsis
-        )
-        val relativeWatched = remember(item.lastWatchedAt) {
-            MediaSelection.formatRelativeWatched(item.lastWatchedAt)
-        }
-        val subtitle = listOfNotNull(
-            item.channel.takeIf { it.isNotBlank() },
-            relativeWatched.takeIf { it.isNotBlank() }
-        ).joinToString(" · ")
-        if (subtitle.isNotBlank()) {
-            Spacer(modifier = Modifier.height(3.dp))
-            Text(
-                text = subtitle,
-                color = HampVidColors.ForegroundMuted,
-                style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
         }
     }
 }
