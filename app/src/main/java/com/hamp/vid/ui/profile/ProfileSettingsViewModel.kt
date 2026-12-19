@@ -38,6 +38,7 @@ class ProfileSettingsViewModel(
     val autoplayNextEnabled: StateFlow<Boolean> = playbackPreferences.autoplayNext
     val backgroundPlaybackEnabled: StateFlow<Boolean> = playbackPreferences.backgroundPlayback
     val autoEnterPipEnabled: StateFlow<Boolean> = playbackPreferences.autoEnterPip
+    val maxAutoQualityHeight: StateFlow<Int> = playbackPreferences.maxAutoQualityHeight
 
     fun setAutoplayNext(enabled: Boolean) {
         playbackPreferences.setAutoplayNext(enabled)
@@ -49,6 +50,10 @@ class ProfileSettingsViewModel(
 
     fun setAutoEnterPip(enabled: Boolean) {
         playbackPreferences.setAutoEnterPip(enabled)
+    }
+
+    fun setMaxAutoQualityHeight(height: Int) {
+        playbackPreferences.setMaxAutoQualityHeight(height)
     }
 
     private val _clearAllState = MutableStateFlow<ClearAllDataState>(ClearAllDataState.Idle)

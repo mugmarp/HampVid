@@ -957,7 +957,7 @@ object MediaSelection {
                         reps.filter {
                             val tier = effectiveResolutionTier(it.width, it.height) ?: it.height ?: 0
                             tier in supportedHeights || (it.height ?: 0) in supportedHeights
-                        }.ifEmpty { reps }
+                        }
                     } else {
                         reps
                     }

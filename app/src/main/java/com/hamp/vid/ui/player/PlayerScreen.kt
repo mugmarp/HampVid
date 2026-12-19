@@ -132,6 +132,7 @@ internal data class VideoContainerProps(
     val isSeekable: Boolean,
     val displayedPositionMs: Long,
     val bufferedPositionMs: Long = 0L,
+    val cachedRanges: List<Pair<Float, Float>> = emptyList(),
     val durationMs: Long,
     val isScrubbing: Boolean = false,
     val scrubOriginPositionMs: Long = 0L,
@@ -689,10 +690,12 @@ fun PlayerScreen(
         }
     }
 
-    // Observe live network changes during playback so ABR ceiling and audio cap adapt seamlessly
+    // Observe app-wide network changes during playback so ABR ceiling and audio cap adapt seamlessly
     LaunchedEffect(context, state.offlineOnly) {
         if (!state.offlineOnly) {
-            NetworkPolicy.observeNetworkProfile(context).collect { profile ->
+            val app = context.applicationContext as? com.hamp.vid.HampVidApplication
+            val profileFlow = app?.networkMonitor?.profile ?: NetworkPolicy.observeNetworkProfile(context)
+            profileFlow.collect { profile ->
                 viewModel.updateNetworkProfile(profile)
             }
         }
@@ -794,6 +797,7 @@ fun PlayerScreen(
         isSeekable = isSeekable,
         displayedPositionMs = displayedPositionMs,
         bufferedPositionMs = runtime.bufferedPositionMs,
+        cachedRanges = runtime.cachedRanges,
         durationMs = runtime.durationMs,
         isScrubbing = isScrubbing,
         scrubOriginPositionMs = scrubOriginPositionMs,

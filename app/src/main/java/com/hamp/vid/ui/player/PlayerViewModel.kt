@@ -217,7 +217,8 @@ class PlayerViewModel(
     private fun initialAutoCeiling(): Int? {
         val decoderCap = if (preferSafeAvc) 720 else 1080
         val netCap = networkProfile.initialMaxVideoHeight
-        return minOf(decoderCap, netCap)
+        val userMaxCap = playbackPreferences.maxAutoQualityHeight.value.takeIf { it > 0 }
+        return listOfNotNull(decoderCap, netCap, userMaxCap).minOrNull()
     }
 
     private fun effectiveAutoCeiling(): Int? {
@@ -434,6 +435,18 @@ class PlayerViewModel(
             playbackPreferences.autoEnterPip.collect { enabled ->
                 _uiState.update { cur ->
                     if (cur.autoEnterPipEnabled == enabled) cur else cur.copy(autoEnterPipEnabled = enabled)
+                }
+            }
+        }
+        viewModelScope.launch {
+            playbackPreferences.maxAutoQualityHeight.collect {
+                val effectiveCap = effectiveAutoCeiling()
+                _uiState.update { cur ->
+                    if (cur.selectedQualityHeight != null || cur.autoMaxHeightCeiling == effectiveCap) {
+                        cur
+                    } else {
+                        cur.copy(autoMaxHeightCeiling = effectiveCap)
+                    }
                 }
             }
         }
@@ -901,14 +914,15 @@ class PlayerViewModel(
         networkProfile = profile
 
         // Ignore noisy linkDownstreamBandwidthKbps oscillations on the same transport.
-        // Only adapt ceiling / restore adaptive playback on genuine transport-tier transitions.
-        val transportUpgraded = (prevProfile.isMetered && !profile.isMetered) ||
+        // Only adapt ceiling / restore adaptive playback on genuine tier or connectivity transitions.
+        val reconnectedFromOffline = prevProfile.isOffline && !profile.isOffline
+        val transportUpgraded = reconnectedFromOffline ||
+            (prevProfile.isMetered && !profile.isMetered) ||
             (prevProfile.isConstrained && !profile.isConstrained && prevProfile.transportLabel != profile.transportLabel) ||
             (!profile.isMetered && profile.initialMaxVideoHeight >= 720 && prevProfile.initialMaxVideoHeight <= 360)
 
         val transportDegraded = (!prevProfile.isMetered && profile.isMetered) ||
-            (profile.isConstrained && profile.initialMaxVideoHeight <= 360 && prevProfile.initialMaxVideoHeight > 360) ||
-            (!prevProfile.isConstrained && profile.isConstrained && profile.initialMaxVideoHeight < prevProfile.initialMaxVideoHeight && prevProfile.transportLabel != profile.transportLabel)
+            (profile.initialMaxVideoHeight < prevProfile.initialMaxVideoHeight)
 
         if (transportUpgraded) {
             stallLoweredCeiling = null
@@ -951,12 +965,12 @@ class PlayerViewModel(
                 val updatedCeiling = when {
                     cur.selectedQualityHeight != null -> cur.autoMaxHeightCeiling
                     transportUpgraded -> effectiveCap
-                    transportDegraded -> listOfNotNull(cur.autoMaxHeightCeiling, profile.initialMaxVideoHeight).minOrNull()
+                    transportDegraded -> listOfNotNull(cur.autoMaxHeightCeiling, effectiveCap, profile.initialMaxVideoHeight).minOrNull()
                     else -> cur.autoMaxHeightCeiling
                 }
                 val updatedAudioCap = when {
                     transportUpgraded -> profile.maxAudioBitrateBps
-                    transportDegraded && profile.initialMaxVideoHeight <= 360 -> profile.maxAudioBitrateBps
+                    transportDegraded && profile.initialMaxVideoHeight < prevProfile.initialMaxVideoHeight -> profile.maxAudioBitrateBps
                     else -> cur.maxAudioBitrateBps
                 }
                 cur.copy(
@@ -964,6 +978,12 @@ class PlayerViewModel(
                     initialBitrateEstimateBps = profile.estimatedBitrateBps,
                     autoMaxHeightCeiling = updatedCeiling
                 )
+            }
+        }
+        if (reconnectedFromOffline && !activeOfflineOnly) {
+            val curState = _uiState.value
+            if (curState.playbackError != null || curState.detailsError != null) {
+                retryDetails(force = true, preserveQuality = true)
             }
         }
     }

@@ -18,7 +18,9 @@ data class NetworkPlaybackProfile(
     val estimatedBitrateBps: Long,
     val isMetered: Boolean,
     val isConstrained: Boolean,
-    val transportLabel: String
+    val transportLabel: String,
+    val isOffline: Boolean = false,
+    val isCaptivePortal: Boolean = false
 ) {
     companion object {
         val UNCONSTRAINED_DEFAULT = NetworkPlaybackProfile(
@@ -27,7 +29,9 @@ data class NetworkPlaybackProfile(
             estimatedBitrateBps = 2_500_000L,
             isMetered = false,
             isConstrained = false,
-            transportLabel = "standard"
+            transportLabel = "standard",
+            isOffline = false,
+            isCaptivePortal = false
         )
     }
 }
@@ -155,7 +159,9 @@ object NetworkPolicy {
                 estimatedBitrateBps = 400_000L,
                 isMetered = isMetered,
                 isConstrained = true,
-                transportLabel = transportLabel
+                transportLabel = transportLabel,
+                isOffline = !hasInternet,
+                isCaptivePortal = isCaptivePortal
             )
         }
 
@@ -166,7 +172,9 @@ object NetworkPolicy {
                 estimatedBitrateBps = 900_000L,
                 isMetered = isMetered,
                 isConstrained = true,
-                transportLabel = transportLabel
+                transportLabel = transportLabel,
+                isOffline = false,
+                isCaptivePortal = false
             )
         }
 
@@ -180,24 +188,32 @@ object NetworkPolicy {
                 estimatedBitrateBps = estBitrate,
                 isMetered = true,
                 isConstrained = true,
-                transportLabel = transportLabel
+                transportLabel = transportLabel,
+                isOffline = false,
+                isCaptivePortal = false
             )
         }
 
         // Unmetered Wi-Fi / Ethernet / VPN over Wi-Fi: quantize seeded bitrate into coarse buckets
         // so minor Android linkDownstreamBandwidthKbps jitter does not emit endless profile changes.
+        // Unknown speed (0) or < 5 Mbps starts conservatively at 720p to prevent premature 1080p spikes.
+        val unknownOrModerateUnmetered = downstreamKbps < 5_000
         val seededBitrate = when {
             downstreamKbps >= 8_000 -> 3_000_000L
-            downstreamKbps >= 3_500 -> 2_000_000L
-            else -> 1_800_000L
+            downstreamKbps >= 5_000 -> 2_000_000L
+            downstreamKbps in 1_801..4_999 -> 1_500_000L
+            else -> 1_200_000L
         }
+        val initialHeight = if (preferSafeAvc || unknownOrModerateUnmetered) 720 else 1080
         return NetworkPlaybackProfile(
-            initialMaxVideoHeight = if (preferSafeAvc) 720 else 1080,
+            initialMaxVideoHeight = initialHeight,
             maxAudioBitrateBps = 192_000L,
             estimatedBitrateBps = seededBitrate,
             isMetered = false,
             isConstrained = false,
-            transportLabel = transportLabel
+            transportLabel = transportLabel,
+            isOffline = false,
+            isCaptivePortal = false
         )
     }
 
@@ -208,7 +224,9 @@ object NetworkPolicy {
             estimatedBitrateBps = 450_000L,
             isMetered = true,
             isConstrained = true,
-            transportLabel = "offline_or_unknown"
+            transportLabel = "offline",
+            isOffline = true,
+            isCaptivePortal = false
         )
 
     private fun defaultProfile(preferSafeAvc: Boolean): NetworkPlaybackProfile =
@@ -218,6 +236,8 @@ object NetworkPolicy {
             estimatedBitrateBps = 1_800_000L,
             isMetered = false,
             isConstrained = false,
-            transportLabel = "standard"
+            transportLabel = "standard",
+            isOffline = false,
+            isCaptivePortal = false
         )
 }

@@ -10,10 +10,12 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -25,6 +27,7 @@ import androidx.compose.material.icons.outlined.CloudDone
 import androidx.compose.material.icons.outlined.CloudDownload
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Headphones
+import androidx.compose.material.icons.outlined.HighQuality
 import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.Lock
@@ -39,6 +42,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
@@ -53,12 +57,14 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.hamp.vid.BuildConfig
 import com.hamp.vid.R
+import com.hamp.vid.data.PlaybackPreferences
 import com.hamp.vid.data.db.SubscriptionEntity
 import com.hamp.vid.ui.profile.ClearAllDataState
 import com.hamp.vid.ui.profile.ProfileSettingsViewModel
@@ -267,6 +273,8 @@ fun SettingsPlaybackScreen(
     val autoplayNextEnabled by viewModel.autoplayNextEnabled.collectAsStateWithLifecycle()
     val backgroundPlaybackEnabled by viewModel.backgroundPlaybackEnabled.collectAsStateWithLifecycle()
     val autoEnterPipEnabled by viewModel.autoEnterPipEnabled.collectAsStateWithLifecycle()
+    val maxAutoQualityHeight by viewModel.maxAutoQualityHeight.collectAsStateWithLifecycle()
+    var showQualityDialog by remember { mutableStateOf(false) }
     val context = LocalContext.current
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
@@ -279,7 +287,7 @@ fun SettingsPlaybackScreen(
         modifier = modifier
     ) {
         item(key = "playback_toggles") {
-            SettingsSection {
+            SettingsSection(title = "BEHAVIOR") {
                 SettingsToggleRow(
                     icon = Icons.Outlined.PlayCircle,
                     label = "Autoplay next video",
@@ -319,6 +327,65 @@ fun SettingsPlaybackScreen(
                 )
             }
         }
+        item(key = "playback_quality") {
+            SettingsSection(title = "QUALITY") {
+                SettingsRow(
+                    icon = Icons.Outlined.HighQuality,
+                    label = stringResource(R.string.settings_max_auto_quality_title),
+                    value = PlaybackPreferences.maxAutoHeightLabel(maxAutoQualityHeight),
+                    detail = stringResource(R.string.settings_max_auto_quality_detail),
+                    onClick = { showQualityDialog = true },
+                    testTag = "settings_max_auto_quality_row"
+                )
+            }
+        }
+    }
+
+    if (showQualityDialog) {
+        AlertDialog(
+            onDismissRequest = { showQualityDialog = false },
+            containerColor = MaterialTheme.colorScheme.surface,
+            title = { Text(stringResource(R.string.settings_max_auto_quality_title)) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    PlaybackPreferences.MAX_AUTO_QUALITY_OPTIONS.forEach { optionHeight ->
+                        val selected = maxAutoQualityHeight == optionHeight
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                                .clickable(role = Role.RadioButton) {
+                                    viewModel.setMaxAutoQualityHeight(optionHeight)
+                                    showQualityDialog = false
+                                }
+                                .testTag("max_auto_quality_option_$optionHeight")
+                                .padding(horizontal = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            RadioButton(
+                                selected = selected,
+                                onClick = {
+                                    viewModel.setMaxAutoQualityHeight(optionHeight)
+                                    showQualityDialog = false
+                                }
+                            )
+                            Text(
+                                text = PlaybackPreferences.maxAutoHeightLabel(optionHeight),
+                                style = MaterialTheme.typography.bodyLarge,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showQualityDialog = false }) {
+                    Text(stringResource(R.string.cd_close))
+                }
+            }
+        )
     }
 }
 

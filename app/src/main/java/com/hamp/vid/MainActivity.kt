@@ -8,18 +8,31 @@ import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AccountCircle
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.outlined.AccountCircle
 import androidx.compose.material.icons.outlined.BookmarkBorder
+import androidx.compose.material.icons.outlined.CloudOff
 import androidx.compose.material.icons.outlined.Home
+import androidx.compose.material.icons.outlined.WifiOff
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
@@ -29,7 +42,9 @@ import androidx.compose.material3.NavigationRail
 import androidx.compose.material3.NavigationRailItem
 import androidx.compose.material3.NavigationRailItemDefaults
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.windowsizeclass.ExperimentalMaterial3WindowSizeClassApi
 import androidx.compose.material3.windowsizeclass.WindowWidthSizeClass
 import androidx.compose.material3.windowsizeclass.calculateWindowSizeClass
@@ -42,6 +57,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
@@ -49,6 +65,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -67,7 +84,6 @@ import com.google.firebase.FirebaseApp
 import com.google.firebase.auth.auth
 import com.hamp.vid.data.cloud.CloudSyncViewModel
 import com.hamp.vid.data.cloud.authStateFlow
-import com.hamp.vid.domain.NetworkPolicy
 import com.hamp.vid.ui.hampVidViewModelFactory
 import com.hamp.vid.ui.home.HomeScreen
 import com.hamp.vid.ui.home.HomeViewModel
@@ -172,6 +188,15 @@ private fun HampVidAppShell(widthSizeClass: WindowWidthSizeClass) {
     val currentDest = backStackEntry?.destination
     var pendingLibraryTabKey by rememberSaveable { mutableStateOf<String?>(null) }
     var pendingLibraryTabRequestId by rememberSaveable { mutableLongStateOf(0L) }
+    val networkProfile by app.networkMonitor.profile.collectAsStateWithLifecycle()
+    var prevOffline by remember { mutableStateOf(networkProfile.isOffline) }
+    var reconnectToken by rememberSaveable { mutableLongStateOf(0L) }
+    LaunchedEffect(networkProfile.isOffline) {
+        if (prevOffline && !networkProfile.isOffline) {
+            reconnectToken += 1L
+        }
+        prevOffline = networkProfile.isOffline
+    }
     var homeReselectToken by rememberSaveable { mutableLongStateOf(0L) }
     var libraryReselectToken by rememberSaveable { mutableLongStateOf(0L) }
 
@@ -313,7 +338,78 @@ private fun HampVidAppShell(widthSizeClass: WindowWidthSizeClass) {
                 }
             }
 
-            Box(modifier = Modifier.weight(1f)) {
+            val showOfflineBanner = (networkProfile.isOffline || networkProfile.isCaptivePortal) &&
+                currentDest?.hasRoute<PlayerRoute>() != true
+            Column(modifier = Modifier.weight(1f).fillMaxSize()) {
+                AnimatedVisibility(
+                    visible = showOfflineBanner,
+                    enter = expandVertically(),
+                    exit = shrinkVertically()
+                ) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.surfaceVariant,
+                        contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("offline_banner")
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .statusBarsPadding()
+                                .padding(start = 14.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Icon(
+                                imageVector = if (networkProfile.isOffline) {
+                                    Icons.Outlined.CloudOff
+                                } else {
+                                    Icons.Outlined.WifiOff
+                                },
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Text(
+                                text = stringResource(
+                                    if (networkProfile.isOffline) {
+                                        R.string.offline_banner_message
+                                    } else {
+                                        R.string.offline_banner_captive_portal
+                                    }
+                                ),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
+                            if (networkProfile.isOffline) {
+                                TextButton(
+                                    onClick = { openLibraryTab("downloads") },
+                                    modifier = Modifier
+                                        .heightIn(min = 48.dp)
+                                        .testTag("offline_banner_downloads_button")
+                                ) {
+                                    Text(
+                                        text = stringResource(R.string.offline_banner_action_downloads),
+                                        style = MaterialTheme.typography.labelLarge
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .then(
+                            if (showOfflineBanner) Modifier.consumeWindowInsets(WindowInsets.statusBars)
+                            else Modifier
+                        )
+                ) {
                 NavHost(
                     navController = navController,
                     startDestination = HomeRoute
@@ -324,6 +420,12 @@ private fun HampVidAppShell(widthSizeClass: WindowWidthSizeClass) {
                                 HomeViewModel(appInstance.youTubeRepository, appInstance.libraryRepository)
                             }
                         )
+                        val homeState by vm.uiState.collectAsStateWithLifecycle()
+                        LaunchedEffect(reconnectToken) {
+                            if (reconnectToken > 0L && !homeState.isLoading && (homeState.error != null || homeState.videos.isEmpty())) {
+                                vm.retry()
+                            }
+                        }
                         HomeScreen(
                             viewModel = vm,
                             onOpenVideo = { video ->
@@ -488,7 +590,7 @@ private fun HampVidAppShell(widthSizeClass: WindowWidthSizeClass) {
                                     libraryRepository = appInstance.libraryRepository,
                                     downloadRepository = appInstance.downloadRepository,
                                     youTubeSyncRepository = appInstance.youTubeSyncRepository,
-                                    initialNetworkProfile = NetworkPolicy.currentProfile(appInstance),
+                                    initialNetworkProfile = appInstance.networkMonitor.profile.value,
                                     initialPlaylistId = args.playlistId,
                                     initialQueueIndex = args.startIndex,
                                     queueOfflineDownloads = args.queueOfflineDownloads,
@@ -505,6 +607,7 @@ private fun HampVidAppShell(widthSizeClass: WindowWidthSizeClass) {
                         )
                     }
                 }
+            }
             }
         }
     }

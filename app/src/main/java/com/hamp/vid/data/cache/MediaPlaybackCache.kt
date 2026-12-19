@@ -133,4 +133,90 @@ object MediaPlaybackCache {
 
         return CacheKeyFactory.DEFAULT.buildCacheKey(dataSpec)
     }
+
+    /**
+     * Returns merged normalized [0f..1f] ranges representing bytes already stored in [cache]
+     * for [videoId]. For YouTube streams, matches keys prefixed with `yt:<videoId>:` and
+     * parses `clen` from the cache key; prefers the stream whose `clen` matches the largest
+     * video representation cached (so audio tracks don't skew the seekbar).
+     */
+    fun getCachedRangesForVideo(
+        cache: SimpleCache?,
+        videoId: String
+    ): List<Pair<Float, Float>> {
+        if (cache == null || videoId.isBlank()) return emptyList()
+        val prefix = "yt:$videoId:"
+        return runCatching {
+            val keys = cache.keys
+            var bestKey: String? = null
+            var bestClen = 0L
+            for (key in keys) {
+                if (!key.startsWith(prefix)) continue
+                val clen = parseClenFromKey(key) ?: continue
+                if (clen > bestClen) {
+                    bestClen = clen
+                    bestKey = key
+                }
+            }
+            if (bestKey == null || bestClen <= 0L) return emptyList()
+            val spans = cache.getCachedSpans(bestKey)
+            val raw = spans.mapNotNull { span ->
+                if (!span.isCached || span.length <= 0L) null
+                else {
+                    val start = span.position.toFloat() / bestClen.toFloat()
+                    val end = (span.position + span.length).toFloat() / bestClen.toFloat()
+                    start to end
+                }
+            }
+            mergeNormalizedRanges(raw)
+        }.getOrDefault(emptyList())
+    }
+
+    internal fun parseClenFromKey(key: String): Long? {
+        val marker = ":clen="
+        val start = key.indexOf(marker)
+        if (start < 0) return null
+        val valueStart = start + marker.length
+        val end = key.indexOf(':', startIndex = valueStart).let { if (it < 0) key.length else it }
+        return key.substring(valueStart, end).toLongOrNull()?.takeIf { it > 0L }
+    }
+
+    /**
+     * Clamps, filters invalid/zero-length segments, sorts, merges overlapping/touching
+     * intervals within 0.002f, and caps the result to keep seekbar rendering lightweight.
+     */
+    internal fun mergeNormalizedRanges(
+        raw: List<Pair<Float, Float>>,
+        mergeEpsilon: Float = 0.002f,
+        maxSegments: Int = 32
+    ): List<Pair<Float, Float>> {
+        if (raw.isEmpty()) return emptyList()
+        val cleaned = raw.mapNotNull { (s, e) ->
+            if (!s.isFinite() || !e.isFinite()) return@mapNotNull null
+            val start = s.coerceIn(0f, 1f)
+            val end = e.coerceIn(0f, 1f)
+            if (end - start <= 0.001f) null else start to end
+        }.sortedBy { it.first }
+        if (cleaned.isEmpty()) return emptyList()
+
+        val merged = mutableListOf<Pair<Float, Float>>()
+        var curStart = cleaned[0].first
+        var curEnd = cleaned[0].second
+        for (i in 1 until cleaned.size) {
+            val (nextStart, nextEnd) = cleaned[i]
+            if (nextStart <= curEnd + mergeEpsilon) {
+                if (nextEnd > curEnd) curEnd = nextEnd
+            } else {
+                merged.add(curStart to curEnd)
+                curStart = nextStart
+                curEnd = nextEnd
+            }
+        }
+        merged.add(curStart to curEnd)
+        return if (merged.size > maxSegments) {
+            merged.sortedByDescending { it.second - it.first }.take(maxSegments).sortedBy { it.first }
+        } else {
+            merged
+        }
+    }
 }

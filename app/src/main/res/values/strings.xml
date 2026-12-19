@@ -39,4 +39,10 @@
     <string name="pip_action_next">Next</string>
     <string name="pip_action_rewind">Rewind 10 seconds</string>
     <string name="pip_action_forward">Forward 10 seconds</string>
+
+    <string name="offline_banner_message">You’re offline · showing saved options</string>
+    <string name="offline_banner_captive_portal">Sign in required on this Wi-Fi network</string>
+    <string name="offline_banner_action_downloads">Downloads</string>
+    <string name="settings_max_auto_quality_title">Max auto quality</string>
+    <string name="settings_max_auto_quality_detail">Limit resolution used by Auto mode</string>
 </resources>

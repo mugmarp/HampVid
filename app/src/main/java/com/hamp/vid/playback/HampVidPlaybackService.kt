@@ -71,6 +71,7 @@ data class PlayerRuntimeSnapshot(
     val durationMs: Long = 0L,
     val positionMs: Long = 0L,
     val bufferedPositionMs: Long = 0L,
+    val cachedRanges: List<Pair<Float, Float>> = emptyList(),
     val tracksGeneration: Int = 0,
     val useCompatibilityRenderer: Boolean = false
 )
@@ -229,6 +230,8 @@ object HampVidPlaybackHost {
     private var playerListener: Player.Listener? = null
     private var lastCommandFlags: Pair<Boolean, Boolean>? = null
     private var lastAppliedWakeMode: Int = -1
+    private var lastCachedRangesVideoId: String? = null
+    private var lastCachedRangesRefreshMs: Long = 0L
 
     internal fun setSessionPlayerCallback(callback: ((HampVidSessionPlayer) -> Unit)?) {
         onSessionPlayerUpdated = callback
@@ -337,10 +340,10 @@ object HampVidPlaybackHost {
             }
 
         val adaptiveFactory = AdaptiveTrackSelection.Factory(
-            /* minDurationForQualityIncreaseMs = */ 8_000,
-            /* maxDurationForQualityDecreaseMs = */ 8_000,
-            /* minDurationToRetainAfterDiscardMs = */ 10_000,
-            /* bandwidthFraction = */ 0.75f
+            /* minDurationForQualityIncreaseMs = */ 15_000,
+            /* maxDurationForQualityDecreaseMs = */ 10_000,
+            /* minDurationToRetainAfterDiscardMs = */ 12_000,
+            /* bandwidthFraction = */ 0.70f
         )
 
         val selector = DefaultTrackSelector(appCtx, adaptiveFactory).apply {
@@ -363,15 +366,15 @@ object HampVidPlaybackHost {
 
         val bandwidthMeter = MediaPlaybackCache.getBandwidthMeter(
             context = appCtx,
-            initialBitrateEstimateBps = state?.initialBitrateEstimateBps ?: 1_800_000L
+            initialBitrateEstimateBps = state?.initialBitrateEstimateBps ?: 1_200_000L
         )
         val maxBufferMs = if (state != null && !state.offlineOnly && state.maxAudioBitrateBps <= 135_000L) {
-            25_000
+            30_000
         } else {
-            45_000
+            60_000
         }
         val loadControl = DefaultLoadControl.Builder()
-            .setBufferDurationsMs(12_000, maxBufferMs, 1_250, 1_800)
+            .setBufferDurationsMs(15_000, maxBufferMs, 1_500, 3_500)
             .setBackBuffer(15_000, /* retainBackBufferFromKeyframe = */ true)
             .setPrioritizeTimeOverSizeThresholds(true)
             .build()
@@ -644,6 +647,30 @@ object HampVidPlaybackHost {
                 if (dur > 0L && !player.isCurrentMediaItemLive) {
                     boundViewModel?.recordProgress(pos, dur)
                     boundViewModel?.maybePrefetchNext(pos, dur)
+                }
+                val activeState = boundViewModel?.uiState?.value
+                val appCtx = boundAppContext
+                val nowElapsed = SystemClock.elapsedRealtime()
+                if (activeState != null && appCtx != null) {
+                    if (activeState.offlineOnly) {
+                        if (_runtimeState.value.cachedRanges.isNotEmpty()) {
+                            _runtimeState.update { it.copy(cachedRanges = emptyList()) }
+                        }
+                    } else if (
+                        lastCachedRangesVideoId != activeState.videoId ||
+                        nowElapsed - lastCachedRangesRefreshMs >= 2_000L
+                    ) {
+                        val videoIdForQuery = activeState.videoId
+                        lastCachedRangesVideoId = videoIdForQuery
+                        lastCachedRangesRefreshMs = nowElapsed
+                        val ranges = withContext(Dispatchers.IO) {
+                            val cache = MediaPlaybackCache.getCache(appCtx)
+                            MediaPlaybackCache.getCachedRangesForVideo(cache, videoIdForQuery)
+                        }
+                        if (lastCachedRangesVideoId == videoIdForQuery && _runtimeState.value.cachedRanges != ranges) {
+                            _runtimeState.update { it.copy(cachedRanges = ranges) }
+                        }
+                    }
                 }
                 delay(250L)
             }
@@ -1157,6 +1184,7 @@ object HampVidPlaybackHost {
             }
         }
         val newParams = builder.build()
+        val prevManualHeight = lastAppliedManualHeight
         val qualitySelectionChanged = hasAppliedQualityParamsOnce &&
             lastAppliedQualityNonce == state.playbackSessionNonce &&
             targetHeight != lastAppliedManualHeight
@@ -1166,16 +1194,21 @@ object HampVidPlaybackHost {
 
         if (selector.parameters != newParams) {
             selector.setParameters(newParams)
-            // Flush forward buffer immediately when user switches quality manually so new resolution takes effect right away
+            // Flush forward buffer only when stepping downward or when buffer ahead is deep (> 8s),
+            // avoiding jarring reloads when switching upward on a slow or empty buffer.
             if (qualitySelectionChanged &&
                 player.mediaItemCount > 0 &&
                 !player.isCurrentMediaItemLive &&
                 (player.playbackState == Player.STATE_READY || player.playbackState == Player.STATE_BUFFERING)
             ) {
-                seekGraceUntilMs = SystemClock.elapsedRealtime() + 8_000L
-                stopStallWatchdog()
                 val curPos = player.currentPosition.coerceAtLeast(0L)
-                player.seekTo(curPos)
+                val bufferedAheadMs = (player.bufferedPosition - curPos).coerceAtLeast(0L)
+                val switchingDownward = targetHeight != null && (prevManualHeight == null || targetHeight < prevManualHeight)
+                if (switchingDownward || bufferedAheadMs > 8_000L) {
+                    seekGraceUntilMs = SystemClock.elapsedRealtime() + 8_000L
+                    stopStallWatchdog()
+                    player.seekTo(curPos)
+                }
             }
         }
     }
@@ -1274,7 +1307,9 @@ object HampVidPlaybackHost {
         sessionPlayer = null
         loadedSourceSignature = null
         lastAppliedWakeMode = -1
-        _runtimeState.update { it.copy(isPlaying = false, isBuffering = false) }
+        lastCachedRangesVideoId = null
+        lastCachedRangesRefreshMs = 0L
+        _runtimeState.update { it.copy(isPlaying = false, isBuffering = false, cachedRanges = emptyList()) }
     }
 }
 

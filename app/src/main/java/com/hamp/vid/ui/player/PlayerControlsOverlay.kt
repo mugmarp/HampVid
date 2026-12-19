@@ -3,8 +3,13 @@ package com.hamp.vid.ui.player
 import android.graphics.drawable.BitmapDrawable
 import android.os.SystemClock
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -1137,6 +1142,8 @@ internal fun BoxScope.PlayerControlsLayer(
                     PlayerSeekBar(
                         positionMs = props.displayedPositionMs,
                         bufferedPositionMs = props.bufferedPositionMs,
+                        cachedRanges = props.cachedRanges,
+                        isBuffering = props.isBuffering,
                         durationMs = props.durationMs,
                         chapters = chapters,
                         isScrubbing = props.isScrubbing,
@@ -1410,6 +1417,8 @@ internal fun BoxScope.PlayerControlsLayer(
 private fun PlayerSeekBar(
     positionMs: Long,
     bufferedPositionMs: Long,
+    cachedRanges: List<Pair<Float, Float>>,
+    isBuffering: Boolean,
     durationMs: Long,
     chapters: List<VideoChapter>,
     isScrubbing: Boolean,
@@ -1431,6 +1440,20 @@ private fun PlayerSeekBar(
         animationSpec = tween(durationMillis = 120),
         label = "seekbar_thumb_radius"
     )
+    val bufferShimmerAlpha = if (isBuffering) {
+        val transition = rememberInfiniteTransition(label = "seekbar_buffer_pulse")
+        transition.animateFloat(
+            initialValue = 0.25f,
+            targetValue = 0.72f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 900, easing = LinearEasing),
+                repeatMode = RepeatMode.Reverse
+            ),
+            label = "seekbar_buffer_alpha"
+        ).value
+    } else {
+        0.52f
+    }
 
     val safeDuration = durationMs.coerceAtLeast(1L)
     val clampedPos = positionMs.coerceIn(0L, safeDuration)
@@ -1562,18 +1585,43 @@ private fun PlayerSeekBar(
 
             // Inactive base track
             drawRoundRect(
-                color = Color.White.copy(alpha = 0.24f),
+                color = Color.White.copy(alpha = 0.22f),
                 topLeft = Offset(trackStart, topY),
                 size = Size(trackWidth, trackHeight),
                 cornerRadius = corner
             )
 
-            // True buffered range track
+            // Multi-segment disk-cached byte spans (dim translucent gray behind active buffer)
+            if (cachedRanges.isNotEmpty()) {
+                val cachedColor = Color.White.copy(alpha = 0.34f)
+                cachedRanges.forEach { (startFrac, endFrac) ->
+                    val s = startFrac.coerceIn(0f, 1f)
+                    val e = endFrac.coerceIn(s, 1f)
+                    val segWidth = (e - s) * trackWidth
+                    if (segWidth >= 1f) {
+                        drawRoundRect(
+                            color = cachedColor,
+                            topLeft = Offset(trackStart + s * trackWidth, topY),
+                            size = Size(segWidth, trackHeight),
+                            cornerRadius = corner
+                        )
+                    }
+                }
+            }
+
+            // Active forward in-memory buffer range track (pulses subtly while buffering)
             if (bufferedFraction > 0f) {
                 drawRoundRect(
-                    color = Color.White.copy(alpha = 0.48f),
+                    color = Color.White.copy(alpha = bufferShimmerAlpha),
                     topLeft = Offset(trackStart, topY),
                     size = Size(trackWidth * bufferedFraction, trackHeight),
+                    cornerRadius = corner
+                )
+            } else if (isBuffering) {
+                drawRoundRect(
+                    color = Color.White.copy(alpha = bufferShimmerAlpha * 0.65f),
+                    topLeft = Offset(trackStart, topY),
+                    size = Size(trackWidth, trackHeight),
                     cornerRadius = corner
                 )
             }
