@@ -291,6 +291,18 @@ interface HampVidDao {
         pruneVideoCatalog()
     }
 
+    @Query("SELECT * FROM offline_video_extras WHERE videoId = :videoId LIMIT 1")
+    suspend fun getOfflineVideoExtras(videoId: String): OfflineVideoExtrasEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertOfflineVideoExtras(entry: OfflineVideoExtrasEntity)
+
+    @Query("DELETE FROM offline_video_extras WHERE videoId = :videoId")
+    suspend fun deleteOfflineVideoExtras(videoId: String)
+
+    @Query("DELETE FROM offline_video_extras")
+    suspend fun clearOfflineVideoExtras()
+
     @Transaction
     suspend fun resetAllLocalData() {
         clearHistory()
@@ -299,5 +311,6 @@ interface HampVidDao {
         clearPlaylists()
         clearSubscriptions()
         clearVideoCatalog()
+        clearOfflineVideoExtras()
     }
 }

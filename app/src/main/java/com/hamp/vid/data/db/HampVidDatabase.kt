@@ -15,9 +15,10 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         PlaylistEntity::class,
         PlaylistItemEntity::class,
         SubscriptionEntity::class,
-        VideoCatalogEntity::class
+        VideoCatalogEntity::class,
+        OfflineVideoExtrasEntity::class
     ],
-    version = 3,
+    version = 4,
     exportSchema = true
 )
 abstract class HampVidDatabase : RoomDatabase() {
@@ -45,6 +46,35 @@ abstract class HampVidDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_3_4 = object : Migration(3, 4) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `offline_video_extras` (
+                        `videoId` TEXT NOT NULL,
+                        `title` TEXT NOT NULL,
+                        `channel` TEXT NOT NULL,
+                        `channelId` TEXT NOT NULL,
+                        `thumbnail` TEXT NOT NULL,
+                        `description` TEXT NOT NULL,
+                        `publishedAt` TEXT NOT NULL,
+                        `views` TEXT NOT NULL,
+                        `likes` TEXT NOT NULL,
+                        `duration` TEXT,
+                        `durationSeconds` INTEGER NOT NULL,
+                        `commentsJson` TEXT NOT NULL,
+                        `commentCount` INTEGER,
+                        `commentsDisabled` INTEGER NOT NULL,
+                        `captionsJson` TEXT NOT NULL,
+                        `captionsLang` TEXT,
+                        `updatedAt` INTEGER NOT NULL,
+                        PRIMARY KEY(`videoId`)
+                    )
+                    """.trimIndent()
+                )
+            }
+        }
+
         @Volatile
         private var instance: HampVidDatabase? = null
 
@@ -55,7 +85,7 @@ abstract class HampVidDatabase : RoomDatabase() {
                     HampVidDatabase::class.java,
                     "hampvid_local.db"
                 )
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
                     .setJournalMode(JournalMode.WRITE_AHEAD_LOGGING)
                     .build()
                     .also { instance = it }

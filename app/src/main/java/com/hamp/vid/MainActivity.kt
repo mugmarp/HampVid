@@ -891,7 +891,7 @@ private fun CloudSyncCoordinator(
     }
 }
 
-private class ActivePlaybackHolder : ViewModel() {
+internal class ActivePlaybackHolder : ViewModel() {
     private val sessionStore = ViewModelStore()
     private val _activeViewModel = kotlinx.coroutines.flow.MutableStateFlow<PlayerViewModel?>(null)
     val activeViewModel: kotlinx.coroutines.flow.StateFlow<PlayerViewModel?> = _activeViewModel

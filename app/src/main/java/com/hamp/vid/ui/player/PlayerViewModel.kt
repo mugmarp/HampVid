@@ -10,6 +10,8 @@ import com.hamp.vid.data.account.YouTubeSyncRepository
 import com.hamp.vid.data.captions.CaptionsService
 import com.hamp.vid.data.db.LibraryRepository
 import com.hamp.vid.data.db.LocalVideoMetadata
+import com.hamp.vid.data.db.OfflineExtrasCodec
+import com.hamp.vid.data.db.OfflineVideoExtrasEntity
 import com.hamp.vid.data.db.PlaylistModel
 import com.hamp.vid.data.download.DownloadRepository
 import com.hamp.vid.data.download.OfflineDownloadItem
@@ -308,6 +310,8 @@ class PlayerViewModel(
     private var watchNextJob: Job? = null
     private var captionJob: Job? = null
     private var historyLookupJob: Job? = null
+    private var offlineExtrasJob: Job? = null
+    private var offlineCaptionCuesByTrackId: Map<String, List<CaptionCue>> = emptyMap()
     private var lastExpiryRecoveryAt = 0L
     private var lastHistorySavedPositionMs = -1L
     private var latestPlaybackPosMs: Long = 0L
@@ -484,6 +488,62 @@ class PlayerViewModel(
             }
             watchNextJob = viewModelScope.launch {
                 loadWatchNextInternal(targetId)
+            }
+        } else {
+            startOfflineExtrasLookup(activeVideoId)
+        }
+    }
+
+    private fun startOfflineExtrasLookup(targetId: String) {
+        offlineExtrasJob?.cancel()
+        offlineCaptionCuesByTrackId = emptyMap()
+        if (targetId.isBlank()) return
+        offlineExtrasJob = viewModelScope.launch {
+            val entity = runCatching { libraryRepository.getOfflineExtras(targetId) }.getOrNull() ?: return@launch
+            if (targetId != activeVideoId || !activeOfflineOnly) return@launch
+            val decodedComments = OfflineExtrasCodec.decodeComments(entity.commentsJson)
+            val decodedCaptions = OfflineExtrasCodec.decodeCaptions(entity.captionsJson)
+            val cachedTracks = decodedCaptions.tracks.filter { !decodedCaptions.cuesByTrackId[it.id].isNullOrEmpty() }
+            offlineCaptionCuesByTrackId = decodedCaptions.cuesByTrackId
+            _uiState.update { cur ->
+                if (cur.videoId != targetId || !cur.offlineOnly) return@update cur
+                val hydratedDetails = LiveVideoDetails(
+                    id = entity.videoId,
+                    title = entity.title.ifBlank { cur.title },
+                    description = entity.description,
+                    channel = entity.channel.ifBlank { cur.channel },
+                    channelId = entity.channelId,
+                    publishedAt = entity.publishedAt,
+                    thumbnail = entity.thumbnail.ifBlank { cur.thumbnail },
+                    watchUrl = "https://www.youtube.com/watch?v=${entity.videoId}",
+                    views = entity.views,
+                    likes = entity.likes,
+                    duration = entity.duration,
+                    durationSeconds = entity.durationSeconds,
+                    nativePlaybackCandidates = cur.allCandidates,
+                    captionTracks = cachedTracks,
+                    livestream = false,
+                    liveState = LiveState.VOD,
+                    provider = "offline-cache"
+                )
+                val nextTitle = if (cur.title.isBlank() || cur.title == "Offline Video" || cur.title == "Loading video…") {
+                    entity.title.ifBlank { cur.title }
+                } else cur.title
+                val nextChannel = cur.channel.ifBlank { entity.channel }
+                val nextThumb = cur.thumbnail.ifBlank { entity.thumbnail }
+                cur.copy(
+                    title = nextTitle,
+                    channel = nextChannel,
+                    thumbnail = nextThumb,
+                    details = hydratedDetails,
+                    detailsLoading = false,
+                    comments = decodedComments,
+                    commentCount = entity.commentCount,
+                    commentsDisabled = entity.commentsDisabled,
+                    commentsLoading = false,
+                    commentsError = null,
+                    captionTracks = cachedTracks
+                )
             }
         }
     }
@@ -881,6 +941,8 @@ class PlayerViewModel(
         commentsLoadMoreJob?.cancel()
         watchNextJob?.cancel()
         captionJob?.cancel()
+        offlineExtrasJob?.cancel()
+        offlineCaptionCuesByTrackId = emptyMap()
 
         val targetId = target.videoId
         val nextUri = target.localUri
@@ -981,6 +1043,8 @@ class PlayerViewModel(
             watchNextJob = viewModelScope.launch {
                 loadWatchNextInternal(targetId)
             }
+        } else {
+            startOfflineExtrasLookup(targetId)
         }
     }
 
@@ -1622,6 +1686,29 @@ class PlayerViewModel(
             return
         }
         val track = _uiState.value.captionTracks.firstOrNull { it.id == trackId } ?: return
+        val cachedCues = offlineCaptionCuesByTrackId[trackId]
+        if (!cachedCues.isNullOrEmpty()) {
+            _uiState.update {
+                it.copy(
+                    selectedCaptionTrackId = trackId,
+                    captionCues = cachedCues,
+                    captionLoading = false,
+                    captionError = null
+                )
+            }
+            return
+        }
+        if (activeOfflineOnly) {
+            _uiState.update {
+                it.copy(
+                    selectedCaptionTrackId = trackId,
+                    captionCues = emptyList(),
+                    captionLoading = false,
+                    captionError = "This caption track was not cached for offline playback."
+                )
+            }
+            return
+        }
         _uiState.update {
             it.copy(
                 selectedCaptionTrackId = trackId,
@@ -1940,11 +2027,12 @@ class PlayerViewModel(
                 _uiState.update { it.copy(details = resolvedDetails) }
             }
             downloadRepository.startDownload(resolvedDetails, format)
-                .onSuccess { item ->
+                .onSuccess {
+                    cacheOfflineExtrasForDownload(resolvedDetails)
                     _uiState.update {
                         it.copy(
                             resolvingDownload = false,
-                            feedbackMessage = "Download queued: ${item.fileName}"
+                            feedbackMessage = "Download queued: ${resolvedDetails.title.ifBlank { targetId }}"
                         )
                     }
                 }
@@ -1959,10 +2047,68 @@ class PlayerViewModel(
         }
     }
 
+    private fun cacheOfflineExtrasForDownload(details: LiveVideoDetails) {
+        val currentState = _uiState.value
+        val existingComments = if (currentState.videoId == details.id) currentState.comments else emptyList()
+        val existingCommentCount = if (currentState.videoId == details.id) currentState.commentCount else null
+        val existingDisabled = if (currentState.videoId == details.id) currentState.commentsDisabled else false
+        viewModelScope.launch {
+            var commentsToSave = existingComments
+            var commentCount = existingCommentCount
+            var commentsDisabled = existingDisabled
+            if (commentsToSave.isEmpty() && !commentsDisabled && Regex("^[\\w-]{6,20}$").matches(details.id)) {
+                runCatching { youTubeRepository.fetchYouTubeComments(details.id) }.onSuccess { resp ->
+                    commentsToSave = resp.items
+                    commentCount = resp.commentCount
+                    commentsDisabled = resp.disabled
+                }
+            }
+            val preferredTrack = OfflineExtrasCodec.selectPreferredOfflineCaptionTrack(details.captionTracks)
+            val cuesMap = mutableMapOf<String, List<CaptionCue>>()
+            var cachedLang: String? = null
+            if (preferredTrack != null) {
+                val cues = runCatching { youTubeRepository.loadCaptions(preferredTrack) }.getOrNull()
+                if (!cues.isNullOrEmpty()) {
+                    cuesMap[preferredTrack.id] = cues
+                    cachedLang = preferredTrack.languageCode.takeIf { it.isNotBlank() }
+                }
+            }
+            val tracksToSave = if (preferredTrack != null && cuesMap.containsKey(preferredTrack.id)) {
+                listOf(preferredTrack)
+            } else {
+                emptyList()
+            }
+            runCatching {
+                libraryRepository.saveOfflineExtras(
+                    OfflineVideoExtrasEntity(
+                        videoId = details.id,
+                        title = details.title,
+                        channel = details.channel,
+                        channelId = details.channelId,
+                        thumbnail = details.thumbnail,
+                        description = details.description,
+                        publishedAt = details.publishedAt,
+                        views = details.views,
+                        likes = details.likes,
+                        duration = details.duration,
+                        durationSeconds = details.durationSeconds,
+                        commentsJson = OfflineExtrasCodec.encodeComments(commentsToSave),
+                        commentCount = commentCount,
+                        commentsDisabled = commentsDisabled,
+                        captionsJson = OfflineExtrasCodec.encodeCaptions(tracksToSave, cuesMap),
+                        captionsLang = cachedLang,
+                        updatedAt = clockMs()
+                    )
+                )
+            }
+        }
+    }
+
     fun deleteDownloadsForVideo() {
         val targetId = activeVideoId
         viewModelScope.launch {
             downloadRepository.removeDownloadsByVideoId(targetId)
+            runCatching { libraryRepository.deleteOfflineExtras(targetId) }
             _uiState.update { it.copy(feedbackMessage = "Removed saved formats for this video.") }
         }
     }

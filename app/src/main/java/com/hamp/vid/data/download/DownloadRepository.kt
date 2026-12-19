@@ -2,8 +2,11 @@ package com.hamp.vid.data.download
 
 import android.content.Context
 import android.content.Intent
+import android.net.Uri
+import android.system.Os
 import androidx.core.content.FileProvider
 import com.hamp.vid.BuildConfig
+import java.io.File
 import com.hamp.vid.data.YouTubeRepository
 import com.hamp.vid.domain.DownloadFormat
 import com.hamp.vid.domain.DownloadSourceSelection
@@ -388,30 +391,112 @@ class DownloadRepository(
         }
     }
 
+    fun suggestedExportName(item: OfflineDownloadItem): String {
+        val ext = item.fileName.substringAfterLast('.', "").lowercase().ifBlank {
+            if (item.mimeType?.startsWith("audio/") == true) "m4a" else "mp4"
+        }
+        return buildReadableExportFileName(
+            title = item.title,
+            channel = item.channel,
+            fallbackId = item.videoId,
+            extension = ext
+        )
+    }
+
+    fun prepareReadableExportFile(context: Context, item: OfflineDownloadItem): Result<Pair<File, String>> =
+        runCatching {
+            val source = native.resolveOutputFile(item.fileName)
+                ?: error("The offline file could not be found on disk.")
+            val exportName = suggestedExportName(item)
+            val exportDir = File(context.cacheDir, EXPORT_CACHE_DIR).apply { mkdirs() }
+            pruneStaleExports(exportDir)
+            val stagedFile = File(exportDir, exportName)
+            if (stagedFile.exists() && stagedFile.length() == source.length()) {
+                return@runCatching stagedFile to exportName
+            }
+            if (stagedFile.exists()) {
+                stagedFile.delete()
+            }
+            val linked = runCatching {
+                Os.link(source.absolutePath, stagedFile.absolutePath)
+                true
+            }.getOrDefault(false)
+            if (!linked) {
+                source.inputStream().use { input ->
+                    stagedFile.outputStream().use { output ->
+                        input.copyTo(output, bufferSize = 64 * 1024)
+                    }
+                }
+            }
+            stagedFile to exportName
+        }
+
     fun exportCompletedDownload(context: Context, item: OfflineDownloadItem): Result<Unit> = runCatching {
-        val file = native.resolveOutputFile(item.fileName)
-            ?: error("The offline file could not be found on disk.")
+        val (exportFile, exportName) = prepareReadableExportFile(context, item).getOrThrow()
+        launchExportChooser(context, item, exportFile, exportName)
+    }
+
+    fun launchExportChooser(
+        context: Context,
+        item: OfflineDownloadItem,
+        exportFile: File,
+        exportName: String
+    ) {
         val contentUri = FileProvider.getUriForFile(
             context,
             "${BuildConfig.APPLICATION_ID}.fileprovider",
-            file
+            exportFile
         )
-        val mime = item.mimeType ?: if (item.fileName.endsWith(".m4a")) "audio/mp4" else "video/mp4"
+        val mime = item.mimeType ?: if (exportName.endsWith(".m4a")) "audio/mp4" else "video/mp4"
         val shareIntent = Intent(Intent.ACTION_SEND).apply {
             type = mime
             putExtra(Intent.EXTRA_STREAM, contentUri)
             putExtra(Intent.EXTRA_SUBJECT, item.title)
+            putExtra(Intent.EXTRA_TITLE, exportName)
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
-        val chooser = Intent.createChooser(shareIntent, "Export ${item.title}").apply {
+        val chooser = Intent.createChooser(shareIntent, "Export $exportName").apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
         context.startActivity(chooser)
     }
 
+    suspend fun copyCompletedDownloadToUri(
+        context: Context,
+        item: OfflineDownloadItem,
+        targetUri: Uri
+    ): Result<String> = withContext(Dispatchers.IO) {
+        runCatching {
+            val source = native.resolveOutputFile(item.fileName)
+                ?: error("The offline file could not be found on disk.")
+            val exportName = suggestedExportName(item)
+            val output = context.contentResolver.openOutputStream(targetUri)
+                ?: error("Could not open destination file for writing.")
+            output.use { outStream ->
+                source.inputStream().use { inStream ->
+                    inStream.copyTo(outStream, bufferSize = 64 * 1024)
+                }
+            }
+            exportName
+        }
+    }
+
+    private fun pruneStaleExports(exportDir: File) {
+        val cutoff = System.currentTimeMillis() - EXPORT_CACHE_TTL_MS
+        exportDir.listFiles()?.forEach { file ->
+            if (file.isFile && file.lastModified() < cutoff) {
+                runCatching { file.delete() }
+            }
+        }
+    }
+
     companion object {
         internal const val MAX_AUTO_RECOVERY_ATTEMPTS = 2
+        private const val EXPORT_CACHE_DIR = "exports"
+        private const val EXPORT_CACHE_TTL_MS = 24L * 60L * 60L * 1000L
         private val FAILED_CLIENT_REGEX = Regex("""\bclient\s+([A-Z0-9_]{2,40})\b""")
+        private val ILLEGAL_FILENAME_CHARS = Regex("""[\\/:*?"<>|\u0000-\u001F\u007F]+""")
+        private val MULTI_SPACE_REGEX = Regex("""\s+""")
 
         internal fun trackedRetryJobIds(items: List<OfflineDownloadItem>): Set<Int> =
             items.asSequence()
@@ -422,6 +507,37 @@ class DownloadRepository(
         internal fun parseFailedClientFromError(error: String?): String? {
             if (error.isNullOrBlank()) return null
             return FAILED_CLIENT_REGEX.find(error)?.groupValues?.getOrNull(1)
+        }
+
+        fun buildReadableExportFileName(
+            title: String?,
+            channel: String?,
+            fallbackId: String,
+            extension: String
+        ): String {
+            val cleanExt = extension.trim().trimStart('.').lowercase()
+                .takeIf { it.matches(Regex("[a-z0-9]{1,8}")) } ?: "mp4"
+            val cleanTitle = sanitizeFileSegment(title)
+            val cleanChannel = sanitizeFileSegment(channel)
+            val baseRaw = when {
+                cleanTitle.isNotBlank() && cleanChannel.isNotBlank() &&
+                    !cleanTitle.contains(cleanChannel, ignoreCase = true) -> "$cleanTitle - $cleanChannel"
+                cleanTitle.isNotBlank() -> cleanTitle
+                cleanChannel.isNotBlank() -> "$cleanChannel - ${sanitizeFileSegment(fallbackId).ifBlank { "video" }}"
+                else -> sanitizeFileSegment(fallbackId).ifBlank { "hampvid_media" }
+            }
+            val capped = baseRaw.take(96).trimEnd(' ', '.', '-', '_')
+                .ifBlank { sanitizeFileSegment(fallbackId).ifBlank { "hampvid_media" } }
+            return "$capped.$cleanExt"
+        }
+
+        private fun sanitizeFileSegment(raw: String?): String {
+            if (raw.isNullOrBlank()) return ""
+            return raw
+                .replace(ILLEGAL_FILENAME_CHARS, " ")
+                .replace(MULTI_SPACE_REGEX, " ")
+                .trim()
+                .trimEnd('.', ' ')
         }
 
         fun suggestFileName(videoId: String, extension: String): String = when {

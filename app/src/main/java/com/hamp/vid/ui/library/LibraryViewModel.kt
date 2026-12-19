@@ -1,6 +1,7 @@
 package com.hamp.vid.ui.library
 
 import android.content.Context
+import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.hamp.vid.data.account.GoogleAuthState
@@ -11,6 +12,7 @@ import com.hamp.vid.data.db.LocalVideoMetadata
 import com.hamp.vid.data.db.PlaylistModel
 import com.hamp.vid.data.download.DownloadRepository
 import com.hamp.vid.data.download.OfflineDownloadItem
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -19,6 +21,7 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 enum class LibraryTab(val key: String, val label: String) {
     HISTORY("history", "History"),
@@ -259,27 +262,64 @@ class LibraryViewModel(
 
     fun removeDownload(item: OfflineDownloadItem) {
         viewModelScope.launch {
-            runCatching { downloadRepository.removeDownload(item.fileName) }
-                .onFailure { err ->
-                    _uiState.update { it.copy(snackbarMessage = err.message ?: "Could not delete download.") }
+            runCatching {
+                downloadRepository.removeDownload(item.fileName)
+                val stillHasVideo = downloadRepository.downloads.value.any { it.videoId == item.videoId }
+                if (!stillHasVideo) {
+                    libraryRepository.deleteOfflineExtras(item.videoId)
                 }
+            }.onFailure { err ->
+                _uiState.update { it.copy(snackbarMessage = err.message ?: "Could not delete download.") }
+            }
         }
     }
 
     fun clearAllDownloads() {
         viewModelScope.launch {
             downloadRepository.clearAllDownloads()
+                .onSuccess {
+                    runCatching { libraryRepository.clearOfflineExtras() }
+                }
                 .onFailure { err ->
                     _uiState.update { it.copy(snackbarMessage = err.message ?: "Some offline media could not be removed.") }
                 }
         }
     }
 
+    fun suggestedExportName(item: OfflineDownloadItem): String =
+        downloadRepository.suggestedExportName(item)
+
     fun exportDownload(context: Context, item: OfflineDownloadItem) {
-        downloadRepository.exportCompletedDownload(context, item)
-            .onFailure { err ->
-                _uiState.update { it.copy(snackbarMessage = err.message ?: "Could not export file.") }
+        val appContext = context.applicationContext
+        viewModelScope.launch {
+            val prepared = withContext(Dispatchers.IO) {
+                downloadRepository.prepareReadableExportFile(appContext, item)
             }
+            prepared
+                .onSuccess { (exportFile, exportName) ->
+                    runCatching {
+                        downloadRepository.launchExportChooser(appContext, item, exportFile, exportName)
+                    }.onFailure { err ->
+                        _uiState.update { it.copy(snackbarMessage = err.message ?: "Could not export file.") }
+                    }
+                }
+                .onFailure { err ->
+                    _uiState.update { it.copy(snackbarMessage = err.message ?: "Could not export file.") }
+                }
+        }
+    }
+
+    fun saveDownloadToUri(context: Context, item: OfflineDownloadItem, targetUri: Uri) {
+        val appContext = context.applicationContext
+        viewModelScope.launch {
+            downloadRepository.copyCompletedDownloadToUri(appContext, item, targetUri)
+                .onSuccess { savedName ->
+                    _uiState.update { it.copy(snackbarMessage = "Saved \"$savedName\"") }
+                }
+                .onFailure { err ->
+                    _uiState.update { it.copy(snackbarMessage = err.message ?: "Could not save file to device.") }
+                }
+        }
     }
 
     fun clearSnackbar() {

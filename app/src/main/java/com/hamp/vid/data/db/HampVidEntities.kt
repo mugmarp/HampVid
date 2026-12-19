@@ -93,6 +93,27 @@ data class VideoCatalogEntity(
     val updatedAt: Long
 )
 
+@Entity(tableName = "offline_video_extras")
+data class OfflineVideoExtrasEntity(
+    @PrimaryKey val videoId: String,
+    val title: String,
+    val channel: String,
+    val channelId: String,
+    val thumbnail: String,
+    val description: String,
+    val publishedAt: String,
+    val views: String,
+    val likes: String,
+    val duration: String?,
+    val durationSeconds: Int,
+    val commentsJson: String,
+    val commentCount: Long?,
+    val commentsDisabled: Boolean,
+    val captionsJson: String,
+    val captionsLang: String?,
+    val updatedAt: Long
+)
+
 data class PlaylistModel(
     val id: String,
     val name: String,

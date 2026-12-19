@@ -535,6 +535,20 @@ internal fun LazyListScope.playerFeedDetailsItems(
             )
             Spacer(modifier = Modifier.height(10.dp))
             when {
+                state.offlineOnly && state.comments.isNotEmpty() -> {
+                    Text(
+                        text = "Saved offline for this video",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = HampVidColors.ForegroundMuted
+                    )
+                }
+                state.offlineOnly && state.commentsDisabled -> {
+                    Text(
+                        text = "Comments are turned off for this video.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
                 state.offlineOnly -> {
                     Text(
                         text = "Comments are available when you play online.",
@@ -590,7 +604,7 @@ internal fun LazyListScope.playerFeedDetailsItems(
         }
     }
 
-    if (!state.offlineOnly && state.comments.isNotEmpty()) {
+    if (state.comments.isNotEmpty()) {
         items(state.comments, key = { "c_${it.id}" }) { comment ->
             Row(
                 modifier = Modifier

@@ -1,10 +1,14 @@
 package com.hamp.vid.ui.library
 
 import android.Manifest
+import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContract
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -50,6 +54,7 @@ import androidx.compose.material.icons.outlined.Memory
 import androidx.compose.material.icons.outlined.Movie
 import androidx.compose.material.icons.outlined.Pause
 import androidx.compose.material.icons.outlined.Refresh
+import androidx.compose.material.icons.outlined.SaveAlt
 import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.outlined.Sync
 import androidx.compose.material3.AlertDialog
@@ -142,7 +147,27 @@ fun LibraryScreen(
     var downloadToDelete by remember { mutableStateOf<OfflineDownloadItem?>(null) }
     var confirmClearOffline by remember { mutableStateOf(false) }
     var pendingResumeItemId by rememberSaveable { mutableStateOf<Int?>(null) }
+    var pendingSaveItemId by rememberSaveable { mutableStateOf<Int?>(null) }
     val currentDownloads by androidx.compose.runtime.rememberUpdatedState(downloads)
+    val saveToDeviceLauncher = rememberLauncherForActivityResult(
+        contract = remember { SaveToDeviceContract() }
+    ) { targetUri ->
+        val saveId = pendingSaveItemId
+        pendingSaveItemId = null
+        if (targetUri != null && saveId != null) {
+            currentDownloads.firstOrNull { it.id == saveId }?.let { item ->
+                viewModel.saveDownloadToUri(context, item, targetUri)
+            }
+        }
+    }
+
+    fun launchSaveToDevice(item: OfflineDownloadItem) {
+        val suggestedName = viewModel.suggestedExportName(item)
+        val mime = item.mimeType ?: if (suggestedName.endsWith(".m4a")) "audio/mp4" else "video/mp4"
+        pendingSaveItemId = item.id
+        saveToDeviceLauncher.launch(mime to suggestedName)
+    }
+
     var askedNotifPermission by rememberSaveable { mutableStateOf(false) }
     val notifPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
@@ -541,6 +566,7 @@ fun LibraryScreen(
                                                             },
                                                             onPause = { viewModel.pauseDownload(item) },
                                                             onResumeOrRetry = { resumeDownloadWithNotificationCheck(item) },
+                                                            onSaveToDevice = { launchSaveToDevice(item) },
                                                             onExport = { viewModel.exportDownload(context, item) },
                                                             onDelete = { downloadToDelete = item }
                                                         )
@@ -569,6 +595,7 @@ fun LibraryScreen(
                                                 },
                                                 onPause = { viewModel.pauseDownload(item) },
                                                 onResumeOrRetry = { resumeDownloadWithNotificationCheck(item) },
+                                                onSaveToDevice = { launchSaveToDevice(item) },
                                                 onExport = { viewModel.exportDownload(context, item) },
                                                 onDelete = { downloadToDelete = item }
                                             )
@@ -1125,6 +1152,7 @@ private fun OfflineDownloadRow(
     onOpen: () -> Unit,
     onPause: () -> Unit,
     onResumeOrRetry: () -> Unit,
+    onSaveToDevice: () -> Unit,
     onExport: () -> Unit,
     onDelete: () -> Unit
 ) {
@@ -1252,6 +1280,16 @@ private fun OfflineDownloadRow(
             }
             if (isComplete && item.uri != null) {
                 IconButton(
+                    onClick = onSaveToDevice,
+                    modifier = Modifier.testTag("download_save_${item.id}")
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.SaveAlt,
+                        contentDescription = "Save to device",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                IconButton(
                     onClick = onExport,
                     modifier = Modifier.testTag("download_export_${item.id}")
                 ) {
@@ -1373,4 +1411,16 @@ private fun LibraryEmptyState(
             textAlign = TextAlign.Center
         )
     }
+}
+
+private class SaveToDeviceContract : ActivityResultContract<Pair<String, String>, Uri?>() {
+    override fun createIntent(context: Context, input: Pair<String, String>): Intent =
+        Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = input.first
+            putExtra(Intent.EXTRA_TITLE, input.second)
+        }
+
+    override fun parseResult(resultCode: Int, intent: Intent?): Uri? =
+        if (resultCode == android.app.Activity.RESULT_OK) intent?.data else null
 }

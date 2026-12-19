@@ -575,6 +575,21 @@ class LibraryRepository(
         dao.pruneVideoCatalog(keepLimit = 0)
     }
 
+    suspend fun getOfflineExtras(videoId: String): OfflineVideoExtrasEntity? =
+        dao.getOfflineVideoExtras(videoId)
+
+    suspend fun saveOfflineExtras(entity: OfflineVideoExtrasEntity) {
+        dao.upsertOfflineVideoExtras(entity)
+    }
+
+    suspend fun deleteOfflineExtras(videoId: String) {
+        dao.deleteOfflineVideoExtras(videoId)
+    }
+
+    suspend fun clearOfflineExtras() {
+        dao.clearOfflineVideoExtras()
+    }
+
     suspend fun resetAllLocalData() {
         dao.resetAllLocalData()
     }

@@ -3,4 +3,7 @@
     <files-path
         name="hampvid_downloads"
         path="hampvid-downloads/" />
+    <cache-path
+        name="hampvid_exports"
+        path="exports/" />
 </paths>
