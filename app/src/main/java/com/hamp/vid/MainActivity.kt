@@ -313,8 +313,6 @@ private fun HampVidAppShell(widthSizeClass: WindowWidthSizeClass) {
                                     PlayerRoute(videoId = id, title = title, channel = channel, thumbnail = thumb)
                                 )
                             },
-                            onNavigateExplore = { navigateTopLevel(ExploreRoute) },
-                            onNavigateProfile = { navigateTopLevel(ProfileRoute) },
                             reselectToken = homeReselectToken
                         )
                     }
@@ -398,12 +396,7 @@ private fun HampVidAppShell(widthSizeClass: WindowWidthSizeClass) {
                             viewModel = vm,
                             cloudSyncError = cloudSyncError,
                             onOpenSettings = { navController.navigate(SettingsRoute) },
-                            onOpenLibraryTab = { tabKey -> openLibraryTab(tabKey) },
-                            onOpenVideo = { id, title, channel, thumb ->
-                                navController.navigate(
-                                    PlayerRoute(videoId = id, title = title, channel = channel, thumbnail = thumb)
-                                )
-                            }
+                            onOpenLibraryTab = { tabKey -> openLibraryTab(tabKey) }
                         )
                     }
 

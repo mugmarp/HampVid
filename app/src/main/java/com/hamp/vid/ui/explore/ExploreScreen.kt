@@ -120,19 +120,13 @@ fun ExploreScreen(
             .background(MaterialTheme.colorScheme.background)
     ) {
     Column(modifier = Modifier.fillMaxSize()) {
-        Column(
+        Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .statusBarsPadding()
                 .padding(horizontal = 14.dp, vertical = 10.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
+            contentAlignment = Alignment.Center
         ) {
-            Text(
-                text = stringResource(R.string.app_name),
-                style = MaterialTheme.typography.displaySmall,
-                color = MaterialTheme.colorScheme.onBackground
-            )
-
             OutlinedTextField(
                 value = state.query,
                 onValueChange = { viewModel.updateQuery(it) },

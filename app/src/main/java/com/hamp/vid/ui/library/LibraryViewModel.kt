@@ -39,6 +39,7 @@ data class LibraryUiState(
     val playlistNameInput: String = "",
     val syncToYouTube: Boolean = false,
     val promotingPlaylistId: String? = null,
+    val isRefreshingOffline: Boolean = false,
     val snackbarMessage: String? = null
 )
 
@@ -150,6 +151,7 @@ class LibraryViewModel(
     }
 
     fun syncYouTubeLibrary() {
+        if (authState.value.isSyncing) return
         viewModelScope.launch {
             youTubeSyncRepository.syncAll()
                 .onSuccess { summary ->
@@ -164,6 +166,18 @@ class LibraryViewModel(
                         it.copy(snackbarMessage = err.message ?: "YouTube sync failed.")
                     }
                 }
+        }
+    }
+
+    fun refreshOfflineDownloads() {
+        if (_uiState.value.isRefreshingOffline) return
+        viewModelScope.launch {
+            _uiState.update { it.copy(isRefreshingOffline = true) }
+            try {
+                downloadRepository.refresh()
+            } finally {
+                _uiState.update { it.copy(isRefreshingOffline = false) }
+            }
         }
     }
 

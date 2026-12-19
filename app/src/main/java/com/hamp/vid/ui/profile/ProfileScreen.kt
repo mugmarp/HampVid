@@ -37,10 +37,8 @@ import androidx.compose.material.icons.filled.CloudDone
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material.icons.filled.VerifiedUser
-import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.PeopleOutline
-import androidx.compose.material.icons.outlined.PlayCircle
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -89,7 +87,6 @@ fun ProfileScreen(
     viewModel: ProfileSettingsViewModel,
     onOpenSettings: () -> Unit,
     onOpenLibraryTab: (String) -> Unit,
-    onOpenVideo: (videoId: String, title: String, channel: String, thumbnail: String) -> Unit,
     modifier: Modifier = Modifier,
     cloudSyncError: String? = null
 ) {
@@ -294,7 +291,7 @@ fun ProfileScreen(
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(14.dp))
                             .background(HampVidColors.CardBackground)
-                            .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(14.dp))
+                            .border(0.5.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(14.dp))
                             .padding(14.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
@@ -334,9 +331,9 @@ fun ProfileScreen(
                                 val subtitleText = when {
                                     authState.lastSyncedAt != null ->
                                         "Last synced ${DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT).format(Date(authState.lastSyncedAt!!))}"
-                                    authState.isCloudSynced -> authState.email ?: "Firestore cloud backup active"
+                                    authState.isCloudSynced -> authState.email ?: "Cloud backup active"
                                     authState.isSignedIn -> authState.email ?: "Authorize YouTube scope to sync"
-                                    else -> "Local SQLite only · Sign in with Google for Cloud Firestore backup & YouTube sync"
+                                    else -> "Saved on this device · Sign in with Google for cloud backup & YouTube sync"
                                 }
                                 Text(
                                     text = subtitleText,
@@ -381,7 +378,7 @@ fun ProfileScreen(
                                     .fillMaxWidth()
                                     .clip(RoundedCornerShape(10.dp))
                                     .background(MaterialTheme.colorScheme.surfaceVariant)
-                                    .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(10.dp))
+                                    .border(0.5.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(10.dp))
                                     .padding(start = 12.dp, top = 8.dp, bottom = 8.dp, end = 4.dp)
                                     .testTag("profile_nonblocking_notice"),
                                 verticalAlignment = Alignment.CenterVertically,
@@ -424,7 +421,7 @@ fun ProfileScreen(
 
                         if (!authState.isSignedIn) {
                             Text(
-                                text = "Anonymous use works offline with no account. Sign in with Google to back up your library to Cloud Firestore and optionally sync YouTube subscriptions and playlists.",
+                                text = "Use HampVid without an account. Sign in with Google to back up your library privately and optionally sync YouTube subscriptions and playlists.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -640,7 +637,7 @@ fun ProfileScreen(
                                 .size(38.dp)
                                 .clip(RoundedCornerShape(10.dp))
                                 .background(MaterialTheme.colorScheme.surface)
-                                .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(10.dp)),
+                                .border(0.5.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(10.dp)),
                             contentAlignment = Alignment.Center
                         ) {
                             Icon(
@@ -657,7 +654,7 @@ fun ProfileScreen(
                         )
                         Text(
                             text = playlists.size.toString(),
-                            style = MaterialTheme.typography.bodyMedium,
+                            style = MaterialTheme.typography.bodyMedium.copy(fontFeatureSettings = "tnum"),
                             color = HampVidColors.ForegroundMuted
                         )
                         Icon(
@@ -669,207 +666,15 @@ fun ProfileScreen(
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant, thickness = 0.5.dp)
                 }
             }
-
-            item(key = "recently_watched_heading") {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 14.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = "Recently watched",
-                        style = MaterialTheme.typography.titleSmall,
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.onBackground
-                    )
-                    if (history.size > 5) {
-                        Box(
-                            modifier = Modifier
-                                .minimumInteractiveComponentSize()
-                                .clip(RoundedCornerShape(8.dp))
-                                .clickable(role = Role.Button) { onOpenLibraryTab("history") }
-                                .padding(horizontal = 8.dp, vertical = 4.dp)
-                                .testTag("profile_see_all_history"),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text(
-                                text = "See all",
-                                style = MaterialTheme.typography.labelLarge,
-                                color = MaterialTheme.colorScheme.primary
-                            )
-                        }
-                    }
-                }
-                Spacer(modifier = Modifier.height(10.dp))
-            }
-
-            if (history.isEmpty()) {
-                item(key = "history_empty") {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 14.dp)
-                            .clip(RoundedCornerShape(14.dp))
-                            .background(MaterialTheme.colorScheme.surface)
-                            .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(14.dp))
-                            .padding(vertical = 24.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Outlined.History,
-                            contentDescription = null,
-                            tint = HampVidColors.ForegroundMuted,
-                            modifier = Modifier.size(30.dp)
-                        )
-                        Text(
-                            text = "Videos you open will appear here.",
-                            style = MaterialTheme.typography.bodyMedium,
-                            fontWeight = FontWeight.SemiBold,
-                            color = MaterialTheme.colorScheme.onBackground
-                        )
-                    }
-                }
-            } else {
-                items(history.take(5), key = { it.videoId }) { item ->
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable(role = Role.Button) {
-                                onOpenVideo(item.videoId, item.title, item.channel, item.thumbnail)
-                            }
-                            .padding(horizontal = 14.dp, vertical = 10.dp)
-                            .testTag("profile_history_row_${item.videoId}"),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .width(104.dp)
-                                .height(58.dp)
-                                .clip(RoundedCornerShape(7.dp))
-                                .background(MaterialTheme.colorScheme.surface)
-                        ) {
-                            if (item.thumbnail.isNotBlank()) {
-                                AsyncImage(
-                                    model = item.thumbnail,
-                                    contentDescription = item.title,
-                                    contentScale = ContentScale.Crop,
-                                    modifier = Modifier.fillMaxSize()
-                                )
-                            }
-                        }
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = item.title,
-                                style = MaterialTheme.typography.bodyMedium,
-                                fontWeight = FontWeight.SemiBold,
-                                color = MaterialTheme.colorScheme.onBackground,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            Spacer(modifier = Modifier.height(4.dp))
-                            Text(
-                                text = item.channel,
-                                style = MaterialTheme.typography.labelMedium,
-                                color = HampVidColors.ForegroundMuted,
-                                maxLines = 1
-                            )
-                        }
-                        Icon(
-                            imageVector = Icons.Outlined.PlayCircle,
-                            contentDescription = "Play ${item.title}",
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                    HorizontalDivider(
-                        color = MaterialTheme.colorScheme.outlineVariant,
-                        thickness = 0.5.dp,
-                        modifier = Modifier.padding(horizontal = 14.dp)
-                    )
-                }
-            }
         }
     }
 
     if (showSubscriptionsSheet) {
-        ModalBottomSheet(
-            onDismissRequest = { showSubscriptionsSheet = false },
-            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-            containerColor = MaterialTheme.colorScheme.background
-        ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(bottom = 28.dp)
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 8.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = "Subscriptions (${subscriptions.size})",
-                        style = MaterialTheme.typography.titleMedium,
-                        color = MaterialTheme.colorScheme.onBackground
-                    )
-                    IconButton(onClick = { showSubscriptionsSheet = false }) {
-                        Icon(
-                            imageVector = Icons.Filled.Close,
-                            contentDescription = stringResource(R.string.cd_close),
-                            tint = MaterialTheme.colorScheme.onBackground
-                        )
-                    }
-                }
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant, thickness = 0.5.dp)
-
-                if (subscriptions.isEmpty()) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(vertical = 48.dp, horizontal = 24.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Outlined.PeopleOutline,
-                            contentDescription = null,
-                            tint = HampVidColors.ForegroundMuted,
-                            modifier = Modifier.size(40.dp)
-                        )
-                        Text(
-                            text = "No subscriptions yet",
-                            style = MaterialTheme.typography.titleSmall,
-                            color = MaterialTheme.colorScheme.onBackground
-                        )
-                        Text(
-                            text = "Channels you subscribe to in the video player will be listed here.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = HampVidColors.ForegroundMuted,
-                            textAlign = TextAlign.Center
-                        )
-                    }
-                } else {
-                    subscriptions.forEach { sub ->
-                        SubscriptionRow(
-                            sub = sub,
-                            actionLabel = "Unsubscribe",
-                            isDestructiveStyle = true,
-                            onAction = { unsubscribeTarget = sub }
-                        )
-                        HorizontalDivider(
-                            color = MaterialTheme.colorScheme.outlineVariant,
-                            thickness = 0.5.dp,
-                            modifier = Modifier.padding(horizontal = 14.dp)
-                        )
-                    }
-                }
-            }
-        }
+        SubscriptionsModalSheet(
+            subscriptions = subscriptions,
+            onDismiss = { showSubscriptionsSheet = false },
+            onUnsubscribe = { unsubscribeTarget = it }
+        )
     }
 
     unsubscribeTarget?.let { target ->
@@ -950,7 +755,7 @@ private fun StatPill(
     ) {
         Text(
             text = value,
-            style = MaterialTheme.typography.titleLarge,
+            style = MaterialTheme.typography.titleLarge.copy(fontFeatureSettings = "tnum"),
             color = MaterialTheme.colorScheme.onBackground
         )
         Spacer(modifier = Modifier.height(2.dp))
@@ -1011,7 +816,7 @@ private fun SubscriptionRow(
                 overflow = TextOverflow.Ellipsis
             )
             Text(
-                text = if (sub.isSyncedWithYouTube) "Synced with YouTube" else "Local Subscription",
+                text = if (sub.isSyncedWithYouTube) "Synced with YouTube" else "Local subscription",
                 style = MaterialTheme.typography.labelMedium,
                 color = HampVidColors.ForegroundMuted
             )
@@ -1047,6 +852,92 @@ private fun SubscriptionRow(
                     color = if (isDestructiveStyle) HampVidColors.DestructiveText
                     else MaterialTheme.colorScheme.onSurfaceVariant
                 )
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun SubscriptionsModalSheet(
+    subscriptions: List<SubscriptionEntity>,
+    onDismiss: () -> Unit,
+    onUnsubscribe: (SubscriptionEntity) -> Unit
+) {
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        containerColor = MaterialTheme.colorScheme.background
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(bottom = 28.dp)
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 8.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "Subscriptions (${subscriptions.size})",
+                    style = MaterialTheme.typography.titleMedium.copy(fontFeatureSettings = "tnum"),
+                    color = MaterialTheme.colorScheme.onBackground
+                )
+                IconButton(onClick = onDismiss) {
+                    Icon(
+                        imageVector = Icons.Filled.Close,
+                        contentDescription = stringResource(R.string.cd_close),
+                        tint = MaterialTheme.colorScheme.onBackground
+                    )
+                }
+            }
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant, thickness = 0.5.dp)
+
+            if (subscriptions.isEmpty()) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 48.dp, horizontal = 24.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.PeopleOutline,
+                        contentDescription = null,
+                        tint = HampVidColors.ForegroundMuted,
+                        modifier = Modifier.size(40.dp)
+                    )
+                    Text(
+                        text = "No subscriptions yet",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = MaterialTheme.colorScheme.onBackground
+                    )
+                    Text(
+                        text = "Channels you subscribe to in the video player will be listed here.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = HampVidColors.ForegroundMuted,
+                        textAlign = TextAlign.Center
+                    )
+                }
+            } else {
+                LazyColumn(modifier = Modifier.fillMaxWidth()) {
+                    items(subscriptions, key = { it.channelId }) { sub ->
+                        SubscriptionRow(
+                            sub = sub,
+                            actionLabel = "Unsubscribe",
+                            isDestructiveStyle = true,
+                            onAction = { onUnsubscribe(sub) }
+                        )
+                        HorizontalDivider(
+                            color = MaterialTheme.colorScheme.outlineVariant,
+                            thickness = 0.5.dp,
+                            modifier = Modifier.padding(horizontal = 14.dp)
+                        )
+                    }
+                }
             }
         }
     }

@@ -175,8 +175,7 @@ class CloudSyncAndUiTest {
                     ProfileScreen(
                         viewModel = vm,
                         onOpenSettings = {},
-                        onOpenLibraryTab = {},
-                        onOpenVideo = { _, _, _, _ -> }
+                        onOpenLibraryTab = {}
                     )
                 }
             }
@@ -216,10 +215,12 @@ class CloudSyncAndUiTest {
             composeRule.onNodeWithTag("settings_background_playback_switch").assertIsDisplayed()
             composeRule.onNode(hasScrollAction()).performScrollToNode(hasTestTag("settings_pip_switch"))
             composeRule.onNodeWithTag("settings_pip_switch").assertIsDisplayed()
+            composeRule.onNode(hasScrollAction()).performScrollToNode(hasTestTag("settings_subscriptions_row"))
+            composeRule.onNodeWithTag("settings_subscriptions_row").assertIsDisplayed()
             composeRule.onNode(hasScrollAction()).performScrollToNode(hasTestTag("settings_clear_all_row"))
             composeRule.onNodeWithTag("settings_clear_all_row").assertIsDisplayed()
-            composeRule.onNode(hasScrollAction()).performScrollToNode(hasText("Room SQLite (WAL)"))
-            composeRule.onNodeWithText("Room SQLite (WAL)").assertIsDisplayed()
+            composeRule.onNode(hasScrollAction()).performScrollToNode(hasText("On this device"))
+            composeRule.onNodeWithText("On this device").assertIsDisplayed()
         } finally {
             db.close()
         }

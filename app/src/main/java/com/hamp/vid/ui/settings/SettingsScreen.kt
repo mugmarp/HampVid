@@ -31,7 +31,6 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.outlined.AccountCircle
-import androidx.compose.material.icons.outlined.Code
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Headphones
 import androidx.compose.material.icons.outlined.History
@@ -43,7 +42,6 @@ import androidx.compose.material.icons.outlined.PlayCircle
 import androidx.compose.material.icons.outlined.Security
 import androidx.compose.material.icons.outlined.Storage
 import androidx.compose.material.icons.outlined.Sync
-import androidx.compose.material.icons.outlined.Widgets
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -71,8 +69,10 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.hamp.vid.BuildConfig
 import com.hamp.vid.R
+import com.hamp.vid.data.db.SubscriptionEntity
 import com.hamp.vid.ui.profile.ClearAllDataState
 import com.hamp.vid.ui.profile.ProfileSettingsViewModel
+import com.hamp.vid.ui.profile.SubscriptionsModalSheet
 import com.hamp.vid.ui.theme.HampVidColors
 
 @Composable
@@ -97,6 +97,8 @@ fun SettingsScreen(
     var confirmClearHistory by remember { mutableStateOf(false) }
     var confirmClearAll by remember { mutableStateOf(false) }
     var confirmSignOut by remember { mutableStateOf(false) }
+    var showSubscriptionsSheet by remember { mutableStateOf(false) }
+    var unsubscribeTarget by remember { mutableStateOf<SubscriptionEntity?>(null) }
 
     Column(
         modifier = modifier
@@ -149,7 +151,7 @@ fun SettingsScreen(
                             value = authState.email?.takeIf { authState.isSignedIn } ?: "Not signed in",
                             detail = when {
                                 authState.hasYouTubeScope -> "YouTube subscriptions and playlists sync in two-way mode."
-                                authState.isCloudSynced -> "Cloud Firestore backup is active. YouTube sync is optional on Profile."
+                                authState.isCloudSynced -> "Cloud backup is active. YouTube sync is optional on Profile."
                                 authState.isSignedIn -> "Open Profile tab and tap Authorize YouTube to grant read/write sync."
                                 else -> "Sign in optionally on the Profile tab to sync your YouTube subscriptions and playlists."
                             }
@@ -225,7 +227,9 @@ fun SettingsScreen(
                             icon = Icons.Outlined.PeopleOutline,
                             label = "Subscribed channels",
                             value = subscriptions.size.toString(),
-                            detail = "Local and synced subscriptions stored in Room SQLite."
+                            detail = "View or manage channels saved on this device and synced with YouTube.",
+                            onClick = { showSubscriptionsSheet = true },
+                            testTag = "settings_subscriptions_row"
                         )
                         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant, thickness = 0.5.dp)
                         SettingsRow(
@@ -252,25 +256,25 @@ fun SettingsScreen(
                     SettingsSection(title = "STORAGE & PRIVACY") {
                         SettingsRow(
                             icon = Icons.Outlined.Storage,
-                            label = "Database engine",
-                            value = if (authState.isCloudSynced) "Room + Cloud Firestore" else "Room SQLite (WAL)",
+                            label = "Library storage",
+                            value = if (authState.isCloudSynced) "Device + Cloud backup" else "On this device",
                             detail = if (authState.isCloudSynced) {
-                                "Local SQLite cache synchronized with your private Cloud Firestore database."
+                                "Saved on this device and backed up privately to your Google account."
                             } else {
-                                "Client-side persistent database with zero remote telemetry."
+                                "Saved privately on this device with no remote tracking."
                             }
                         )
                         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant, thickness = 0.5.dp)
                         SettingsRow(
                             icon = Icons.Outlined.Security,
-                            label = "Privacy model",
+                            label = "Privacy",
                             value = when {
-                                authState.hasYouTubeScope -> "Cloud + YouTube OAuth"
-                                authState.isCloudSynced -> "Private Cloud Sync"
-                                authState.isSignedIn -> "Optional YouTube OAuth"
-                                else -> "100% On-Device"
+                                authState.hasYouTubeScope -> "Cloud & YouTube sync"
+                                authState.isCloudSynced -> "Private cloud backup"
+                                authState.isSignedIn -> "YouTube connected"
+                                else -> "Private on-device"
                             },
-                            detail = "Anonymous local use by default; Cloud Firestore and YouTube sync run only when signed in with Google."
+                            detail = "No account required. Cloud backup and YouTube sync run only when you sign in with Google."
                         )
                     }
                 }
@@ -281,18 +285,6 @@ fun SettingsScreen(
                             icon = Icons.Outlined.Info,
                             label = "Version",
                             value = BuildConfig.VERSION_NAME
-                        )
-                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant, thickness = 0.5.dp)
-                        SettingsRow(
-                            icon = Icons.Outlined.Code,
-                            label = "Build architecture",
-                            value = "Native Kotlin & Compose"
-                        )
-                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant, thickness = 0.5.dp)
-                        SettingsRow(
-                            icon = Icons.Outlined.Widgets,
-                            label = "Application ID",
-                            value = BuildConfig.APPLICATION_ID
                         )
                         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant, thickness = 0.5.dp)
                         SettingsRow(
@@ -423,6 +415,38 @@ fun SettingsScreen(
             }
         )
     }
+
+    if (showSubscriptionsSheet) {
+        SubscriptionsModalSheet(
+            subscriptions = subscriptions,
+            onDismiss = { showSubscriptionsSheet = false },
+            onUnsubscribe = { unsubscribeTarget = it }
+        )
+    }
+
+    unsubscribeTarget?.let { target ->
+        AlertDialog(
+            onDismissRequest = { unsubscribeTarget = null },
+            containerColor = MaterialTheme.colorScheme.surface,
+            title = { Text("Unsubscribe") },
+            text = { Text("Unsubscribe from ${target.name}?") },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        viewModel.unsubscribe(target.channelId, target.name)
+                        unsubscribeTarget = null
+                    }
+                ) {
+                    Text("Unsubscribe", color = HampVidColors.Destructive)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { unsubscribeTarget = null }) {
+                    Text("Cancel")
+                }
+            }
+        )
+    }
 }
 
 @Composable
@@ -442,7 +466,7 @@ private fun SettingsSection(
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(14.dp))
                 .background(MaterialTheme.colorScheme.surface)
-                .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(14.dp)),
+                .border(0.5.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(14.dp)),
             content = content
         )
     }
@@ -504,7 +528,7 @@ private fun SettingsRow(
         if (value != null) {
             Text(
                 text = value,
-                style = MaterialTheme.typography.bodyMedium,
+                style = MaterialTheme.typography.bodyMedium.copy(fontFeatureSettings = "tnum"),
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
         }

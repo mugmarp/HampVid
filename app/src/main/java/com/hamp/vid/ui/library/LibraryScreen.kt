@@ -55,6 +55,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -69,6 +70,9 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
+import androidx.compose.material3.pulltorefresh.PullToRefreshDefaults
+import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -100,6 +104,7 @@ import com.hamp.vid.ui.components.HampVidCategoryChip
 import com.hamp.vid.ui.theme.HampVidColors
 import java.util.Locale
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun LibraryScreen(
     viewModel: LibraryViewModel,
@@ -128,6 +133,7 @@ fun LibraryScreen(
 
     val context = LocalContext.current
     val snackbarHostState = remember { SnackbarHostState() }
+    val pullToRefreshState = rememberPullToRefreshState()
 
     var playlistToDelete by remember { mutableStateOf<PlaylistModel?>(null) }
     var downloadToDelete by remember { mutableStateOf<OfflineDownloadItem?>(null) }
@@ -286,17 +292,34 @@ fun LibraryScreen(
                 }
             }
 
-            BoxWithConstraints(
-                modifier = Modifier.fillMaxSize(),
-                contentAlignment = Alignment.TopCenter
-            ) {
-                val isTwoColumn = maxWidth >= 840.dp
-                LazyColumn(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .widthIn(max = if (isTwoColumn) 1040.dp else 720.dp),
-                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp)
+            val activePlaylist = selectedPlaylist
+            val canPullSyncYouTube = authState.hasYouTubeScope && (
+                (activePlaylist != null && activePlaylist.isSyncedWithYouTube) ||
+                    (activePlaylist == null && state.activeTab == LibraryTab.PLAYLISTS)
+                )
+            val canPullOffline = activePlaylist == null && state.activeTab == LibraryTab.OFFLINE
+            val pullRefreshEnabled = canPullSyncYouTube || canPullOffline
+            val isPullRefreshing = if (canPullOffline) state.isRefreshingOffline else authState.isSyncing
+            val onPullRefresh: () -> Unit = {
+                if (canPullOffline) {
+                    viewModel.refreshOfflineDownloads()
+                } else {
+                    viewModel.syncYouTubeLibrary()
+                }
+            }
+
+            val listContent: @Composable () -> Unit = {
+                BoxWithConstraints(
+                    modifier = Modifier.fillMaxSize(),
+                    contentAlignment = Alignment.TopCenter
                 ) {
+                    val isTwoColumn = maxWidth >= 840.dp
+                    LazyColumn(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .widthIn(max = if (isTwoColumn) 1040.dp else 720.dp),
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp)
+                    ) {
                     val activePlaylist = selectedPlaylist
                     if (activePlaylist != null) {
                         if (!activePlaylist.isSyncedWithYouTube && authState.hasYouTubeScope) {
@@ -688,6 +711,31 @@ fun LibraryScreen(
                     }
                 }
             }
+            }
+
+            if (pullRefreshEnabled) {
+                PullToRefreshBox(
+                    isRefreshing = isPullRefreshing,
+                    onRefresh = onPullRefresh,
+                    state = pullToRefreshState,
+                    indicator = {
+                        PullToRefreshDefaults.Indicator(
+                            state = pullToRefreshState,
+                            isRefreshing = isPullRefreshing,
+                            containerColor = MaterialTheme.colorScheme.surfaceVariant,
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.align(Alignment.TopCenter)
+                        )
+                    },
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .testTag("library_pull_to_refresh")
+                ) {
+                    listContent()
+                }
+            } else {
+                listContent()
+            }
         }
     }
 
@@ -984,7 +1032,7 @@ private fun OfflineStorageCard(
             .padding(bottom = 14.dp)
             .clip(RoundedCornerShape(14.dp))
             .background(MaterialTheme.colorScheme.surface)
-            .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(14.dp))
+            .border(0.5.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(14.dp))
             .padding(14.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
@@ -1012,7 +1060,7 @@ private fun OfflineStorageCard(
             }
             Text(
                 text = if (storageUsedMB == null) "…" else String.format(Locale.US, "%.1f MB", storageUsedMB),
-                style = MaterialTheme.typography.bodyMedium,
+                style = MaterialTheme.typography.bodyMedium.copy(fontFeatureSettings = "tnum"),
                 fontWeight = FontWeight.Bold,
                 color = MaterialTheme.colorScheme.primary
             )
@@ -1023,8 +1071,8 @@ private fun OfflineStorageCard(
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text(
-                text = "$completedCount files ready offline",
-                style = MaterialTheme.typography.labelMedium,
+                text = if (completedCount == 1) "1 file ready offline" else "$completedCount files ready offline",
+                style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
                 color = HampVidColors.ForegroundMuted
             )
             Box(
@@ -1112,7 +1160,7 @@ private fun OfflineDownloadRow(
                     item.fileSizeFormatted?.let { append(" · $it") }
                     if (ext.isNotBlank()) append(" · $ext")
                 },
-                style = MaterialTheme.typography.labelMedium,
+                style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
                 color = HampVidColors.ForegroundMuted,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
@@ -1142,7 +1190,7 @@ private fun OfflineDownloadRow(
             Spacer(modifier = Modifier.height(3.dp))
             Text(
                 text = item.error?.takeIf { !isComplete && it.isNotBlank() } ?: statusLabel,
-                style = MaterialTheme.typography.labelMedium,
+                style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
                 color = when {
                     isComplete -> HampVidColors.SuccessAlt
                     isFailed -> MaterialTheme.colorScheme.primary
@@ -1226,7 +1274,7 @@ private fun PlaylistListRow(
                     .size(44.dp)
                     .clip(RoundedCornerShape(10.dp))
                     .background(MaterialTheme.colorScheme.surface)
-                    .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(10.dp)),
+                    .border(0.5.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(10.dp)),
                 contentAlignment = Alignment.Center
             ) {
                 Icon(
@@ -1250,9 +1298,10 @@ private fun PlaylistListRow(
                 } else {
                     "Private to this device"
                 }
+                val countLabel = if (playlist.videoIds.size == 1) "1 video" else "${playlist.videoIds.size} videos"
                 Text(
-                    text = "${playlist.videoIds.size} videos · $badgeText",
-                    style = MaterialTheme.typography.labelMedium,
+                    text = "$countLabel · $badgeText",
+                    style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
                     color = HampVidColors.ForegroundMuted,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
