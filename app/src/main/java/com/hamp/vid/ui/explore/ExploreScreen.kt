@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
@@ -35,13 +36,18 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.material3.pulltorefresh.PullToRefreshDefaults
 import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalFocusManager
@@ -62,6 +68,7 @@ import com.hamp.vid.ui.theme.HampVidColors
 fun ExploreScreen(
     viewModel: ExploreViewModel,
     onOpenVideo: (LiveVideo) -> Unit,
+    reselectToken: Long = 0L,
     modifier: Modifier = Modifier
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
@@ -71,12 +78,40 @@ fun ExploreScreen(
     val normalizedQuery = state.query.trim()
     val isSearching = normalizedQuery.length >= 2
     val pullToRefreshState = rememberPullToRefreshState()
+    val trendingListState = rememberLazyListState()
+    val searchListState = rememberLazyListState()
+    val snackbarHostState = remember { SnackbarHostState() }
+    var wasRefreshing by remember { mutableStateOf(false) }
 
-    Column(
+    LaunchedEffect(reselectToken) {
+        if (reselectToken > 0L) {
+            if (isSearching) {
+                searchListState.animateScrollToItem(0)
+            } else {
+                trendingListState.animateScrollToItem(0)
+            }
+        }
+    }
+    LaunchedEffect(state.trendingRefreshing, state.trendingRefreshError) {
+        if (wasRefreshing && !state.trendingRefreshing && state.trendingRefreshError == null) {
+            trendingListState.animateScrollToItem(0)
+        }
+        wasRefreshing = state.trendingRefreshing
+    }
+    LaunchedEffect(state.trendingRefreshError) {
+        val msg = state.trendingRefreshError
+        if (msg != null) {
+            snackbarHostState.showSnackbar(msg)
+            viewModel.clearTrendingRefreshError()
+        }
+    }
+
+    Box(
         modifier = modifier
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background)
     ) {
+    Column(modifier = Modifier.fillMaxSize()) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -162,6 +197,7 @@ fun ExploreScreen(
                     if (columnCount > 1) visibleResults.chunked(columnCount) else emptyList()
                 }
                 LazyColumn(
+                    state = searchListState,
                     modifier = Modifier
                         .fillMaxSize()
                         .widthIn(max = if (columnCount > 1) 1280.dp else 720.dp),
@@ -306,6 +342,7 @@ fun ExploreScreen(
                     contentAlignment = Alignment.TopCenter
                 ) {
                 LazyColumn(
+                    state = trendingListState,
                     modifier = Modifier
                         .fillMaxSize()
                         .widthIn(max = if (columnCount > 1) 1280.dp else 720.dp),
@@ -328,7 +365,10 @@ fun ExploreScreen(
                                     HampVidCategoryChip(
                                         label = category,
                                         selected = false,
-                                        onClick = { viewModel.updateQuery(category) },
+                                        onClick = {
+                                            focusManager.clearFocus()
+                                            viewModel.searchCategoryNow(category)
+                                        },
                                         testTag = "explore_category_${category.lowercase()}"
                                     )
                                 }
@@ -454,5 +494,12 @@ fun ExploreScreen(
                 }
             }
         }
+    }
+    SnackbarHost(
+        hostState = snackbarHostState,
+        modifier = Modifier
+            .align(Alignment.BottomCenter)
+            .padding(bottom = 8.dp)
+    )
     }
 }

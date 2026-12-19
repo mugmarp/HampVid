@@ -6,6 +6,7 @@ import com.hamp.vid.data.YouTubeRepository
 import com.hamp.vid.data.db.HistoryEntity
 import com.hamp.vid.data.db.LibraryRepository
 import com.hamp.vid.domain.LiveVideo
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -25,7 +26,8 @@ data class ExploreUiState(
     val trendingVideos: List<LiveVideo> = emptyList(),
     val trendingLoading: Boolean = true,
     val trendingRefreshing: Boolean = false,
-    val trendingError: String? = null
+    val trendingError: String? = null,
+    val trendingRefreshError: String? = null
 )
 
 class ExploreViewModel(
@@ -77,6 +79,24 @@ class ExploreViewModel(
         }
     }
 
+    fun searchCategoryNow(category: String) {
+        val normalized = category.trim()
+        if (normalized.length < 2) return
+        searchJob?.cancel()
+        _uiState.update {
+            it.copy(
+                query = category,
+                results = emptyList(),
+                resultsQuery = "",
+                searchLoading = true,
+                searchError = null
+            )
+        }
+        searchJob = viewModelScope.launch {
+            executeSearch(normalized, forceRefresh = false)
+        }
+    }
+
     fun submitSearchNow() {
         val normalized = _uiState.value.query.trim()
         if (normalized.length < 2) return
@@ -104,10 +124,14 @@ class ExploreViewModel(
         loadExploreFeed(forceRefresh = true, asPullToRefresh = false)
     }
 
+    fun clearTrendingRefreshError() {
+        _uiState.update { it.copy(trendingRefreshError = null) }
+    }
+
     private suspend fun executeSearch(normalized: String, forceRefresh: Boolean) {
-        runCatching {
-            youTubeRepository.searchYouTube(normalized, forceRefresh = forceRefresh)
-        }.onSuccess { res ->
+        try {
+            val res = youTubeRepository.searchYouTube(normalized, forceRefresh = forceRefresh)
+            if (_uiState.value.query.trim() != normalized) return
             _uiState.update {
                 it.copy(
                     results = res.items,
@@ -116,7 +140,10 @@ class ExploreViewModel(
                     searchError = null
                 )
             }
-        }.onFailure { err ->
+        } catch (e: CancellationException) {
+            throw e
+        } catch (err: Throwable) {
+            if (_uiState.value.query.trim() != normalized) return
             _uiState.update {
                 it.copy(
                     searchLoading = false,
@@ -133,31 +160,33 @@ class ExploreViewModel(
             it.copy(
                 trendingLoading = !asPullToRefresh,
                 trendingRefreshing = asPullToRefresh,
-                trendingError = if (asPullToRefresh) it.trendingError else null
+                trendingError = if (asPullToRefresh) it.trendingError else null,
+                trendingRefreshError = null
             )
         }
         trendingJob = viewModelScope.launch {
-            runCatching {
-                youTubeRepository.fetchExploreFeed(forceRefresh = forceRefresh, refreshSeed = seed)
-            }.onSuccess { res ->
+            try {
+                val res = youTubeRepository.fetchExploreFeed(forceRefresh = forceRefresh, refreshSeed = seed)
                 _uiState.update {
                     it.copy(
                         trendingVideos = res.items,
                         trendingLoading = false,
                         trendingRefreshing = false,
-                        trendingError = null
+                        trendingError = null,
+                        trendingRefreshError = null
                     )
                 }
-            }.onFailure { err ->
+            } catch (e: CancellationException) {
+                throw e
+            } catch (err: Throwable) {
+                val msg = err.message ?: "Could not load recommendations."
                 _uiState.update { current ->
+                    val keepItems = asPullToRefresh && current.trendingVideos.isNotEmpty()
                     current.copy(
                         trendingLoading = false,
                         trendingRefreshing = false,
-                        trendingError = if (asPullToRefresh && current.trendingVideos.isNotEmpty()) {
-                            null
-                        } else {
-                            err.message ?: "Could not load recommendations."
-                        }
+                        trendingError = if (keepItems) null else msg,
+                        trendingRefreshError = if (keepItems) msg else null
                     )
                 }
             }

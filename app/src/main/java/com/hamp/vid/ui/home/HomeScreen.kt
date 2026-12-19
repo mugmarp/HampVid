@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.AccountCircle
@@ -32,13 +33,18 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.material3.pulltorefresh.PullToRefreshDefaults
 import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
@@ -61,6 +67,7 @@ fun HomeScreen(
     onOpenHistoryItem: (videoId: String, title: String, channel: String, thumbnail: String) -> Unit,
     onNavigateExplore: () -> Unit,
     onNavigateProfile: () -> Unit,
+    reselectToken: Long = 0L,
     modifier: Modifier = Modifier
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
@@ -72,12 +79,38 @@ fun HomeScreen(
         deduped.ifEmpty { state.videos }
     }
     val pullToRefreshState = rememberPullToRefreshState()
+    val listState = rememberLazyListState()
+    val snackbarHostState = remember { SnackbarHostState() }
+    var wasRefreshing by remember { mutableStateOf(false) }
 
-    Column(
+    LaunchedEffect(state.selectedCategory) {
+        listState.scrollToItem(0)
+    }
+    LaunchedEffect(reselectToken) {
+        if (reselectToken > 0L) {
+            listState.animateScrollToItem(0)
+        }
+    }
+    LaunchedEffect(state.isRefreshing, state.refreshError) {
+        if (wasRefreshing && !state.isRefreshing && state.refreshError == null) {
+            listState.animateScrollToItem(0)
+        }
+        wasRefreshing = state.isRefreshing
+    }
+    LaunchedEffect(state.refreshError) {
+        val msg = state.refreshError
+        if (msg != null) {
+            snackbarHostState.showSnackbar(msg)
+            viewModel.clearRefreshError()
+        }
+    }
+
+    Box(
         modifier = modifier
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background)
     ) {
+    Column(modifier = Modifier.fillMaxSize()) {
         // Header
         Row(
             modifier = Modifier
@@ -149,6 +182,7 @@ fun HomeScreen(
                 }
 
                 LazyColumn(
+                    state = listState,
                     modifier = Modifier
                         .fillMaxSize()
                         .widthIn(max = if (columnCount > 1) 1280.dp else 720.dp),
@@ -336,5 +370,12 @@ fun HomeScreen(
             }
             }
         }
+    }
+    SnackbarHost(
+        hostState = snackbarHostState,
+        modifier = Modifier
+            .align(Alignment.BottomCenter)
+            .padding(bottom = 8.dp)
+    )
     }
 }

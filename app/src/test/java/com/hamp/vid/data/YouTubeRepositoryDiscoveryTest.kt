@@ -60,4 +60,22 @@ class YouTubeRepositoryDiscoveryTest {
         assertEquals(orderA.toSet(), orderB.toSet())
         assertNotEquals(orderA, orderB)
     }
+
+    @Test
+    fun `normalizeSearchCacheKey is case-insensitive and trimmed`() {
+        val keyA = YouTubeRepository.normalizeSearchCacheKey("us", "  Music  ")
+        val keyB = YouTubeRepository.normalizeSearchCacheKey("US", "music")
+        assertEquals("search:US:music", keyA)
+        assertEquals(keyA, keyB)
+    }
+
+    @Test
+    fun `shouldCacheMix rejects degraded single-topic results for multi-topic pools`() {
+        assertEquals(false, YouTubeRepository.shouldCacheMix(successfulLists = 0, totalQueries = 3))
+        assertEquals(false, YouTubeRepository.shouldCacheMix(successfulLists = 1, totalQueries = 3))
+        assertEquals(true, YouTubeRepository.shouldCacheMix(successfulLists = 2, totalQueries = 3))
+        assertEquals(true, YouTubeRepository.shouldCacheMix(successfulLists = 3, totalQueries = 3))
+        assertEquals(true, YouTubeRepository.shouldCacheMix(successfulLists = 1, totalQueries = 1))
+        assertEquals(false, YouTubeRepository.shouldCacheMix(successfulLists = 0, totalQueries = 0))
+    }
 }

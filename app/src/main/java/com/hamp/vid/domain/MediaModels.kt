@@ -279,14 +279,44 @@ object MediaSelection {
     )
     private val SHORT_HASHTAG_REGEX = Regex("""(?i)#shorts?\b""")
     private val VIEW_UNIT_REGEX = Regex("""(?i)\b(?:views?|watching)\b""")
+    private val RAW_DIGITS_REGEX = Regex("""^\d+$""")
 
     fun formatViewCount(raw: String?): String? {
         val trimmed = raw?.trim()?.takeIf { it.isNotBlank() } ?: return null
-        return if (VIEW_UNIT_REGEX.containsMatchIn(trimmed)) trimmed else "$trimmed views"
+        if (VIEW_UNIT_REGEX.containsMatchIn(trimmed)) return trimmed
+        val digitsOnly = trimmed.replace(",", "").replace(" ", "")
+        if (RAW_DIGITS_REGEX.matches(digitsOnly) && RAW_DIGITS_REGEX.matches(trimmed)) {
+            val count = digitsOnly.toLongOrNull() ?: return "$trimmed views"
+            val formatted = java.text.NumberFormat.getIntegerInstance(java.util.Locale.US).format(count)
+            return if (count == 1L) "$formatted view" else "$formatted views"
+        }
+        return "$trimmed views"
     }
 
-    fun isShortCandidate(title: String, explicitShort: Boolean = false): Boolean {
-        return explicitShort || SHORT_HASHTAG_REGEX.containsMatchIn(title)
+    fun formatRelativeWatched(timestampMs: Long, nowMs: Long = System.currentTimeMillis()): String {
+        if (timestampMs <= 0L) return ""
+        val diffMs = (nowMs - timestampMs).coerceAtLeast(0L)
+        val mins = diffMs / 60_000L
+        val hours = mins / 60L
+        val days = hours / 24L
+        return when {
+            mins < 1L -> "Just now"
+            mins < 60L -> "${mins}m ago"
+            hours < 24L -> "${hours}h ago"
+            days == 1L -> "Yesterday"
+            days < 7L -> "${days}d ago"
+            days < 30L -> "${days / 7L}w ago"
+            days < 365L -> "${days / 30L}mo ago"
+            else -> "${days / 365L}y ago"
+        }
+    }
+
+    fun isShortCandidate(
+        title: String,
+        explicitShort: Boolean = false,
+        isVerticalThumbnail: Boolean = false
+    ): Boolean {
+        return explicitShort || isVerticalThumbnail || SHORT_HASHTAG_REGEX.containsMatchIn(title)
     }
 
     fun normalizeMediaUrl(raw: String?): String? {

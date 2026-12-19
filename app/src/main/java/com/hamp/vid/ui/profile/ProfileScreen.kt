@@ -271,7 +271,7 @@ fun ProfileScreen(
                         modifier = Modifier.weight(1f)
                     )
                     StatPill(
-                        label = "Following",
+                        label = "Subscriptions",
                         value = subscriptions.size.toString(),
                         onClick = { showSubscriptionsSheet = true },
                         testTag = "profile_stat_following",
@@ -538,7 +538,7 @@ fun ProfileScreen(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            text = "Followed Channels",
+                            text = "Subscriptions",
                             style = MaterialTheme.typography.titleSmall,
                             fontWeight = FontWeight.Bold,
                             color = MaterialTheme.colorScheme.onBackground
@@ -568,7 +568,7 @@ fun ProfileScreen(
                                 .fillMaxWidth()
                                 .clip(RoundedCornerShape(14.dp))
                                 .background(MaterialTheme.colorScheme.surface)
-                                .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(14.dp))
+                                .border(0.5.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(14.dp))
                                 .padding(vertical = 24.dp, horizontal = 18.dp),
                             horizontalAlignment = Alignment.CenterHorizontally,
                             verticalArrangement = Arrangement.spacedBy(6.dp)
@@ -580,13 +580,13 @@ fun ProfileScreen(
                                 modifier = Modifier.size(30.dp)
                             )
                             Text(
-                                text = "No channels followed yet.",
+                                text = "No subscriptions yet.",
                                 style = MaterialTheme.typography.bodyMedium,
                                 fontWeight = FontWeight.SemiBold,
                                 color = MaterialTheme.colorScheme.onBackground
                             )
                             Text(
-                                text = "Tap \"Subscribe\" on any video player to follow locally.",
+                                text = "Tap \"Subscribe\" on any video to save it here.",
                                 style = MaterialTheme.typography.labelMedium,
                                 color = HampVidColors.ForegroundMuted,
                                 textAlign = TextAlign.Center
@@ -598,13 +598,13 @@ fun ProfileScreen(
                                 .fillMaxWidth()
                                 .clip(RoundedCornerShape(14.dp))
                                 .background(MaterialTheme.colorScheme.surface)
-                                .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(14.dp))
+                                .border(0.5.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(14.dp))
                         ) {
                             val preview = subscriptions.take(4)
                             preview.forEachIndexed { idx, sub ->
                                 SubscriptionRow(
                                     sub = sub,
-                                    actionLabel = "Following",
+                                    actionLabel = "Subscribed",
                                     isDestructiveStyle = false,
                                     onAction = { unsubscribeTarget = sub }
                                 )
@@ -813,7 +813,7 @@ fun ProfileScreen(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = "Followed Channels (${subscriptions.size})",
+                        text = "Subscriptions (${subscriptions.size})",
                         style = MaterialTheme.typography.titleMedium,
                         color = MaterialTheme.colorScheme.onBackground
                     )
@@ -857,7 +857,7 @@ fun ProfileScreen(
                     subscriptions.forEach { sub ->
                         SubscriptionRow(
                             sub = sub,
-                            actionLabel = "Unfollow",
+                            actionLabel = "Unsubscribe",
                             isDestructiveStyle = true,
                             onAction = { unsubscribeTarget = sub }
                         )

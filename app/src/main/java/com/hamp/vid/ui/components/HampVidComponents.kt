@@ -1,7 +1,6 @@
 package com.hamp.vid.ui.components
 
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -26,9 +25,11 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
@@ -42,6 +43,13 @@ import com.hamp.vid.data.db.HistoryEntity
 import com.hamp.vid.domain.LiveVideo
 import com.hamp.vid.domain.MediaSelection
 import com.hamp.vid.ui.theme.HampVidColors
+import kotlin.math.abs
+
+private fun mutedAvatarColor(channelName: String): Color {
+    val palette = HampVidColors.AvatarFallbackPalette
+    val idx = abs(channelName.trim().lowercase().hashCode()) % palette.size
+    return palette[idx]
+}
 
 @Composable
 fun VideoCard(
@@ -52,6 +60,7 @@ fun VideoCard(
     roundedThumbnail: Boolean = false
 ) {
     val channelInitials = video.channel.trim().take(2).uppercase().ifEmpty { "YT" }
+    val avatarFallbackBg = remember(video.channel) { mutedAvatarColor(video.channel) }
     val statsText = listOfNotNull(
         MediaSelection.formatViewCount(video.views),
         video.publishedAt.takeIf { it.isNotBlank() }
@@ -61,7 +70,7 @@ fun VideoCard(
         modifier = modifier
             .fillMaxWidth()
             .clickable(role = Role.Button, onClick = onClick)
-            .padding(bottom = 26.dp)
+            .padding(bottom = 24.dp)
             .testTag("video_card_${video.id}")
     ) {
         Box(
@@ -69,13 +78,15 @@ fun VideoCard(
                 .fillMaxWidth()
                 .aspectRatio(16f / 9f)
                 .then(if (roundedThumbnail) Modifier.clip(MaterialTheme.shapes.medium) else Modifier)
-                .background(MaterialTheme.colorScheme.surface)
+                .background(
+                    if (video.isShort) MaterialTheme.colorScheme.surfaceVariant else MaterialTheme.colorScheme.surface
+                )
         ) {
             if (video.thumbnail.isNotBlank()) {
                 AsyncImage(
                     model = video.thumbnail,
                     contentDescription = "Thumbnail for ${video.title}",
-                    contentScale = ContentScale.Crop,
+                    contentScale = if (video.isShort) ContentScale.Fit else ContentScale.Crop,
                     modifier = Modifier.fillMaxSize()
                 )
             } else {
@@ -98,7 +109,7 @@ fun VideoCard(
                 Text(
                     text = if (video.isShort) "SHORT" else (video.duration ?: "Video"),
                     color = HampVidColors.PlayerOverlayForeground,
-                    style = MaterialTheme.typography.labelMedium,
+                    style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
                     fontWeight = FontWeight.SemiBold,
                     modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
                 )
@@ -126,22 +137,30 @@ fun VideoCard(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 14.dp, vertical = 10.dp),
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
             verticalAlignment = Alignment.Top
         ) {
             Box(
                 modifier = Modifier
                     .size(36.dp)
                     .clip(CircleShape)
-                    .background(MaterialTheme.colorScheme.primary),
+                    .background(avatarFallbackBg),
                 contentAlignment = Alignment.Center
             ) {
                 Text(
                     text = channelInitials,
-                    color = MaterialTheme.colorScheme.onPrimary,
-                    style = MaterialTheme.typography.labelLarge,
-                    fontWeight = FontWeight.Bold
+                    color = HampVidColors.Foreground,
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.SemiBold
                 )
+                if (video.channelAvatar.isNotBlank()) {
+                    AsyncImage(
+                        model = video.channelAvatar,
+                        contentDescription = video.channel,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                }
             }
 
             Column(modifier = Modifier.weight(1f)) {
@@ -164,7 +183,7 @@ fun VideoCard(
                 Text(
                     text = statsText,
                     color = HampVidColors.ForegroundMuted,
-                    style = MaterialTheme.typography.bodySmall,
+                    style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
@@ -241,14 +260,23 @@ fun ContinueCard(
             maxLines = 2,
             overflow = TextOverflow.Ellipsis
         )
-        Spacer(modifier = Modifier.height(3.dp))
-        Text(
-            text = "${item.channel} · Recently watched",
-            color = HampVidColors.ForegroundMuted,
-            style = MaterialTheme.typography.labelMedium,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis
-        )
+        val relativeWatched = remember(item.lastWatchedAt) {
+            MediaSelection.formatRelativeWatched(item.lastWatchedAt)
+        }
+        val subtitle = listOfNotNull(
+            item.channel.takeIf { it.isNotBlank() },
+            relativeWatched.takeIf { it.isNotBlank() }
+        ).joinToString(" · ")
+        if (subtitle.isNotBlank()) {
+            Spacer(modifier = Modifier.height(3.dp))
+            Text(
+                text = subtitle,
+                color = HampVidColors.ForegroundMuted,
+                style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
     }
 }
 
@@ -259,24 +287,22 @@ fun HampVidCategoryChip(
     onClick: () -> Unit,
     testTag: String
 ) {
-    val bg = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant
-    val borderColor = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline
-    val textColor = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant
+    val bg = if (selected) MaterialTheme.colorScheme.onBackground else MaterialTheme.colorScheme.surfaceVariant
+    val textColor = if (selected) MaterialTheme.colorScheme.background else MaterialTheme.colorScheme.onSurfaceVariant
 
     Box(
         modifier = Modifier
             .minimumInteractiveComponentSize()
-            .clip(RoundedCornerShape(20.dp))
+            .clip(RoundedCornerShape(10.dp))
             .clickable(role = Role.Tab, onClick = onClick)
             .testTag(testTag),
         contentAlignment = Alignment.Center
     ) {
         Box(
             modifier = Modifier
-                .clip(RoundedCornerShape(20.dp))
+                .clip(RoundedCornerShape(10.dp))
                 .background(bg)
-                .border(1.dp, borderColor, RoundedCornerShape(20.dp))
-                .padding(horizontal = 16.dp, vertical = 8.dp),
+                .padding(horizontal = 14.dp, vertical = 8.dp),
             contentAlignment = Alignment.Center
         ) {
             Text(

@@ -160,6 +160,8 @@ private fun HampVidAppShell(widthSizeClass: WindowWidthSizeClass) {
     val currentDest = backStackEntry?.destination
     var pendingLibraryTabKey by rememberSaveable { mutableStateOf<String?>(null) }
     var pendingLibraryTabRequestId by rememberSaveable { mutableLongStateOf(0L) }
+    var homeReselectToken by rememberSaveable { mutableLongStateOf(0L) }
+    var exploreReselectToken by rememberSaveable { mutableLongStateOf(0L) }
 
     val topLevelTabs = listOf(
         HampVidTabDestination(R.string.tab_home, Icons.Filled.Home, Icons.Outlined.Home, "nav_home", HomeRoute),
@@ -177,6 +179,14 @@ private fun HampVidAppShell(widthSizeClass: WindowWidthSizeClass) {
     val useNavigationRail = isTopLevel && widthSizeClass != WindowWidthSizeClass.Compact
 
     fun navigateTopLevel(route: Any) {
+        if (route is HomeRoute && currentDest?.hasRoute<HomeRoute>() == true) {
+            homeReselectToken += 1L
+            return
+        }
+        if (route is ExploreRoute && currentDest?.hasRoute<ExploreRoute>() == true) {
+            exploreReselectToken += 1L
+            return
+        }
         navController.navigate(route) {
             popUpTo(navController.graph.findStartDestination().id) {
                 saveState = true
@@ -304,7 +314,8 @@ private fun HampVidAppShell(widthSizeClass: WindowWidthSizeClass) {
                                 )
                             },
                             onNavigateExplore = { navigateTopLevel(ExploreRoute) },
-                            onNavigateProfile = { navigateTopLevel(ProfileRoute) }
+                            onNavigateProfile = { navigateTopLevel(ProfileRoute) },
+                            reselectToken = homeReselectToken
                         )
                     }
 
@@ -325,7 +336,8 @@ private fun HampVidAppShell(widthSizeClass: WindowWidthSizeClass) {
                                         thumbnail = video.thumbnail
                                     )
                                 )
-                            }
+                            },
+                            reselectToken = exploreReselectToken
                         )
                     }
 

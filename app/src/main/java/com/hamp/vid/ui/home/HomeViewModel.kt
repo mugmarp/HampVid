@@ -6,6 +6,7 @@ import com.hamp.vid.data.YouTubeRepository
 import com.hamp.vid.data.db.HistoryEntity
 import com.hamp.vid.data.db.LibraryRepository
 import com.hamp.vid.domain.LiveVideo
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -21,6 +22,7 @@ data class HomeUiState(
     val isLoading: Boolean = true,
     val isRefreshing: Boolean = false,
     val error: String? = null,
+    val refreshError: String? = null,
     val isDiscoveryMix: Boolean = false
 )
 
@@ -63,6 +65,10 @@ class HomeViewModel(
         loadCategory(_uiState.value.selectedCategory, forceRefresh = true, asPullToRefresh = false)
     }
 
+    fun clearRefreshError() {
+        _uiState.update { it.copy(refreshError = null) }
+    }
+
     private fun loadCategory(
         category: String,
         forceRefresh: Boolean,
@@ -75,12 +81,13 @@ class HomeViewModel(
                 selectedCategory = category,
                 isLoading = !asPullToRefresh,
                 isRefreshing = asPullToRefresh,
-                error = if (asPullToRefresh) it.error else null
+                error = if (asPullToRefresh) it.error else null,
+                refreshError = null
             )
         }
         fetchJob = viewModelScope.launch {
-            runCatching {
-                if (category == "All") {
+            try {
+                val result = if (category == "All") {
                     youTubeRepository.fetchLiveFeed(forceRefresh = forceRefresh, refreshSeed = seed)
                 } else {
                     val res = youTubeRepository.searchYouTube(query = category, forceRefresh = forceRefresh)
@@ -92,27 +99,28 @@ class HomeViewModel(
                     }
                     res.copy(items = ordered)
                 }
-            }.onSuccess { result ->
                 _uiState.update {
                     it.copy(
                         videos = result.items,
                         isLoading = false,
                         isRefreshing = false,
                         error = null,
+                        refreshError = null,
                         isDiscoveryMix = result.isDiscoveryMix
                     )
                 }
-            }.onFailure { err ->
+            } catch (e: CancellationException) {
+                throw e
+            } catch (err: Throwable) {
+                val msg = err.message ?: "Could not load videos."
                 _uiState.update { current ->
+                    val keepItems = asPullToRefresh && current.videos.isNotEmpty()
                     current.copy(
-                        videos = if (asPullToRefresh) current.videos else emptyList(),
+                        videos = if (keepItems) current.videos else emptyList(),
                         isLoading = false,
                         isRefreshing = false,
-                        error = if (asPullToRefresh && current.videos.isNotEmpty()) {
-                            null
-                        } else {
-                            err.message ?: "Could not load videos."
-                        }
+                        error = if (keepItems) null else msg,
+                        refreshError = if (keepItems) msg else null
                     )
                 }
             }

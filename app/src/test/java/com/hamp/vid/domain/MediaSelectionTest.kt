@@ -1161,16 +1161,32 @@ class MediaSelectionTest {
         assertNull(MediaSelection.formatViewCount(null))
         assertNull(MediaSelection.formatViewCount("   "))
         assertEquals("816,932 views", MediaSelection.formatViewCount("816,932 views"))
+        assertEquals("816,932 views", MediaSelection.formatViewCount("816932"))
+        assertEquals("1 view", MediaSelection.formatViewCount("1"))
+        assertEquals("17,404,749 views", MediaSelection.formatViewCount("17404749"))
         assertEquals("17,404,749 views", MediaSelection.formatViewCount("17,404,749"))
         assertEquals("1 view", MediaSelection.formatViewCount("1 view"))
         assertEquals("4.2K watching", MediaSelection.formatViewCount("4.2K watching"))
     }
 
     @Test
-    fun `isShortCandidate detects hashtag and explicit Shorts without false positives`() {
+    fun `formatRelativeWatched formats elapsed intervals cleanly`() {
+        val base = 1_700_000_000_000L
+        assertEquals("", MediaSelection.formatRelativeWatched(0L, base))
+        assertEquals("Just now", MediaSelection.formatRelativeWatched(base - 20_000L, base))
+        assertEquals("5m ago", MediaSelection.formatRelativeWatched(base - 5 * 60_000L, base))
+        assertEquals("3h ago", MediaSelection.formatRelativeWatched(base - 3 * 3_600_000L, base))
+        assertEquals("Yesterday", MediaSelection.formatRelativeWatched(base - 26 * 3_600_000L, base))
+        assertEquals("4d ago", MediaSelection.formatRelativeWatched(base - 4 * 86_400_000L, base))
+        assertEquals("2w ago", MediaSelection.formatRelativeWatched(base - 15 * 86_400_000L, base))
+    }
+
+    @Test
+    fun `isShortCandidate detects hashtag, explicit Shorts, and vertical thumbnails without false positives`() {
         assertTrue(MediaSelection.isShortCandidate("Funny moment #shorts #gaming"))
         assertTrue(MediaSelection.isShortCandidate("Quick tip #Short"))
         assertTrue(MediaSelection.isShortCandidate("Vertical clip", explicitShort = true))
+        assertTrue(MediaSelection.isShortCandidate("Vertical clip", isVerticalThumbnail = true))
         assertFalse(MediaSelection.isShortCandidate("Short Film: The Lighthouse"))
         assertFalse(MediaSelection.isShortCandidate("How to build shorter bridges"))
     }

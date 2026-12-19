@@ -91,9 +91,11 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
+import androidx.compose.material3.Surface
 import com.hamp.vid.data.db.LocalVideoMetadata
 import com.hamp.vid.data.db.PlaylistModel
 import com.hamp.vid.data.download.OfflineDownloadItem
+import com.hamp.vid.domain.MediaSelection
 import com.hamp.vid.ui.components.HampVidCategoryChip
 import com.hamp.vid.ui.theme.HampVidColors
 import java.util.Locale
@@ -173,6 +175,7 @@ fun LibraryScreen(
         }
     }
 
+    val historyEntityById = remember(history) { history.associateBy { it.videoId } }
     val historyById = remember(history) {
         history.associate { it.videoId to LocalVideoMetadata(it.title, it.channel, it.thumbnail) }
     }
@@ -395,6 +398,8 @@ fun LibraryScreen(
                                                 LocalVideoRow(
                                                     videoId = vid,
                                                     metadata = meta,
+                                                    progress = historyEntityById[vid]?.progress,
+                                                    lastWatchedAt = historyEntityById[vid]?.lastWatchedAt,
                                                     onOpen = {
                                                         onOpenVideo(
                                                             vid,
@@ -424,6 +429,8 @@ fun LibraryScreen(
                                     LocalVideoRow(
                                         videoId = vid,
                                         metadata = meta,
+                                        progress = historyEntityById[vid]?.progress,
+                                        lastWatchedAt = historyEntityById[vid]?.lastWatchedAt,
                                         onOpen = {
                                             onOpenVideo(
                                                 vid,
@@ -623,6 +630,8 @@ fun LibraryScreen(
                                                     LocalVideoRow(
                                                         videoId = vid,
                                                         metadata = meta,
+                                                        progress = historyEntityById[vid]?.progress,
+                                                        lastWatchedAt = historyEntityById[vid]?.lastWatchedAt,
                                                         onOpen = {
                                                             onOpenVideo(
                                                                 vid,
@@ -652,6 +661,8 @@ fun LibraryScreen(
                                         LocalVideoRow(
                                             videoId = vid,
                                             metadata = meta,
+                                            progress = historyEntityById[vid]?.progress,
+                                            lastWatchedAt = historyEntityById[vid]?.lastWatchedAt,
                                             onOpen = {
                                                 onOpenVideo(
                                                     vid,
@@ -839,9 +850,27 @@ fun LibraryScreen(
 private fun LocalVideoRow(
     videoId: String,
     metadata: LocalVideoMetadata?,
+    progress: Float? = null,
+    lastWatchedAt: Long? = null,
     onOpen: () -> Unit,
     onRemove: (() -> Unit)?
 ) {
+    val safeProgress = progress?.takeIf { it > 0f }?.coerceIn(0f, 1f)
+    val badgeLabel = safeProgress?.let { p ->
+        when {
+            p >= 0.9f -> "Watched"
+            p >= 0.05f -> "${(p * 100f).toInt()}%"
+            else -> null
+        }
+    }
+    val relativeWatched = remember(lastWatchedAt) {
+        lastWatchedAt?.let { MediaSelection.formatRelativeWatched(it) }.orEmpty()
+    }
+    val subtitle = listOfNotNull(
+        metadata?.channel?.takeIf { it.isNotBlank() },
+        relativeWatched.takeIf { it.isNotBlank() }
+    ).joinToString(" · ")
+
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -849,13 +878,13 @@ private fun LocalVideoRow(
             .padding(vertical = 10.dp)
             .testTag("library_video_row_$videoId"),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(10.dp)
+        horizontalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         Box(
             modifier = Modifier
-                .width(104.dp)
-                .height(58.dp)
-                .clip(RoundedCornerShape(7.dp))
+                .width(112.dp)
+                .height(63.dp)
+                .clip(RoundedCornerShape(8.dp))
                 .background(MaterialTheme.colorScheme.surface),
             contentAlignment = Alignment.Center
         ) {
@@ -873,6 +902,39 @@ private fun LocalVideoRow(
                     tint = HampVidColors.ForegroundMuted
                 )
             }
+            if (badgeLabel != null) {
+                Surface(
+                    color = HampVidColors.PlayerBadgeScrim,
+                    shape = RoundedCornerShape(4.dp),
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(horizontal = 5.dp, vertical = 6.dp)
+                ) {
+                    Text(
+                        text = badgeLabel,
+                        color = HampVidColors.PlayerOverlayForeground,
+                        style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp)
+                    )
+                }
+            }
+            if (safeProgress != null) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        .height(3.dp)
+                        .background(HampVidColors.PlayerOverlayForeground.copy(alpha = 0.24f))
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth(safeProgress)
+                            .height(3.dp)
+                            .background(MaterialTheme.colorScheme.primary)
+                    )
+                }
+            }
         }
         Column(modifier = Modifier.weight(1f)) {
             Text(
@@ -883,11 +945,11 @@ private fun LocalVideoRow(
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis
             )
-            if (!metadata?.channel.isNullOrBlank()) {
+            if (subtitle.isNotBlank()) {
                 Spacer(modifier = Modifier.height(3.dp))
                 Text(
-                    text = metadata.channel,
-                    style = MaterialTheme.typography.labelMedium,
+                    text = subtitle,
+                    style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
                     color = HampVidColors.ForegroundMuted,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis

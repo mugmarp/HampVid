@@ -298,6 +298,27 @@ object PlayerExtractor {
             emptyList()
         }
 
+        val thumbnailCandidates = buildList {
+            val arr = details.optJSONObject("thumbnail")?.optJSONArray("thumbnails")
+            if (arr != null) {
+                for (i in 0 until arr.length()) {
+                    val obj = arr.optJSONObject(i) ?: continue
+                    val url = obj.optString("url")
+                    if (url.isNotBlank()) add(url to obj.optInt("width", 0))
+                }
+            }
+            val mfArr = microformat?.optJSONObject("thumbnail")?.optJSONArray("thumbnails")
+            if (mfArr != null) {
+                for (i in 0 until mfArr.length()) {
+                    val obj = mfArr.optJSONObject(i) ?: continue
+                    val url = obj.optString("url")
+                    if (url.isNotBlank()) add(url to obj.optInt("width", 0))
+                }
+            }
+        }
+        val bestThumb = MediaSelection.pickBestThumbnailUrl(thumbnailCandidates)
+            ?: "https://i.ytimg.com/vi/$videoId/mqdefault.jpg"
+
         return LiveVideoDetails(
             id = videoId,
             title = title,
@@ -305,7 +326,7 @@ object PlayerExtractor {
             channel = channel,
             channelId = channelId,
             publishedAt = publishedAt,
-            thumbnail = "https://i.ytimg.com/vi/$videoId/hqdefault.jpg",
+            thumbnail = bestThumb,
             watchUrl = "https://www.youtube.com/watch?v=$videoId",
             views = views,
             likes = "",
@@ -453,13 +474,36 @@ object PlayerExtractor {
                     ?.optJSONArray("metadataRows")
                 val bylineText = metaRows?.optJSONObject(0)?.optJSONArray("metadataParts")
                     ?.optJSONObject(0)?.optJSONObject("text")
-                val viewCountObj = metaRows?.optJSONObject(1)?.optJSONArray("metadataParts")
-                    ?.optJSONObject(0)?.optJSONObject("text")
+                val statsParts = metaRows?.optJSONObject(1)?.optJSONArray("metadataParts")
+                val viewCountObj = statsParts?.optJSONObject(0)?.optJSONObject("text")
+                val publishedObj = statsParts?.optJSONObject(1)?.optJSONObject("text")
+                val avatarSources = lockupMeta?.optJSONObject("image")
+                    ?.optJSONObject("decoratedAvatarViewModel")
+                    ?.optJSONObject("avatar")
+                    ?.optJSONObject("avatarViewModel")
+                    ?.optJSONObject("image")
+                    ?.optJSONArray("sources")
+                    ?: videoData?.optJSONObject("avatar")
+                        ?.optJSONObject("decoratedAvatarViewModel")
+                        ?.optJSONObject("avatar")
+                        ?.optJSONObject("avatarViewModel")
+                        ?.optJSONObject("image")
+                        ?.optJSONArray("sources")
                 val videoRenderer = JSONObject().apply {
                     put("videoId", vId)
                     put("title", lockupMeta?.opt("title"))
                     bylineText?.let { put("shortBylineText", it) }
                     viewCountObj?.let { put("shortViewCountText", it) }
+                    publishedObj?.let { put("publishedTimeText", it) }
+                    avatarSources?.let {
+                        put(
+                            "channelThumbnailSupportedRenderers",
+                            JSONObject().put(
+                                "channelThumbnailWithLinkRenderer",
+                                JSONObject().put("thumbnail", JSONObject().put("thumbnails", it))
+                            )
+                        )
+                    }
                     put(
                         "thumbnail",
                         JSONObject().put(

@@ -130,13 +130,18 @@ object BrowseExtractor {
                 channelName = extractText(firstRowText)
             }
 
-            val videoThumbList = buildList {
+            val videoThumbList = mutableListOf<Pair<String, Int>>()
+            var hasVerticalThumb = false
+            run {
                 val arr = video?.optJSONObject("thumbnail")?.optJSONArray("thumbnails")
                 if (arr != null) {
                     for (i in 0 until arr.length()) {
                         val obj = arr.optJSONObject(i) ?: continue
                         val url = obj.optString("url")
-                        if (url.isNotBlank()) add(url to obj.optInt("width", 0))
+                        val w = obj.optInt("width", 0)
+                        val h = obj.optInt("height", 0)
+                        if (w > 0 && h > w) hasVerticalThumb = true
+                        if (url.isNotBlank()) videoThumbList.add(url to w)
                     }
                 }
                 val sources = lockup?.optJSONObject("contentImage")?.optJSONObject("thumbnailViewModel")
@@ -145,12 +150,15 @@ object BrowseExtractor {
                     for (i in 0 until sources.length()) {
                         val obj = sources.optJSONObject(i) ?: continue
                         val url = obj.optString("url")
-                        if (url.isNotBlank()) add(url to obj.optInt("width", 0))
+                        val w = obj.optInt("width", 0)
+                        val h = obj.optInt("height", 0)
+                        if (w > 0 && h > w) hasVerticalThumb = true
+                        if (url.isNotBlank()) videoThumbList.add(url to w)
                     }
                 }
             }
             val thumbnailUrl = com.hamp.vid.domain.MediaSelection.pickBestThumbnailUrl(videoThumbList)
-                ?: "https://i.ytimg.com/vi/$id/hqdefault.jpg"
+                ?: "https://i.ytimg.com/vi/$id/mqdefault.jpg"
 
             val avatarCandidates = buildList {
                 val rendererArr = video?.optJSONObject("channelThumbnailSupportedRenderers")
@@ -179,11 +187,37 @@ object BrowseExtractor {
             }
             val channelAvatarUrl = com.hamp.vid.domain.MediaSelection.pickBestThumbnailUrl(avatarCandidates).orEmpty()
 
+            val lockupOverlays = lockup?.optJSONObject("contentImage")
+                ?.optJSONObject("thumbnailViewModel")
+                ?.optJSONArray("overlays")
+            var lockupDuration: String? = null
+            var hasLockupShortsOverlay = false
+            if (lockupOverlays != null) {
+                for (i in 0 until lockupOverlays.length()) {
+                    val badges = lockupOverlays.optJSONObject(i)
+                        ?.optJSONObject("thumbnailBottomOverlayViewModel")
+                        ?.optJSONArray("badges") ?: continue
+                    for (j in 0 until badges.length()) {
+                        val badgeVm = badges.optJSONObject(j)
+                            ?.optJSONObject("thumbnailBadgeViewModel") ?: continue
+                        val badgeText = badgeVm.optString("text").trim()
+                        val badgeStyle = badgeVm.optString("badgeStyle")
+                        if (badgeStyle.contains("SHORTS", ignoreCase = true) ||
+                            badgeText.equals("SHORTS", ignoreCase = true)
+                        ) {
+                            hasLockupShortsOverlay = true
+                        } else if (lockupDuration == null && badgeText.contains(':')) {
+                            lockupDuration = badgeText
+                        }
+                    }
+                }
+            }
+
             val hasReelEndpoint = video?.optJSONObject("navigationEndpoint")?.has("reelWatchEndpoint") == true ||
                 lockup?.optJSONObject("rendererContext")?.optJSONObject("commandContext")
                     ?.optJSONObject("onTap")?.optJSONObject("innertubeCommand")
                     ?.has("reelWatchEndpoint") == true
-            val hasShortsOverlay = video?.optJSONArray("thumbnailOverlays")?.let { overlays ->
+            val hasShortsOverlay = hasLockupShortsOverlay || video?.optJSONArray("thumbnailOverlays")?.let { overlays ->
                 var found = false
                 for (i in 0 until overlays.length()) {
                     val style = overlays.optJSONObject(i)
@@ -198,11 +232,23 @@ object BrowseExtractor {
             } == true
             val isShort = com.hamp.vid.domain.MediaSelection.isShortCandidate(
                 title = title,
-                explicitShort = hasReelEndpoint || hasShortsOverlay
+                explicitShort = hasReelEndpoint || hasShortsOverlay,
+                isVerticalThumbnail = hasVerticalThumb
             )
 
+            val lockupMetaRows = lockupMeta?.optJSONObject("metadata")
+                ?.optJSONObject("contentMetadataViewModel")
+                ?.optJSONArray("metadataRows")
+            val lockupStatsParts = lockupMetaRows?.optJSONObject(1)?.optJSONArray("metadataParts")
+            val lockupViews = extractText(lockupStatsParts?.optJSONObject(0)?.optJSONObject("text"))
+            val lockupPublished = extractText(lockupStatsParts?.optJSONObject(1)?.optJSONObject("text"))
+
             val views = extractText(video?.opt("viewCountText") ?: video?.opt("shortViewCountText"))
+                .ifBlank { lockupViews }
             val duration = extractText(video?.opt("lengthText")).takeIf { it.isNotBlank() }
+                ?: lockupDuration
+            val publishedAt = extractText(video?.opt("publishedTimeText"))
+                .ifBlank { lockupPublished }
 
             videos[id] = LiveVideo(
                 id = id,
@@ -210,7 +256,7 @@ object BrowseExtractor {
                 description = "",
                 channel = channelName,
                 channelId = channelId,
-                publishedAt = extractText(video?.opt("publishedTimeText")),
+                publishedAt = publishedAt,
                 thumbnail = thumbnailUrl,
                 watchUrl = "https://www.youtube.com/watch?v=$id",
                 views = views.takeIf { it.isNotBlank() },

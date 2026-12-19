@@ -19,8 +19,16 @@ object HampVidColors {
     val PrimaryHover = Color(0xFFFF5A36)
     val PrimaryForeground = Color(0xFFFFFFFF)
 
-    val Border = Color(0xFF1F1F2E)
-    val BorderLight = Color(0xFF2A2A3D)
+    val Border = Color(0xFF1A1A26)
+    val BorderLight = Color(0xFF242434)
+
+    val AvatarFallbackPalette = listOf(
+        Color(0xFF334155), // Slate
+        Color(0xFF3F3F52), // Cool graphite
+        Color(0xFF2F4858), // Deep steel blue
+        Color(0xFF4A3B4C), // Muted plum
+        Color(0xFF3A4F41)  // Muted sage
+    )
 
     val Success = Color(0xFF22C55E)
     val SuccessAlt = Color(0xFF4CAF50)
