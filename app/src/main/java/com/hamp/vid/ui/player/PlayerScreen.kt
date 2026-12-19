@@ -242,6 +242,7 @@ fun PlayerScreen(
         HampVidPlaybackHost.isPlayerScreenVisible = true
         onDispose {
             HampVidPlaybackHost.isPlayerScreenVisible = false
+            HampVidPlaybackHost.canAutoEnterPip = false
             HampVidPlaybackHost.clearUiHooks()
             if (activity?.isChangingConfigurations != true) {
                 if (componentActivity != null && pipSupported && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
@@ -316,12 +317,14 @@ fun PlayerScreen(
         HampVidPlaybackHost.isInPipMode = entering
         if (entering) {
             pipDismissedPendingStop = false
+            HampVidPlaybackHost.pipDismissedPendingStop = false
             showControls = false
             verticalGauge = null
             seekBurst = null
             toastHud = null
         } else {
             pipDismissedPendingStop = true
+            HampVidPlaybackHost.pipDismissedPendingStop = true
         }
     }
 
@@ -469,6 +472,10 @@ fun PlayerScreen(
         hasPlaybackError = state.playbackError != null,
         anyModalOpen = anyModalOpen
     )
+
+    LaunchedEffect(canAutoEnterPip) {
+        HampVidPlaybackHost.canAutoEnterPip = canAutoEnterPip
+    }
 
     val currentActiveSource by rememberUpdatedState(activeSource)
     val currentOfflineOnly by rememberUpdatedState(state.offlineOnly)

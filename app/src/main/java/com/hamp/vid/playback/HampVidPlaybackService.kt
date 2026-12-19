@@ -227,6 +227,8 @@ object HampVidPlaybackHost {
     var isUiInForeground: Boolean = true
     var isPlayerScreenVisible: Boolean = false
     var isInPipMode: Boolean = false
+    var canAutoEnterPip: Boolean = false
+    var pipDismissedPendingStop: Boolean = false
     var keepAliveInBackground: Boolean = false
 
     private var onSessionPlayerUpdated: ((HampVidSessionPlayer) -> Unit)? = null
@@ -464,16 +466,23 @@ object HampVidPlaybackHost {
         }
 
         override fun onRenderedFirstFrame() {
-            _runtimeState.update { it.copy(posterVisible = false, hasVideoTrack = true) }
+            val audioOnly = boundViewModel?.uiState?.value?.audioOnlyMode == true
+            _runtimeState.update {
+                it.copy(
+                    posterVisible = false,
+                    hasVideoTrack = if (audioOnly) it.hasVideoTrack else true
+                )
+            }
         }
 
         override fun onVideoSizeChanged(videoSize: VideoSize) {
             if (videoSize.width > 0 && videoSize.height > 0) {
+                val audioOnly = boundViewModel?.uiState?.value?.audioOnlyMode == true
                 _runtimeState.update {
                     it.copy(
                         videoWidth = videoSize.width,
                         videoHeight = videoSize.height,
-                        hasVideoTrack = true
+                        hasVideoTrack = if (audioOnly) it.hasVideoTrack else true
                     )
                 }
             }
@@ -561,7 +570,7 @@ object HampVidPlaybackHost {
                 onSeekBurstInvalidate?.invoke()
                 val vm = boundViewModel
                 val curState = vm?.uiState?.value
-                val shouldAutoAdvanceDirect = isInPipMode || (!isUiInForeground && keepAliveInBackground)
+                val shouldAutoAdvanceDirect = isInPipMode || !isPlayerScreenVisible || (!isUiInForeground && keepAliveInBackground)
                 if (shouldAutoAdvanceDirect &&
                     vm != null && curState != null &&
                     curState.autoplayNextEnabled && curState.nextQueueItem != null
@@ -694,7 +703,15 @@ object HampVidPlaybackHost {
             }
             return
         }
-        val preferredItag = activeState.activeSource?.let { src ->
+        val selectedVideoTrackItag = exoPlayer?.currentTracks?.groups
+            ?.firstOrNull { it.type == C.TRACK_TYPE_VIDEO && it.isSelected }
+            ?.let { grp ->
+                (0 until grp.length)
+                    .firstOrNull { grp.isTrackSelected(it) }
+                    ?.let { idx -> grp.getTrackFormat(idx).id }
+            }
+            ?.takeIf { it.isNotBlank() && it.all(Char::isDigit) }
+        val preferredItag = selectedVideoTrackItag ?: activeState.activeSource?.let { src ->
             src.formatId?.takeIf { it.isNotBlank() && it.all(Char::isDigit) }
                 ?: runCatching { src.uri.toUri().getQueryParameter("itag") }.getOrNull()
         }
@@ -1141,11 +1158,15 @@ object HampVidPlaybackHost {
         val selector = trackSelector ?: return
         val activeSource = state.activeSource
         val isAdaptive = activeSource?.contentType == ContentType.DASH || activeSource?.contentType == ContentType.HLS
-        if (!isAdaptive) return
+        val hasSeparateAudioTrack = isAdaptive || !activeSource?.audioUri.isNullOrBlank()
+        val audioOnly = state.audioOnlyMode
+
+        if (!isAdaptive && !hasSeparateAudioTrack && !audioOnly && !lastAppliedAudioOnly) {
+            return
+        }
 
         val targetHeight = state.selectedQualityHeight
         val ceiling = state.autoMaxHeightCeiling
-        val audioOnly = state.audioOnlyMode
         val videoGroups = player.currentTracks.groups.filter { it.type == C.TRACK_TYPE_VIDEO }
         val isPortraitVideo = videoGroups.any { grp ->
             (0 until grp.length).any { idx ->
@@ -1154,80 +1175,83 @@ object HampVidPlaybackHost {
             }
         }
         val builder = selector.buildUponParameters()
-            .clearOverridesOfType(C.TRACK_TYPE_VIDEO)
-            .clearVideoSizeConstraints()
             .setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, audioOnly)
             .setMaxAudioBitrate(state.maxAudioBitrateBps.toInt())
 
-        if (!audioOnly && targetHeight != null) {
-            val preferAvc = MediaSelection.isRiskyVideoDecoder()
-            val manifestHeights = if (activeSource.contentType == ContentType.DASH) {
-                MediaSelection.dashManifestHeights(activeSource.dashManifestXml).toSet()
-            } else {
-                emptySet()
-            }
-            var matchedGroup: Tracks.Group? = null
-            var matchedIndices: List<Int> = emptyList()
-            for (grp in videoGroups) {
-                val supported = (0 until grp.length).filter { idx ->
-                    grp.isTrackSupported(idx) && grp.getTrackFormat(idx).height > 0
+        if (isAdaptive) {
+            builder
+                .clearOverridesOfType(C.TRACK_TYPE_VIDEO)
+                .clearVideoSizeConstraints()
+            if (!audioOnly && targetHeight != null) {
+                val preferAvc = MediaSelection.isRiskyVideoDecoder()
+                val manifestHeights = if (activeSource.contentType == ContentType.DASH) {
+                    MediaSelection.dashManifestHeights(activeSource.dashManifestXml).toSet()
+                } else {
+                    emptySet()
                 }
-                val exact = supported.filter { idx ->
-                    val fmt = grp.getTrackFormat(idx)
-                    val tier = MediaSelection.effectiveResolutionTier(fmt.width, fmt.height) ?: fmt.height
-                    tier == targetHeight || fmt.height == targetHeight
-                }
-                val candidates = if (exact.isNotEmpty()) {
-                    exact
-                } else if (supported.isNotEmpty() && targetHeight !in manifestHeights) {
-                    val closestHeight = supported
-                        .map { idx ->
-                            val fmt = grp.getTrackFormat(idx)
-                            MediaSelection.effectiveResolutionTier(fmt.width, fmt.height) ?: fmt.height
-                        }
-                        .filter { it <= targetHeight }
-                        .maxOrNull()
-                        ?: supported.minOf { idx ->
-                            val fmt = grp.getTrackFormat(idx)
-                            MediaSelection.effectiveResolutionTier(fmt.width, fmt.height) ?: fmt.height
-                        }
-                    supported.filter { idx ->
+                var matchedGroup: Tracks.Group? = null
+                var matchedIndices: List<Int> = emptyList()
+                for (grp in videoGroups) {
+                    val supported = (0 until grp.length).filter { idx ->
+                        grp.isTrackSupported(idx) && grp.getTrackFormat(idx).height > 0
+                    }
+                    val exact = supported.filter { idx ->
                         val fmt = grp.getTrackFormat(idx)
                         val tier = MediaSelection.effectiveResolutionTier(fmt.width, fmt.height) ?: fmt.height
-                        tier == closestHeight || fmt.height == closestHeight
+                        tier == targetHeight || fmt.height == targetHeight
                     }
-                } else {
-                    emptyList()
-                }
-                if (candidates.isNotEmpty()) {
-                    val sorted = candidates.sortedWith(
-                        compareByDescending<Int> { idx ->
-                            preferAvc && grp.getTrackFormat(idx).codecs?.contains("avc", ignoreCase = true) == true
-                        }.thenByDescending { idx ->
-                            grp.getTrackFormat(idx).bitrate
+                    val candidates = if (exact.isNotEmpty()) {
+                        exact
+                    } else if (supported.isNotEmpty() && targetHeight !in manifestHeights) {
+                        val closestHeight = supported
+                            .map { idx ->
+                                val fmt = grp.getTrackFormat(idx)
+                                MediaSelection.effectiveResolutionTier(fmt.width, fmt.height) ?: fmt.height
+                            }
+                            .filter { it <= targetHeight }
+                            .maxOrNull()
+                            ?: supported.minOf { idx ->
+                                val fmt = grp.getTrackFormat(idx)
+                                MediaSelection.effectiveResolutionTier(fmt.width, fmt.height) ?: fmt.height
+                            }
+                        supported.filter { idx ->
+                            val fmt = grp.getTrackFormat(idx)
+                            val tier = MediaSelection.effectiveResolutionTier(fmt.width, fmt.height) ?: fmt.height
+                            tier == closestHeight || fmt.height == closestHeight
                         }
-                    )
-                    val chosenMime = grp.getTrackFormat(sorted.first()).sampleMimeType
-                    val sameMimeIndices = sorted.filter { idx ->
-                        chosenMime == null || grp.getTrackFormat(idx).sampleMimeType == chosenMime
-                    }.ifEmpty { listOf(sorted.first()) }
-                    matchedGroup = grp
-                    matchedIndices = sameMimeIndices
-                    break
+                    } else {
+                        emptyList()
+                    }
+                    if (candidates.isNotEmpty()) {
+                        val sorted = candidates.sortedWith(
+                            compareByDescending<Int> { idx ->
+                                preferAvc && grp.getTrackFormat(idx).codecs?.contains("avc", ignoreCase = true) == true
+                            }.thenByDescending { idx ->
+                                grp.getTrackFormat(idx).bitrate
+                            }
+                        )
+                        val chosenMime = grp.getTrackFormat(sorted.first()).sampleMimeType
+                        val sameMimeIndices = sorted.filter { idx ->
+                            chosenMime == null || grp.getTrackFormat(idx).sampleMimeType == chosenMime
+                        }.ifEmpty { listOf(sorted.first()) }
+                        matchedGroup = grp
+                        matchedIndices = sameMimeIndices
+                        break
+                    }
                 }
-            }
-            if (matchedGroup != null && matchedIndices.isNotEmpty()) {
-                builder.addOverride(TrackSelectionOverride(matchedGroup.mediaTrackGroup, matchedIndices))
-            } else if (isPortraitVideo) {
-                builder.setMaxVideoSize(targetHeight, Int.MAX_VALUE)
-            } else {
-                builder.setMaxVideoSize(Int.MAX_VALUE, targetHeight)
-            }
-        } else if (!audioOnly && ceiling != null) {
-            if (isPortraitVideo) {
-                builder.setMaxVideoSize(ceiling, Int.MAX_VALUE)
-            } else {
-                builder.setMaxVideoSize(Int.MAX_VALUE, ceiling)
+                if (matchedGroup != null && matchedIndices.isNotEmpty()) {
+                    builder.addOverride(TrackSelectionOverride(matchedGroup.mediaTrackGroup, matchedIndices))
+                } else if (isPortraitVideo) {
+                    builder.setMaxVideoSize(targetHeight, Int.MAX_VALUE)
+                } else {
+                    builder.setMaxVideoSize(Int.MAX_VALUE, targetHeight)
+                }
+            } else if (!audioOnly && ceiling != null) {
+                if (isPortraitVideo) {
+                    builder.setMaxVideoSize(ceiling, Int.MAX_VALUE)
+                } else {
+                    builder.setMaxVideoSize(Int.MAX_VALUE, ceiling)
+                }
             }
         }
         val newParams = builder.build()
@@ -1235,12 +1259,12 @@ object HampVidPlaybackHost {
         val prevManualHeight = lastAppliedManualHeight
         val prevCeiling = lastAppliedAutoCeiling
         val prevAudioOnly = lastAppliedAudioOnly
-        val qualitySelectionChanged = sameSession && targetHeight != prevManualHeight
-        val ceilingLowered = sameSession &&
+        val qualitySelectionChanged = isAdaptive && sameSession && targetHeight != prevManualHeight
+        val ceilingLowered = isAdaptive && sameSession &&
             targetHeight == null &&
             ceiling != null &&
             (prevCeiling == null || ceiling < prevCeiling)
-        val audioOnlyTurnedOn = sameSession && audioOnly && !prevAudioOnly
+        val audioOnlyTurnedOn = hasSeparateAudioTrack && sameSession && audioOnly && !prevAudioOnly
         lastAppliedQualityNonce = state.playbackSessionNonce
         lastAppliedManualHeight = targetHeight
         lastAppliedAutoCeiling = ceiling
@@ -1250,7 +1274,7 @@ object HampVidPlaybackHost {
         if (selector.parameters != newParams) {
             selector.setParameters(newParams)
             // Flush forward buffer when stepping downward, lowering Auto ceiling with deep buffer,
-            // or switching into Audio-Only so video segments stop downloading immediately.
+            // or switching into Audio-Only on adaptive/paired streams so video segments stop downloading immediately.
             if ((qualitySelectionChanged || ceilingLowered || audioOnlyTurnedOn) &&
                 player.mediaItemCount > 0 &&
                 !player.isCurrentMediaItemLive &&
@@ -1261,7 +1285,7 @@ object HampVidPlaybackHost {
                 val switchingDownward = qualitySelectionChanged &&
                     targetHeight != null &&
                     (prevManualHeight == null || targetHeight < prevManualHeight)
-                if (switchingDownward || audioOnlyTurnedOn && bufferedAheadMs > 4_000L || bufferedAheadMs > 8_000L) {
+                if (switchingDownward || (audioOnlyTurnedOn && bufferedAheadMs > 4_000L) || bufferedAheadMs > 8_000L) {
                     seekGraceUntilMs = SystemClock.elapsedRealtime() + 8_000L
                     stopStallWatchdog()
                     player.seekTo(curPos)
@@ -1343,6 +1367,8 @@ object HampVidPlaybackHost {
         boundViewModelId = null
         keepAliveInBackground = false
         isPlayerScreenVisible = false
+        canAutoEnterPip = false
+        pipDismissedPendingStop = false
         loadedSourceSignature = null
         _activeVideoIdFlow.value = null
         releaseEngineOnly()
@@ -1366,6 +1392,9 @@ object HampVidPlaybackHost {
         sessionPlayer = null
         loadedSourceSignature = null
         lastAppliedWakeMode = -1
+        hasAppliedQualityParamsOnce = false
+        lastAppliedQualityNonce = -1
+        lastAppliedManualHeight = null
         lastAppliedAutoCeiling = null
         lastAppliedAudioOnly = false
         lastCachedRangesKey = null
