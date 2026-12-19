@@ -60,8 +60,19 @@ class NativeDownloads private constructor(private val context: Context) {
     )
     val updates: SharedFlow<Unit> = _updates.asSharedFlow()
 
+    private val _userRetryEvents = MutableSharedFlow<Int>(
+        replay = 0,
+        extraBufferCapacity = 16,
+        onBufferOverflow = BufferOverflow.DROP_OLDEST
+    )
+    val userRetryEvents: SharedFlow<Int> = _userRetryEvents.asSharedFlow()
+
     internal fun notifyChanged() {
         _updates.tryEmit(Unit)
+    }
+
+    internal fun notifyUserRetry(id: Int) {
+        _userRetryEvents.tryEmit(id)
     }
 
     internal fun lock(name: String) = locks.getOrPut(name) { ReentrantLock() }
@@ -262,10 +273,9 @@ class NativeDownloads private constructor(private val context: Context) {
     }
 
     internal fun dismissStoppedNotification(id: Int) {
-        if (Build.VERSION.SDK_INT < 34) return
         fun dismiss() {
             try {
-                context.getSystemService(NotificationManager::class.java).cancel(900000 + id)
+                context.getSystemService(NotificationManager::class.java)?.cancel(900000 + id)
             } catch (_: Exception) {
             }
         }
@@ -368,6 +378,11 @@ class NativeDownloads private constructor(private val context: Context) {
 
     fun removeByVideoId(videoId: String) {
         store.rows().filter { it.data.optString("videoId") == videoId }.forEach { remove(it.name) }
+    }
+
+    internal fun removeById(id: Int) {
+        val row = store.row(id) ?: return
+        remove(row.name)
     }
 
     fun resolveOutputFile(fileName: String): File? {

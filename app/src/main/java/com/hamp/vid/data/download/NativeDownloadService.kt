@@ -1,5 +1,6 @@
 package com.hamp.vid.data.download
 
+import android.Manifest
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -10,11 +11,15 @@ import android.content.BroadcastReceiver
 import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.util.Log
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import java.io.FileOutputStream
+import java.util.Locale
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.locks.ReentrantLock
@@ -60,11 +65,13 @@ class NativeDownloadService : JobService() {
                     }
                     retry = false
                     var runToken: String? = null
+                    var activeStageUri: String? = null
+                    var activeStageLabel = "video"
                     try {
                         if (downloads.recoverPublication(id) { !work.stopped.get() }) {
                             when (downloads.store.row(id)?.status) {
-                                "completed" -> notify(params, latestRow, "Ready offline", ongoing = false, work = work)
-                                "failed" -> notify(params, latestRow, "Recovered media needs retry in HampVid", ongoing = false, work = work)
+                                "completed" -> notify(params, latestRow, "Ready offline", ongoing = false, work = work, isAlert = true)
+                                "failed" -> notify(params, latestRow, "Recovered media needs retry in HampVid", ongoing = false, work = work, isAlert = true, actionMode = NotificationActionMode.ERROR)
                             }
                             return@execute
                         }
@@ -87,37 +94,60 @@ class NativeDownloadService : JobService() {
                         if (!alreadyTransferred && expiry.isFinite() && expiry <= System.currentTimeMillis() + 5000) {
                             throw SourceRequired(403)
                         }
-                        val headers = mutableMapOf(
-                            "Referer" to "https://www.youtube.com/",
-                            "Origin" to "https://www.youtube.com"
-                        )
-                        data.optJSONObject("headers")?.let { values ->
-                            values.keys().forEach { key -> headers[key] = values.getString(key) }
-                        }
+                        val videoUri = data.getString("uri")
+                        activeStageUri = videoUri
+                        activeStageLabel = if (processing == "extract-audio" || data.optJSONObject("catalogue")?.optString("format") == "audio") "audio" else "video"
+                        val storedVideoHeaders = jsonObjectToStringMap(data.optJSONObject("headers"))
+                        val headers = buildRequestHeaders(videoUri, storedVideoHeaders)
                         val source = TransferSource(
-                            url = data.getString("uri"),
+                            url = videoUri,
                             headers = headers,
                             expectedBytes = data.optLong("expectedBytes", -1),
                             mime = data.optString("expectedMimeType").takeIf { it.isNotBlank() && it != "null" }
                         )
                         var latestVideoState = saved
                         var latestAudioState = current.audioCheckpoint
-                        fun combinedProgressText(): String {
-                            return if (processing == "mux-av") {
-                                val done = latestVideoState.bytes + latestAudioState.bytes
-                                val total = if (latestVideoState.total > 0 && latestAudioState.total > 0) {
+                        var lastNotifyAtMs = 0L
+                        var lastNotifyPercent = -2
+
+                        fun currentProgress(): Pair<Int?, String> {
+                            val done = if (processing == "mux-av") latestVideoState.bytes + latestAudioState.bytes else latestVideoState.bytes
+                            val total = if (processing == "mux-av") {
+                                if (latestVideoState.total > 0 && latestAudioState.total > 0) {
                                     latestVideoState.total + latestAudioState.total
                                 } else {
                                     -1L
                                 }
-                                if (total > 0) "${done * 100 / total}% downloaded" else "$done bytes downloaded"
                             } else {
-                                if (latestVideoState.total > 0) {
-                                    "${latestVideoState.bytes * 100 / latestVideoState.total}% downloaded"
-                                } else {
-                                    "${latestVideoState.bytes} bytes downloaded"
-                                }
+                                latestVideoState.total
                             }
+                            val pct = computeProgressPercent(done, total)
+                            val text = if (pct != null) {
+                                "$pct% downloaded"
+                            } else {
+                                "${formatBytesCompact(done)} downloaded"
+                            }
+                            return pct to text
+                        }
+
+                        fun postProgressThrottled(force: Boolean = false) {
+                            val now = SystemClock.elapsedRealtime()
+                            val (pct, text) = currentProgress()
+                            val pctChanged = (pct ?: -1) != lastNotifyPercent
+                            if (!force && !pctChanged && (now - lastNotifyAtMs) < PROGRESS_NOTIFY_INTERVAL_MS) return
+                            if (!force && (now - lastNotifyAtMs) < 350L) return
+                            lastNotifyAtMs = now
+                            lastNotifyPercent = pct ?: -1
+                            notify(
+                                params = params,
+                                row = current,
+                                text = text,
+                                ongoing = true,
+                                work = work,
+                                progressPercent = pct,
+                                indeterminate = pct == null,
+                                actionMode = NotificationActionMode.ACTIVE
+                            )
                         }
 
                         latestVideoState = work.engine.transfer(
@@ -129,7 +159,7 @@ class NativeDownloadService : JobService() {
                                 latestVideoState = state
                                 downloads.store.checkpoint(id, current.run, state)
                                 downloads.notifyChanged()
-                                notify(params, current, combinedProgressText(), ongoing = true, work = work)
+                                postProgressThrottled()
                             }
                         )
                         if (work.stopped.get()) throw TransferStopped()
@@ -140,18 +170,16 @@ class NativeDownloadService : JobService() {
                             val alreadyAudioTransferred = savedAudio.total > 0 && savedAudio.bytes == savedAudio.total &&
                                 audioPartFile.length() == savedAudio.total
                             val audioExpiry = data.optDouble("audioExpiresAt", Double.POSITIVE_INFINITY)
+                            val audioUri = data.getString("audioUri")
+                            activeStageUri = audioUri
+                            activeStageLabel = "audio"
                             if (!alreadyAudioTransferred && audioExpiry.isFinite() && audioExpiry <= System.currentTimeMillis() + 5000) {
                                 throw SourceRequired(403)
                             }
-                            val audioHeaders = mutableMapOf(
-                                "Referer" to "https://www.youtube.com/",
-                                "Origin" to "https://www.youtube.com"
-                            )
-                            data.optJSONObject("audioHeaders")?.let { values ->
-                                values.keys().forEach { key -> audioHeaders[key] = values.getString(key) }
-                            }
+                            val storedAudioHeaders = jsonObjectToStringMap(data.optJSONObject("audioHeaders"))
+                            val audioHeaders = buildRequestHeaders(audioUri, storedAudioHeaders)
                             val audioSource = TransferSource(
-                                url = data.getString("audioUri"),
+                                url = audioUri,
                                 headers = audioHeaders,
                                 expectedBytes = data.optLong("audioExpectedBytes", -1),
                                 mime = data.optString("audioExpectedMimeType").takeIf { it.isNotBlank() && it != "null" }
@@ -165,7 +193,7 @@ class NativeDownloadService : JobService() {
                                     latestAudioState = audioState
                                     downloads.store.audioCheckpoint(id, current.run, audioState)
                                     downloads.notifyChanged()
-                                    notify(params, current, combinedProgressText(), ongoing = true, work = work)
+                                    postProgressThrottled()
                                 }
                             )
                             if (work.stopped.get()) throw TransferStopped()
@@ -181,7 +209,7 @@ class NativeDownloadService : JobService() {
                             }
                             downloads.notifyChanged()
                             val statusText = if (processing == "mux-av") "Muxing video and audio" else "Processing audio"
-                            notify(params, current, statusText, ongoing = true, work = work)
+                            notify(params, current, statusText, ongoing = true, work = work, indeterminate = true, actionMode = NotificationActionMode.ACTIVE)
                             val output = downloads.store.processed(current)
                             check(!output.exists() || output.delete()) { "Could not reset temporary media." }
                             if (processing == "mux-av") {
@@ -222,19 +250,27 @@ class NativeDownloadService : JobService() {
                         downloads.store.part(current).delete()
                         downloads.store.audioPart(current).delete()
                         downloads.store.processed(current).delete()
-                        notify(params, current, "Ready offline", ongoing = false, work = work)
+                        notify(params, current, "Ready offline", ongoing = false, work = work, isAlert = true, actionMode = NotificationActionMode.NONE)
                     } catch (_: TransferStopped) {
                         // Control operations own state.
                     } catch (error: SourceRequired) {
+                        val clientTag = extractClientTag(activeStageUri)
+                        val clientPart = clientTag?.let { ", client $it" }.orEmpty()
+                        val detailMsg = "Media link refused or expired (HTTP ${error.status}, $activeStageLabel$clientPart). Tap Retry to refresh."
+                        Log.w("HampVidDownload", "job=$id source required status=${error.status} stage=$activeStageLabel client=${clientTag ?: "unknown"}")
                         downloads.lock(latestRow.name).withLockValue {
                             if (!work.stopped.get() && downloads.store.owns(id, runToken)) {
-                                downloads.store.state(
-                                    id,
-                                    "needs-source",
-                                    "Media link refused or expired (HTTP ${error.status}). Tap Retry to refresh."
-                                )
+                                downloads.store.state(id, "needs-source", detailMsg)
                                 downloads.notifyChanged()
-                                notify(params, latestRow, "Open HampVid to refresh the media link", ongoing = false, work = work)
+                                notify(
+                                    params = params,
+                                    row = latestRow,
+                                    text = "Link expired or refused (HTTP ${error.status}). Tap Retry.",
+                                    ongoing = false,
+                                    work = work,
+                                    isAlert = true,
+                                    actionMode = NotificationActionMode.ERROR
+                                )
                             }
                         }
                     } catch (error: NetworkFailure) {
@@ -273,7 +309,16 @@ class NativeDownloadService : JobService() {
                                     }
                                 )
                                 downloads.notifyChanged()
-                                notify(params, latestRow, if (retry) "Waiting to retry" else "Tap Retry in HampVid", ongoing = retry, work = work)
+                                notify(
+                                    params = params,
+                                    row = latestRow,
+                                    text = if (retry) "Waiting to retry…" else "Download failed. Tap Retry.",
+                                    ongoing = retry,
+                                    work = work,
+                                    indeterminate = retry,
+                                    isAlert = !retry,
+                                    actionMode = if (retry) NotificationActionMode.ACTIVE else NotificationActionMode.ERROR
+                                )
                             }
                         }
                     } catch (_: Exception) {
@@ -281,7 +326,15 @@ class NativeDownloadService : JobService() {
                             if (!work.stopped.get() && downloads.store.owns(id, runToken)) {
                                 downloads.store.state(id, "failed", "Storage or media validation failed. Tap Retry.")
                                 downloads.notifyChanged()
-                                notify(params, latestRow, "Download needs attention in HampVid", ongoing = false, work = work)
+                                notify(
+                                    params = params,
+                                    row = latestRow,
+                                    text = "Download needs attention. Tap Retry.",
+                                    ongoing = false,
+                                    work = work,
+                                    isAlert = true,
+                                    actionMode = NotificationActionMode.ERROR
+                                )
                             }
                         }
                     }
@@ -353,19 +406,60 @@ class NativeDownloadService : JobService() {
         }
     }
 
-    private fun ensureNotificationChannel() {
-        if (channelCreated) return
+    private enum class NotificationActionMode { ACTIVE, ERROR, NONE }
+
+    private fun canPostNotifications(): Boolean {
+        if (Build.VERSION.SDK_INT >= 33 &&
+            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) {
+            return false
+        }
+        return getSystemService(NotificationManager::class.java)?.areNotificationsEnabled() != false
+    }
+
+    private fun ensureNotificationChannels() {
+        if (channelsCreated) return
         synchronized(channelLock) {
-            if (channelCreated) return
-            getSystemService(NotificationManager::class.java)?.createNotificationChannel(
-                NotificationChannel("hampvid-downloads", "Downloads", NotificationManager.IMPORTANCE_LOW)
+            if (channelsCreated) return
+            val nm = getSystemService(NotificationManager::class.java) ?: return
+            nm.createNotificationChannel(
+                NotificationChannel(CHANNEL_PROGRESS, "Download progress", NotificationManager.IMPORTANCE_LOW).apply {
+                    description = "Ongoing video and audio downloads"
+                    setShowBadge(false)
+                }
             )
-            channelCreated = true
+            nm.createNotificationChannel(
+                NotificationChannel(CHANNEL_ALERTS, "Download alerts", NotificationManager.IMPORTANCE_DEFAULT).apply {
+                    description = "Completed or failed downloads"
+                }
+            )
+            channelsCreated = true
         }
     }
 
-    private fun buildNotification(row: DownloadRow, text: String, ongoing: Boolean): Notification? {
-        ensureNotificationChannel()
+    private fun controlPendingIntent(rowId: Int, action: String, requestOffset: Int): PendingIntent {
+        val intent = Intent(this, DownloadControlReceiver::class.java).apply {
+            this.action = action
+            putExtra("id", rowId)
+        }
+        return PendingIntent.getBroadcast(
+            this,
+            rowId * 10 + requestOffset,
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+    }
+
+    private fun buildNotification(
+        row: DownloadRow,
+        text: String,
+        ongoing: Boolean,
+        progressPercent: Int? = null,
+        indeterminate: Boolean = false,
+        isAlert: Boolean = false,
+        actionMode: NotificationActionMode = if (ongoing) NotificationActionMode.ACTIVE else NotificationActionMode.NONE
+    ): Notification? {
+        ensureNotificationChannels()
         val open = packageManager.getLaunchIntentForPackage(packageName) ?: return null
         val intent = PendingIntent.getActivity(
             this,
@@ -373,22 +467,67 @@ class NativeDownloadService : JobService() {
             open,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
-        val pause = PendingIntent.getBroadcast(
-            this,
-            row.id,
-            Intent(this, DownloadControlReceiver::class.java).putExtra("id", row.id),
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
-        return Notification.Builder(this, "hampvid-downloads")
-            .setSmallIcon(android.R.drawable.stat_sys_download)
-            .setContentTitle(row.data.optJSONObject("catalogue")?.optString("title")?.take(120) ?: "HampVid download")
+        val channelId = if (isAlert && !ongoing) CHANNEL_ALERTS else CHANNEL_PROGRESS
+        val smallIcon = when {
+            ongoing -> android.R.drawable.stat_sys_download
+            actionMode == NotificationActionMode.ERROR -> android.R.drawable.stat_notify_error
+            else -> android.R.drawable.stat_sys_download_done
+        }
+        val title = row.data.optJSONObject("catalogue")?.optString("title")
+            ?.takeIf { it.isNotBlank() }?.take(120) ?: "HampVid download"
+
+        return Notification.Builder(this, channelId)
+            .setSmallIcon(smallIcon)
+            .setContentTitle(title)
             .setContentText(text)
             .setContentIntent(intent)
             .setOngoing(ongoing)
+            .setOnlyAlertOnce(ongoing)
+            .setAutoCancel(!ongoing)
             .apply {
-                if (ongoing) addAction(Notification.Action.Builder(null, "Pause", pause).build())
+                if (ongoing) {
+                    if (progressPercent != null) {
+                        setProgress(100, progressPercent.coerceIn(0, 100), false)
+                    } else if (indeterminate) {
+                        setProgress(0, 0, true)
+                    }
+                }
+                when (actionMode) {
+                    NotificationActionMode.ACTIVE -> {
+                        addAction(Notification.Action.Builder(null, "Pause", controlPendingIntent(row.id, ACTION_PAUSE, 1)).build())
+                        addAction(Notification.Action.Builder(null, "Cancel", controlPendingIntent(row.id, ACTION_CANCEL, 2)).build())
+                    }
+                    NotificationActionMode.ERROR -> {
+                        addAction(Notification.Action.Builder(null, "Retry", controlPendingIntent(row.id, ACTION_RETRY, 3)).build())
+                        addAction(Notification.Action.Builder(null, "Cancel", controlPendingIntent(row.id, ACTION_CANCEL, 2)).build())
+                    }
+                    NotificationActionMode.NONE -> Unit
+                }
             }
             .build()
+    }
+
+    private fun dispatchNotification(
+        params: JobParameters,
+        notificationId: Int,
+        notification: Notification,
+        ongoing: Boolean
+    ) {
+        if (Build.VERSION.SDK_INT >= 34) {
+            val endPolicy = if (ongoing) JOB_END_NOTIFICATION_POLICY_REMOVE else JOB_END_NOTIFICATION_POLICY_DETACH
+            try {
+                setNotification(params, notificationId, notification, endPolicy)
+                return
+            } catch (_: Exception) {
+                Log.w("HampVidDownload", "setNotification failed; falling back to NotificationManager")
+            }
+        }
+        if (!canPostNotifications()) return
+        try {
+            getSystemService(NotificationManager::class.java)?.notify(notificationId, notification)
+        } catch (_: Exception) {
+            Log.w("HampVidDownload", "NotificationManager.notify failed")
+        }
     }
 
     private fun postNotificationImmediate(
@@ -398,15 +537,15 @@ class NativeDownloadService : JobService() {
         ongoing: Boolean,
         work: RunningTransfer
     ) {
-        if (Build.VERSION.SDK_INT < 34) return
         if (work.stopped.get() || work.osStopped || downloads.running[row.id] !== work) return
-        val notification = buildNotification(row, text, ongoing) ?: return
-        val endPolicy = if (ongoing) JOB_END_NOTIFICATION_POLICY_REMOVE else JOB_END_NOTIFICATION_POLICY_DETACH
-        try {
-            setNotification(params, 900000 + row.id, notification, endPolicy)
-        } catch (_: Exception) {
-            Log.w("HampVidDownload", "Initial download notification could not be registered")
-        }
+        val notification = buildNotification(
+            row = row,
+            text = text,
+            ongoing = ongoing,
+            indeterminate = ongoing,
+            actionMode = if (ongoing) NotificationActionMode.ACTIVE else NotificationActionMode.NONE
+        ) ?: return
+        dispatchNotification(params, 900000 + row.id, notification, ongoing)
     }
 
     private fun notify(
@@ -414,35 +553,100 @@ class NativeDownloadService : JobService() {
         row: DownloadRow,
         text: String,
         ongoing: Boolean,
-        work: RunningTransfer
+        work: RunningTransfer,
+        progressPercent: Int? = null,
+        indeterminate: Boolean = false,
+        isAlert: Boolean = false,
+        actionMode: NotificationActionMode = if (ongoing) NotificationActionMode.ACTIVE else NotificationActionMode.NONE
     ) {
-        if (Build.VERSION.SDK_INT < 34) return
         // Verify latest DB ownership on the calling background worker thread (never on the main thread).
         val latest = downloads.lock(row.name).withLockValue {
             downloads.store.row(row.id)
         } ?: return
         if (ongoing && latest.status !in NativeDownloads.ACTIVE_STATUSES) return
-        val notification = buildNotification(latest, text, ongoing) ?: return
-        val endPolicy = if (ongoing) JOB_END_NOTIFICATION_POLICY_REMOVE else JOB_END_NOTIFICATION_POLICY_DETACH
+        val notification = buildNotification(
+            row = latest,
+            text = text,
+            ongoing = ongoing,
+            progressPercent = progressPercent,
+            indeterminate = indeterminate,
+            isAlert = isAlert,
+            actionMode = actionMode
+        ) ?: return
 
         main.post {
             if (work.stopped.get() || work.osStopped) return@post
             if (ongoing && downloads.running[row.id] !== work) return@post
-            try {
-                setNotification(params, 900000 + row.id, notification, endPolicy)
-            } catch (_: Exception) {
-                Log.w("HampVidDownload", "Download notification could not be registered")
-            }
+            dispatchNotification(params, 900000 + row.id, notification, ongoing)
         }
     }
 
     companion object {
+        const val CHANNEL_PROGRESS = "hampvid-downloads"
+        const val CHANNEL_ALERTS = "hampvid-downloads-alerts"
+        const val ACTION_PAUSE = "com.hamp.vid.DOWNLOAD_PAUSE"
+        const val ACTION_CANCEL = "com.hamp.vid.DOWNLOAD_CANCEL"
+        const val ACTION_RETRY = "com.hamp.vid.DOWNLOAD_RETRY"
+        private const val PROGRESS_NOTIFY_INTERVAL_MS = 850L
+
+        private val WEB_CLIENT_TAGS = setOf("WEB", "MWEB", "WEB_EMBEDDED_PLAYER", "WEB_REMIX", "TVHTML5", "TVHTML5_SIMPLY_EMBEDDED_PLAYER")
         private val executor = Executors.newFixedThreadPool(3)
         internal val controlExecutor = Executors.newSingleThreadExecutor()
         private val channelLock = Any()
 
         @Volatile
-        private var channelCreated = false
+        private var channelsCreated = false
+
+        internal fun jsonObjectToStringMap(obj: org.json.JSONObject?): Map<String, String> {
+            if (obj == null) return emptyMap()
+            return buildMap {
+                obj.keys().forEach { key ->
+                    val value = obj.optString(key)
+                    if (value.isNotBlank()) put(key, value)
+                }
+            }
+        }
+
+        internal fun extractClientTag(url: String?): String? {
+            if (url.isNullOrBlank()) return null
+            val parsed = url.toHttpUrlOrNull() ?: return null
+            return parsed.queryParameter("c")?.trim()?.uppercase(Locale.ROOT)?.takeIf {
+                it.matches(Regex("[A-Z0-9_]{2,40}"))
+            }
+        }
+
+        internal fun buildRequestHeaders(url: String, storedHeaders: Map<String, String>): Map<String, String> {
+            val result = linkedMapOf<String, String>()
+            storedHeaders.forEach { (key, value) ->
+                if (key.isNotBlank() && value.isNotBlank()) result[key] = value
+            }
+            val clientTag = extractClientTag(url)
+            val isWebLike = clientTag != null && clientTag in WEB_CLIENT_TAGS
+            val hasReferer = result.keys.any { it.equals("referer", ignoreCase = true) }
+            val hasOrigin = result.keys.any { it.equals("origin", ignoreCase = true) }
+            // Only supply default YouTube Web Origin/Referer for web-like clients.
+            // Sending them on ANDROID_VR / IOS / ANDROID signed URLs causes CDN HTTP 403 rejections.
+            if (isWebLike) {
+                val origin = if (clientTag == "MWEB") "https://m.youtube.com" else "https://www.youtube.com"
+                if (!hasOrigin) result["Origin"] = origin
+                if (!hasReferer) result["Referer"] = "$origin/"
+            }
+            return result
+        }
+
+        internal fun computeProgressPercent(doneBytes: Long, totalBytes: Long): Int? {
+            if (totalBytes <= 0L) return null
+            return ((doneBytes.coerceAtLeast(0L) * 100L) / totalBytes).toInt().coerceIn(0, 100)
+        }
+
+        private fun formatBytesCompact(bytes: Long): String {
+            val safe = bytes.coerceAtLeast(0L)
+            return when {
+                safe >= 1024L * 1024L -> String.format(Locale.US, "%.1f MB", safe / (1024.0 * 1024.0))
+                safe >= 1024L -> "${safe / 1024L} KB"
+                else -> "$safe B"
+            }
+        }
     }
 }
 
@@ -450,10 +654,19 @@ class DownloadControlReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         val id = intent.getIntExtra("id", -1)
         if (id < 0) return
+        val action = intent.action ?: NativeDownloadService.ACTION_PAUSE
         val pending = goAsync()
         NativeDownloadService.controlExecutor.execute {
             try {
-                NativeDownloads.get(context).requestPause(id)
+                val downloads = NativeDownloads.get(context)
+                when (action) {
+                    NativeDownloadService.ACTION_CANCEL -> downloads.removeById(id)
+                    NativeDownloadService.ACTION_RETRY -> {
+                        val next = runCatching { downloads.resume(id) }.getOrNull()
+                        if (next != null) downloads.notifyUserRetry(id)
+                    }
+                    else -> downloads.requestPause(id)
+                }
             } finally {
                 pending.finish()
             }

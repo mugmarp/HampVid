@@ -102,8 +102,8 @@ class TransferEngine(
                 if (mime?.startsWith("text/") == true || mime in listOf("application/json", "application/xml", "application/problem+json")) {
                     throw InvalidResponse("The server returned a document instead of media.")
                 }
-                if (source.mime != null && mime != null && mime != "application/octet-stream" && mime != source.mime) {
-                    throw InvalidResponse("The server returned an incompatible media type.")
+                if (source.mime != null && mime != null && !isCompatibleMime(source.mime, mime)) {
+                    throw InvalidResponse("The server returned an incompatible media type ($mime).")
                 }
                 if (r.header("Content-Encoding")?.let { !it.equals("identity", true) } == true) {
                     throw InvalidResponse("Encoded media cannot be safely resumed.")
@@ -259,6 +259,17 @@ class TransferEngine(
             } catch (_: Exception) {
                 0
             }
+        }
+
+        internal fun isCompatibleMime(expectedMime: String, actualMime: String): Boolean {
+            val expected = expectedMime.substringBefore(';').trim().lowercase(Locale.ROOT)
+            val actual = actualMime.substringBefore(';').trim().lowercase(Locale.ROOT)
+            if (actual == "application/octet-stream" || actual == expected) return true
+            val mp4Aliases = setOf("video/mp4", "audio/mp4", "video/x-m4v", "audio/x-m4a", "audio/m4a")
+            if (expected in mp4Aliases && actual in mp4Aliases) return true
+            val webmAliases = setOf("video/webm", "audio/webm")
+            if (expected in webmAliases && actual in webmAliases) return true
+            return false
         }
     }
 }

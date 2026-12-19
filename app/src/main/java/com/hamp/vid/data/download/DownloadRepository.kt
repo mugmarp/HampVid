@@ -40,12 +40,30 @@ class DownloadRepository(
     val storageUsedMB: StateFlow<Double?> = _storageUsedMB.asStateFlow()
 
     private val recoveringJobs = ConcurrentHashMap.newKeySet<Int>()
+    private val autoRecoveryAttempts = ConcurrentHashMap<Int, Int>()
     private val refreshMutex = kotlinx.coroutines.sync.Mutex()
     private var watchdogJob: Job? = null
 
     init {
         scope.launch {
             refreshDownloadsInternal()
+            launch {
+                native.userRetryEvents.collect { jobId ->
+                    autoRecoveryAttempts.remove(jobId)
+                    val item = _downloads.value.firstOrNull { it.id == jobId }
+                        ?: runCatching { native.list().firstOrNull { it.id == jobId } }.getOrNull()
+                    if (item != null && item.status == "needs-source" && recoveringJobs.add(item.id)) {
+                        try {
+                            recoverSourceForJob(item, userInitiated = true)
+                        } finally {
+                            recoveringJobs.remove(item.id)
+                            refreshDownloadsInternal()
+                        }
+                    } else {
+                        refreshDownloadsInternal()
+                    }
+                }
+            }
             native.updates.conflate().collect {
                 refreshDownloadsInternal()
             }
@@ -63,6 +81,13 @@ class DownloadRepository(
             _downloads.value = loaded
             _storageUsedMB.value = runCatching { native.storageUsedMB() }.getOrNull()
 
+            // Prune retry counters for removed or completed jobs.
+            val needsSourceIds = loaded.asSequence()
+                .filter { it.status == "needs-source" }
+                .map { it.id }
+                .toSet()
+            autoRecoveryAttempts.keys.removeAll { it !in needsSourceIds }
+
             val hasActiveOrOrphanWatch = loaded.any {
                 it.status in NativeDownloads.ACTIVE_STATUSES
             }
@@ -78,7 +103,10 @@ class DownloadRepository(
         }
 
         items.filter { it.status == "needs-source" }.forEach { item ->
+            val attempts = autoRecoveryAttempts[item.id] ?: 0
+            if (attempts >= MAX_AUTO_RECOVERY_ATTEMPTS) return@forEach
             if (recoveringJobs.add(item.id)) {
+                autoRecoveryAttempts[item.id] = attempts + 1
                 scope.launch {
                     try {
                         recoverSourceForJob(item, userInitiated = false)
@@ -107,8 +135,9 @@ class DownloadRepository(
         val format = DownloadFormat.fromKey(item.format)
         val details = runCatching {
             youTubeRepository.fetchYouTubeVideo(
-                item.videoId,
-                if (format == DownloadFormat.AUDIO) ResolutionPurpose.DOWNLOAD_AUDIO else ResolutionPurpose.DOWNLOAD_VIDEO
+                id = item.videoId,
+                purpose = if (format == DownloadFormat.AUDIO) ResolutionPurpose.DOWNLOAD_AUDIO else ResolutionPurpose.DOWNLOAD_VIDEO,
+                forceRefresh = true
             )
         }.getOrNull() ?: return false
 
@@ -180,7 +209,9 @@ class DownloadRepository(
             } else {
                 ResolutionPurpose.DOWNLOAD_VIDEO
             }
-            val fetched = runCatching { youTubeRepository.fetchYouTubeVideo(videoId, purpose) }.getOrNull()
+            val fetched = runCatching {
+                youTubeRepository.fetchYouTubeVideo(videoId, purpose, forceRefresh = true)
+            }.getOrNull()
             if (fetched != null) {
                 val refreshedSelection = MediaSelection.selectDownloadSource(fetched.nativePlaybackCandidates, format)
                 if (refreshedSelection != null &&
@@ -235,7 +266,7 @@ class DownloadRepository(
             var mp4 = MediaSelection.selectDownloadSource(latestDetails.nativePlaybackCandidates, DownloadFormat.MP4)
             if (mp4 == null || isExpiringWithin(mp4, 60_000L)) {
                 val refreshed = runCatching {
-                    youTubeRepository.fetchYouTubeVideo(videoId, ResolutionPurpose.DOWNLOAD_VIDEO)
+                    youTubeRepository.fetchYouTubeVideo(videoId, ResolutionPurpose.DOWNLOAD_VIDEO, forceRefresh = true)
                 }.getOrNull()
                 if (refreshed != null) {
                     val freshMp4 = MediaSelection.selectDownloadSource(refreshed.nativePlaybackCandidates, DownloadFormat.MP4)
@@ -299,6 +330,7 @@ class DownloadRepository(
                     )
                 }
                 val item = native.enqueue(json, epoch)
+                autoRecoveryAttempts.remove(item.id)
                 refreshDownloadsInternal()
                 item
             }
@@ -313,6 +345,7 @@ class DownloadRepository(
         if (!recoveringJobs.add(item.id)) {
             return@withContext
         }
+        autoRecoveryAttempts.remove(item.id)
         try {
             val nextStatus = native.resume(item.id)
             if (nextStatus == "needs-source") {
@@ -366,6 +399,8 @@ class DownloadRepository(
     }
 
     companion object {
+        private const val MAX_AUTO_RECOVERY_ATTEMPTS = 2
+
         fun suggestFileName(videoId: String, extension: String): String = when {
             extension == "audio" -> "$videoId.m4a"
             extension in setOf("m4a", "webm", "mp3", "ogg") -> "$videoId.$extension"

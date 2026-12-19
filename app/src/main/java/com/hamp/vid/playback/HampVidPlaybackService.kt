@@ -381,6 +381,7 @@ object HampVidPlaybackHost {
             .setLoadControl(loadControl)
             .setAudioAttributes(audioAttributes, true)
             .setHandleAudioBecomingNoisy(true)
+            .setWakeMode(if (state?.offlineOnly == true) C.WAKE_MODE_LOCAL else C.WAKE_MODE_NETWORK)
             .build()
             .apply {
                 setSeekParameters(SeekParameters.DEFAULT)
@@ -782,6 +783,10 @@ object HampVidPlaybackHost {
                     }
                     return@collect
                 }
+
+                // Keep CPU/Wi-Fi wake lock matched to online vs. offline playback
+                val desiredWakeMode = if (state.offlineOnly) C.WAKE_MODE_LOCAL else C.WAKE_MODE_NETWORK
+                player.setWakeMode(desiredWakeMode)
 
                 // Apply adaptive track parameters dynamically
                 applyTrackSelectorParameters(state)
