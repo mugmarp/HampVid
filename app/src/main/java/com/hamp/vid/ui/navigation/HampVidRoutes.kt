@@ -6,7 +6,7 @@ import kotlinx.serialization.Serializable
 data object HomeRoute
 
 @Serializable
-data object ExploreRoute
+data object SearchRoute
 
 @Serializable
 data class LibraryRoute(
@@ -18,7 +18,25 @@ data class LibraryRoute(
 data object ProfileRoute
 
 @Serializable
+data object SettingsGraph
+
+@Serializable
 data object SettingsRoute
+
+@Serializable
+data object SettingsAccountRoute
+
+@Serializable
+data object SettingsPlaybackRoute
+
+@Serializable
+data object SettingsStorageRoute
+
+@Serializable
+data object SettingsSubscriptionsRoute
+
+@Serializable
+data object SettingsAboutRoute
 
 @Serializable
 data class PlayerRoute(

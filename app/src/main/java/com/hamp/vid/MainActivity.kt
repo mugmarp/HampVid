@@ -16,11 +16,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AccountCircle
 import androidx.compose.material.icons.filled.Bookmark
-import androidx.compose.material.icons.filled.Explore
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.outlined.AccountCircle
 import androidx.compose.material.icons.outlined.BookmarkBorder
-import androidx.compose.material.icons.outlined.Explore
 import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -54,11 +52,14 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.navigation.NavBackStackEntry
+import androidx.navigation.NavController
 import androidx.navigation.NavDestination.Companion.hasRoute
 import androidx.navigation.NavGraph.Companion.findStartDestination
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
+import androidx.navigation.compose.navigation
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.toRoute
 import com.google.firebase.Firebase
@@ -67,24 +68,35 @@ import com.google.firebase.auth.auth
 import com.hamp.vid.data.cloud.CloudSyncViewModel
 import com.hamp.vid.data.cloud.authStateFlow
 import com.hamp.vid.domain.NetworkPolicy
-import com.hamp.vid.ui.explore.ExploreScreen
-import com.hamp.vid.ui.explore.ExploreViewModel
 import com.hamp.vid.ui.hampVidViewModelFactory
 import com.hamp.vid.ui.home.HomeScreen
 import com.hamp.vid.ui.home.HomeViewModel
 import com.hamp.vid.ui.library.LibraryScreen
 import com.hamp.vid.ui.library.LibraryViewModel
-import com.hamp.vid.ui.navigation.ExploreRoute
 import com.hamp.vid.ui.navigation.HomeRoute
 import com.hamp.vid.ui.navigation.LibraryRoute
 import com.hamp.vid.ui.navigation.PlayerRoute
 import com.hamp.vid.ui.navigation.ProfileRoute
+import com.hamp.vid.ui.navigation.SearchRoute
+import com.hamp.vid.ui.navigation.SettingsAboutRoute
+import com.hamp.vid.ui.navigation.SettingsAccountRoute
+import com.hamp.vid.ui.navigation.SettingsGraph
+import com.hamp.vid.ui.navigation.SettingsPlaybackRoute
 import com.hamp.vid.ui.navigation.SettingsRoute
+import com.hamp.vid.ui.navigation.SettingsStorageRoute
+import com.hamp.vid.ui.navigation.SettingsSubscriptionsRoute
 import com.hamp.vid.ui.player.PlayerScreen
 import com.hamp.vid.ui.player.PlayerViewModel
 import com.hamp.vid.ui.profile.ProfileScreen
 import com.hamp.vid.ui.profile.ProfileSettingsViewModel
+import com.hamp.vid.ui.search.SearchScreen
+import com.hamp.vid.ui.search.SearchViewModel
+import com.hamp.vid.ui.settings.SettingsAboutScreen
+import com.hamp.vid.ui.settings.SettingsAccountScreen
+import com.hamp.vid.ui.settings.SettingsPlaybackScreen
 import com.hamp.vid.ui.settings.SettingsScreen
+import com.hamp.vid.ui.settings.SettingsStorageScreen
+import com.hamp.vid.ui.settings.SettingsSubscriptionsScreen
 import com.hamp.vid.ui.theme.HampVidColors
 import com.hamp.vid.ui.theme.HampVidTheme
 
@@ -161,19 +173,18 @@ private fun HampVidAppShell(widthSizeClass: WindowWidthSizeClass) {
     var pendingLibraryTabKey by rememberSaveable { mutableStateOf<String?>(null) }
     var pendingLibraryTabRequestId by rememberSaveable { mutableLongStateOf(0L) }
     var homeReselectToken by rememberSaveable { mutableLongStateOf(0L) }
-    var exploreReselectToken by rememberSaveable { mutableLongStateOf(0L) }
     var libraryReselectToken by rememberSaveable { mutableLongStateOf(0L) }
 
-    val topLevelTabs = listOf(
-        HampVidTabDestination(R.string.tab_home, Icons.Filled.Home, Icons.Outlined.Home, "nav_home", HomeRoute),
-        HampVidTabDestination(R.string.tab_explore, Icons.Filled.Explore, Icons.Outlined.Explore, "nav_explore", ExploreRoute),
-        HampVidTabDestination(R.string.tab_library, Icons.Filled.Bookmark, Icons.Outlined.BookmarkBorder, "nav_library", LibraryRoute()),
-        HampVidTabDestination(R.string.tab_profile, Icons.Filled.AccountCircle, Icons.Outlined.AccountCircle, "nav_profile", ProfileRoute)
-    )
+    val topLevelTabs = remember {
+        listOf(
+            HampVidTabDestination(R.string.tab_home, Icons.Filled.Home, Icons.Outlined.Home, "nav_home", HomeRoute),
+            HampVidTabDestination(R.string.tab_library, Icons.Filled.Bookmark, Icons.Outlined.BookmarkBorder, "nav_library", LibraryRoute()),
+            HampVidTabDestination(R.string.tab_profile, Icons.Filled.AccountCircle, Icons.Outlined.AccountCircle, "nav_profile", ProfileRoute)
+        )
+    }
 
     val isTopLevel = currentDest == null ||
         currentDest.hasRoute<HomeRoute>() ||
-        currentDest.hasRoute<ExploreRoute>() ||
         currentDest.hasRoute<LibraryRoute>() ||
         currentDest.hasRoute<ProfileRoute>()
 
@@ -182,10 +193,6 @@ private fun HampVidAppShell(widthSizeClass: WindowWidthSizeClass) {
     fun navigateTopLevel(route: Any) {
         if (route is HomeRoute && currentDest?.hasRoute<HomeRoute>() == true) {
             homeReselectToken += 1L
-            return
-        }
-        if (route is ExploreRoute && currentDest?.hasRoute<ExploreRoute>() == true) {
-            exploreReselectToken += 1L
             return
         }
         if (route is LibraryRoute && currentDest?.hasRoute<LibraryRoute>() == true && pendingLibraryTabKey == null) {
@@ -207,6 +214,24 @@ private fun HampVidAppShell(widthSizeClass: WindowWidthSizeClass) {
         navigateTopLevel(LibraryRoute())
     }
 
+    @Composable
+    fun sharedSettingsViewModel(entry: NavBackStackEntry): ProfileSettingsViewModel {
+        val parentEntry = remember(entry) {
+            navController.getBackStackEntry<SettingsGraph>()
+        }
+        return viewModel(
+            viewModelStoreOwner = parentEntry,
+            factory = hampVidViewModelFactory { appInstance ->
+                ProfileSettingsViewModel(
+                    libraryRepository = appInstance.libraryRepository,
+                    downloadRepository = appInstance.downloadRepository,
+                    youTubeSyncRepository = appInstance.youTubeSyncRepository,
+                    playbackPreferences = appInstance.playbackPreferences
+                )
+            }
+        )
+    }
+
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
@@ -219,7 +244,6 @@ private fun HampVidAppShell(widthSizeClass: WindowWidthSizeClass) {
                     topLevelTabs.forEach { tab ->
                         val selected = when (tab.route) {
                             is HomeRoute -> currentDest?.hasRoute<HomeRoute>() == true
-                            is ExploreRoute -> currentDest?.hasRoute<ExploreRoute>() == true
                             is LibraryRoute -> currentDest?.hasRoute<LibraryRoute>() == true
                             is ProfileRoute -> currentDest?.hasRoute<ProfileRoute>() == true
                             else -> false
@@ -261,7 +285,6 @@ private fun HampVidAppShell(widthSizeClass: WindowWidthSizeClass) {
                     topLevelTabs.forEach { tab ->
                         val selected = when (tab.route) {
                             is HomeRoute -> currentDest?.hasRoute<HomeRoute>() == true
-                            is ExploreRoute -> currentDest?.hasRoute<ExploreRoute>() == true
                             is LibraryRoute -> currentDest?.hasRoute<LibraryRoute>() == true
                             is ProfileRoute -> currentDest?.hasRoute<ProfileRoute>() == true
                             else -> false
@@ -297,8 +320,8 @@ private fun HampVidAppShell(widthSizeClass: WindowWidthSizeClass) {
                 ) {
                     composable<HomeRoute> {
                         val vm: HomeViewModel = viewModel(
-                            factory = hampVidViewModelFactory { app ->
-                                HomeViewModel(app.youTubeRepository, app.libraryRepository)
+                            factory = hampVidViewModelFactory { appInstance ->
+                                HomeViewModel(appInstance.youTubeRepository, appInstance.libraryRepository)
                             }
                         )
                         HomeScreen(
@@ -313,22 +336,22 @@ private fun HampVidAppShell(widthSizeClass: WindowWidthSizeClass) {
                                     )
                                 )
                             },
-                            onOpenHistoryItem = { id, title, channel, thumb ->
-                                navController.navigate(
-                                    PlayerRoute(videoId = id, title = title, channel = channel, thumbnail = thumb)
-                                )
+                            onOpenSearch = {
+                                navController.navigate(SearchRoute) {
+                                    launchSingleTop = true
+                                }
                             },
                             reselectToken = homeReselectToken
                         )
                     }
 
-                    composable<ExploreRoute> {
-                        val vm: ExploreViewModel = viewModel(
-                            factory = hampVidViewModelFactory { app ->
-                                ExploreViewModel(app.youTubeRepository, app.libraryRepository)
+                    composable<SearchRoute> {
+                        val vm: SearchViewModel = viewModel(
+                            factory = hampVidViewModelFactory { appInstance ->
+                                SearchViewModel(appInstance.youTubeRepository, appInstance.libraryRepository)
                             }
                         )
-                        ExploreScreen(
+                        SearchScreen(
                             viewModel = vm,
                             onOpenVideo = { video ->
                                 navController.navigate(
@@ -340,18 +363,18 @@ private fun HampVidAppShell(widthSizeClass: WindowWidthSizeClass) {
                                     )
                                 )
                             },
-                            reselectToken = exploreReselectToken
+                            onBack = { navController.popBackStack() }
                         )
                     }
 
                     composable<LibraryRoute> { entry ->
                         val args = entry.toRoute<LibraryRoute>()
                         val vm: LibraryViewModel = viewModel(
-                            factory = hampVidViewModelFactory { app ->
+                            factory = hampVidViewModelFactory { appInstance ->
                                 LibraryViewModel(
-                                    libraryRepository = app.libraryRepository,
-                                    downloadRepository = app.downloadRepository,
-                                    youTubeSyncRepository = app.youTubeSyncRepository,
+                                    libraryRepository = appInstance.libraryRepository,
+                                    downloadRepository = appInstance.downloadRepository,
+                                    youTubeSyncRepository = appInstance.youTubeSyncRepository,
                                     initialTab = pendingLibraryTabKey ?: args.initialTab
                                 )
                             }
@@ -401,47 +424,75 @@ private fun HampVidAppShell(widthSizeClass: WindowWidthSizeClass) {
                         ProfileScreen(
                             viewModel = vm,
                             cloudSyncError = cloudSyncError,
-                            onOpenSettings = { navController.navigate(SettingsRoute) },
+                            onOpenSettings = { navController.navigate(SettingsGraph) },
                             onOpenLibraryTab = { tabKey -> openLibraryTab(tabKey) }
                         )
                     }
 
-                    composable<SettingsRoute> {
-                        val vm: ProfileSettingsViewModel = viewModel(
-                            factory = hampVidViewModelFactory { appInstance ->
-                                ProfileSettingsViewModel(
-                                    libraryRepository = appInstance.libraryRepository,
-                                    downloadRepository = appInstance.downloadRepository,
-                                    youTubeSyncRepository = appInstance.youTubeSyncRepository,
-                                    playbackPreferences = appInstance.playbackPreferences
-                                )
-                            }
-                        )
-                        SettingsScreen(
-                            viewModel = vm,
-                            onBack = { navController.popBackStack() }
-                        )
+                    navigation<SettingsGraph>(startDestination = SettingsRoute) {
+                        composable<SettingsRoute> { entry ->
+                            val vm = sharedSettingsViewModel(entry)
+                            SettingsScreen(
+                                viewModel = vm,
+                                onBack = { navController.popBackStack() },
+                                onOpenAccount = { navController.navigate(SettingsAccountRoute) },
+                                onOpenPlayback = { navController.navigate(SettingsPlaybackRoute) },
+                                onOpenStorage = { navController.navigate(SettingsStorageRoute) },
+                                onOpenSubscriptions = { navController.navigate(SettingsSubscriptionsRoute) },
+                                onOpenAbout = { navController.navigate(SettingsAboutRoute) }
+                            )
+                        }
+                        composable<SettingsAccountRoute> { entry ->
+                            SettingsAccountScreen(
+                                viewModel = sharedSettingsViewModel(entry),
+                                onBack = { navController.popBackStack() }
+                            )
+                        }
+                        composable<SettingsPlaybackRoute> { entry ->
+                            SettingsPlaybackScreen(
+                                viewModel = sharedSettingsViewModel(entry),
+                                onBack = { navController.popBackStack() }
+                            )
+                        }
+                        composable<SettingsStorageRoute> { entry ->
+                            SettingsStorageScreen(
+                                viewModel = sharedSettingsViewModel(entry),
+                                onBack = { navController.popBackStack() }
+                            )
+                        }
+                        composable<SettingsSubscriptionsRoute> { entry ->
+                            SettingsSubscriptionsScreen(
+                                viewModel = sharedSettingsViewModel(entry),
+                                onBack = { navController.popBackStack() }
+                            )
+                        }
+                        composable<SettingsAboutRoute> { entry ->
+                            SettingsAboutScreen(
+                                viewModel = sharedSettingsViewModel(entry),
+                                onBack = { navController.popBackStack() }
+                            )
+                        }
                     }
 
                     composable<PlayerRoute> { entry ->
                         val args = entry.toRoute<PlayerRoute>()
                         val vm: PlayerViewModel = viewModel(
-                            factory = hampVidViewModelFactory { app ->
+                            factory = hampVidViewModelFactory { appInstance ->
                                 PlayerViewModel(
                                     videoId = args.videoId,
                                     initialTitle = args.title,
                                     initialChannel = args.channel,
                                     initialThumbnail = args.thumbnail,
                                     localUri = args.localUri,
-                                    youTubeRepository = app.youTubeRepository,
-                                    libraryRepository = app.libraryRepository,
-                                    downloadRepository = app.downloadRepository,
-                                    youTubeSyncRepository = app.youTubeSyncRepository,
-                                    initialNetworkProfile = NetworkPolicy.currentProfile(app),
+                                    youTubeRepository = appInstance.youTubeRepository,
+                                    libraryRepository = appInstance.libraryRepository,
+                                    downloadRepository = appInstance.downloadRepository,
+                                    youTubeSyncRepository = appInstance.youTubeSyncRepository,
+                                    initialNetworkProfile = NetworkPolicy.currentProfile(appInstance),
                                     initialPlaylistId = args.playlistId,
                                     initialQueueIndex = args.startIndex,
                                     queueOfflineDownloads = args.queueOfflineDownloads,
-                                    playbackPreferences = app.playbackPreferences
+                                    playbackPreferences = appInstance.playbackPreferences
                                 )
                             }
                         )

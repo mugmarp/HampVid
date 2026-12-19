@@ -69,6 +69,9 @@ class ProfileSettingsViewModel(
     val subscriptions: StateFlow<List<SubscriptionEntity>> = libraryRepository.subscriptions
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
+    val storageUsedMB: StateFlow<Double?> = downloadRepository.storageUsedMB
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
+
     fun signInAndAuthorize(
         activity: Activity,
         onResolutionNeeded: (IntentSenderRequest) -> Unit,

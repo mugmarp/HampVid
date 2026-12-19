@@ -56,6 +56,12 @@ internal fun mutedAvatarColor(channelName: String): Color {
     return palette[idx]
 }
 
+private val loadedAvatarUrls: MutableSet<String> = java.util.Collections.synchronizedSet(
+    object : java.util.LinkedHashMap<String, Boolean>(128, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Boolean>?): Boolean = size > 256
+    }.let { java.util.Collections.newSetFromMap(it) }
+)
+
 @Composable
 fun VideoCard(
     video: LiveVideo,
@@ -146,7 +152,10 @@ fun VideoCard(
             verticalAlignment = Alignment.Top
         ) {
             val context = LocalContext.current
-            var avatarLoaded by remember(video.channelAvatar) { mutableStateOf(false) }
+            val alreadyLoaded = remember(video.channelAvatar) {
+                video.channelAvatar.isNotBlank() && loadedAvatarUrls.contains(video.channelAvatar)
+            }
+            var avatarLoaded by remember(video.channelAvatar) { mutableStateOf(alreadyLoaded) }
             Box(
                 modifier = Modifier
                     .size(36.dp)
@@ -163,17 +172,20 @@ fun VideoCard(
                     )
                 }
                 if (video.channelAvatar.isNotBlank()) {
-                    val avatarRequest = remember(video.channelAvatar, context) {
+                    val avatarRequest = remember(video.channelAvatar, context, alreadyLoaded) {
                         ImageRequest.Builder(context)
                             .data(video.channelAvatar)
-                            .crossfade(true)
+                            .crossfade(!alreadyLoaded)
                             .build()
                     }
                     AsyncImage(
                         model = avatarRequest,
                         contentDescription = video.channel,
                         contentScale = ContentScale.Crop,
-                        onSuccess = { avatarLoaded = true },
+                        onSuccess = {
+                            loadedAvatarUrls.add(video.channelAvatar)
+                            avatarLoaded = true
+                        },
                         onError = { avatarLoaded = false },
                         modifier = Modifier.fillMaxSize()
                     )

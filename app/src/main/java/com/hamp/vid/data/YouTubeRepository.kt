@@ -42,10 +42,7 @@ class YouTubeRepository(
             listOf("Gaming", "Documentary", "Nature 4K"),
             listOf("Cooking recipes", "Travel vlog", "Space exploration"),
             listOf("History documentary", "Product design", "Sports highlights"),
-            listOf("Indie music", "Architecture", "Engineering")
-        )
-
-        internal val EXPLORE_TOPIC_POOLS: List<List<String>> = listOf(
+            listOf("Indie music", "Architecture", "Engineering"),
             listOf("Trending documentary", "World travel", "Acoustic session"),
             listOf("Tech review", "Short film", "Wildlife 4K"),
             listOf("Photography tips", "Live concert", "Aviation"),
@@ -135,37 +132,6 @@ class YouTubeRepository(
             fallbackError = firstError
         )
         if (mixResult.items.isNotEmpty() && shouldCacheMix(okCount, HOME_TOPIC_POOLS[poolIdx].size)) {
-            cacheResult(key, mixResult)
-        }
-        return mixResult
-    }
-
-    suspend fun fetchExploreFeed(
-        region: String = InnerTubeConstants.defaultRegion(),
-        forceRefresh: Boolean = false,
-        refreshSeed: Int = 0
-    ): DiscoveryResult {
-        val country = region.uppercase()
-        val safeSeed = refreshSeed.coerceAtLeast(0)
-        val poolIdx = safeSeed % EXPLORE_TOPIC_POOLS.size
-        val key = "explore_feed:$country:$poolIdx"
-        if (!forceRefresh) {
-            cacheMutex.withLock {
-                discoveryCache[key]?.takeIf { it.expiresAt > System.currentTimeMillis() }?.let { return it.result }
-            }
-        }
-
-        val (mixResult, okCount) = fetchTopicMix(
-            queries = EXPLORE_TOPIC_POOLS[poolIdx],
-            country = country,
-            shuffleSeed = if (safeSeed > 0 || forceRefresh) {
-                safeSeed * 47L + (System.currentTimeMillis() / 1_000L)
-            } else {
-                null
-            },
-            fallbackError = null
-        )
-        if (mixResult.items.isNotEmpty() && shouldCacheMix(okCount, EXPLORE_TOPIC_POOLS[poolIdx].size)) {
             cacheResult(key, mixResult)
         }
         return mixResult
@@ -282,7 +248,7 @@ class YouTubeRepository(
 
     private suspend fun cacheResult(key: String, result: DiscoveryResult) {
         cacheMutex.withLock {
-            discoveryCache[key] = CachedDiscovery(System.currentTimeMillis() + 5 * 60_000L, result)
+            discoveryCache[key] = CachedDiscovery(System.currentTimeMillis() + 15 * 60_000L, result)
         }
     }
 }

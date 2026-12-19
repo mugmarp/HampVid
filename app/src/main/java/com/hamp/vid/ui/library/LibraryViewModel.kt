@@ -28,12 +28,12 @@ enum class LibraryTab(val key: String, val label: String) {
     OFFLINE("offline", "Offline");
 
     companion object {
-        fun fromKey(key: String?): LibraryTab = entries.firstOrNull { it.key == key } ?: SAVED
+        fun fromKey(key: String?): LibraryTab = entries.firstOrNull { it.key == key } ?: HISTORY
     }
 }
 
 data class LibraryUiState(
-    val activeTab: LibraryTab = LibraryTab.SAVED,
+    val activeTab: LibraryTab = LibraryTab.HISTORY,
     val selectedPlaylistId: String? = null,
     val createDialogOpen: Boolean = false,
     val playlistNameInput: String = "",

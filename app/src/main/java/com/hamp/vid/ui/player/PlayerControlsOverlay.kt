@@ -804,16 +804,16 @@ internal fun BoxScope.PlayerControlsLayer(
                     }
                 }
 
-                if (isCompactWidth && props.pipSupported) {
+                if (isCompactWidth && props.pipSupported && showNativeVideo) {
                     PlayerControlPill(
                         onClick = props.onEnterPip,
                         testTag = "player_pip_button",
-                        enabled = props.canEnterPipManually && showNativeVideo
+                        enabled = props.canEnterPipManually
                     ) {
                         Icon(
                             imageVector = Icons.Outlined.PictureInPictureAlt,
                             contentDescription = stringResource(R.string.cd_pip_enter),
-                            tint = if (props.canEnterPipManually && showNativeVideo) {
+                            tint = if (props.canEnterPipManually) {
                                 Color.White
                             } else {
                                 Color.White.copy(alpha = 0.4f)
@@ -823,7 +823,7 @@ internal fun BoxScope.PlayerControlsLayer(
                     }
                 }
 
-                if ((!state.offlineOnly || state.queue.size > 1) && (!isCompactWidth || (!showQueuePill && !props.pipSupported))) {
+                if (showNativeVideo && (!state.offlineOnly || state.queue.size > 1) && (!isCompactWidth || (!showQueuePill && !props.pipSupported))) {
                     PlayerControlPill(
                         onClick = props.onToggleAutoplayNext,
                         testTag = "player_autoplay_button"
@@ -849,7 +849,7 @@ internal fun BoxScope.PlayerControlsLayer(
                     }
                 }
 
-                if (!state.offlineOnly) {
+                if (!state.offlineOnly && showNativeVideo) {
                     PlayerControlPill(
                         onClick = props.onOpenCaptions,
                         testTag = "player_captions_button"
@@ -970,7 +970,7 @@ internal fun BoxScope.PlayerControlsLayer(
                                         style = MaterialTheme.typography.titleSmall
                                     )
                                 }
-                            } else {
+                            } else if (state.offlineOnly || state.detailsError == null) {
                                 Button(
                                     onClick = {
                                         if (state.offlineOnly) props.onPlayOnline() else props.onRetryDetails()
@@ -1186,14 +1186,10 @@ internal fun BoxScope.PlayerControlsLayer(
                                 overflow = TextOverflow.Ellipsis
                             )
                         }
-                    } else {
-                        val timeLabel = if (showNativeVideo) {
-                            "${formatPlayerTime(props.displayedPositionMs)} / ${
-                                if (props.durationMs > 0L) formatPlayerTime(props.durationMs) else state.details?.duration ?: "--:--"
-                            }"
-                        } else {
-                            "--:-- / ${state.details?.duration ?: "--:--"}"
-                        }
+                    } else if (showNativeVideo) {
+                        val timeLabel = "${formatPlayerTime(props.displayedPositionMs)} / ${
+                            if (props.durationMs > 0L) formatPlayerTime(props.durationMs) else state.details?.duration ?: "--:--"
+                        }"
                         Row(
                             modifier = Modifier
                                 .weight(1f)
@@ -1218,62 +1214,60 @@ internal fun BoxScope.PlayerControlsLayer(
                                 )
                             }
                         }
+                    } else {
+                        Spacer(modifier = Modifier.weight(1f))
                     }
 
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        PlayerControlPill(
-                            onClick = props.onOpenSpeed,
-                            testTag = "player_speed_button",
-                            enabled = showNativeVideo
-                        ) {
-                            val speedLabel = if (state.playbackSpeed % 1f == 0f) {
-                                "${state.playbackSpeed.toInt()}×"
-                            } else {
-                                "${state.playbackSpeed}×"
-                            }
-                            Text(
-                                text = speedLabel,
-                                color = if (showNativeVideo) Color.White else Color.White.copy(alpha = 0.4f),
-                                style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
-                                fontWeight = FontWeight.Bold,
-                                maxLines = 1,
-                                softWrap = false
-                            )
-                        }
-
-                        PlayerControlPill(
-                            onClick = props.onToggleAspectRatio,
-                            testTag = "player_aspect_button",
-                            enabled = showNativeVideo
-                        ) {
-                            Icon(
-                                imageVector = Icons.Outlined.AspectRatio,
-                                contentDescription = "Toggle aspect ratio",
-                                tint = when {
-                                    !showNativeVideo -> Color.White.copy(alpha = 0.4f)
-                                    state.fillScreen -> MaterialTheme.colorScheme.primary
-                                    else -> Color.White
-                                },
-                                modifier = Modifier.size(16.dp)
-                            )
-                        }
-
-                        if (!isCompactWidth && props.pipSupported) {
+                        if (showNativeVideo) {
                             PlayerControlPill(
-                                onClick = props.onEnterPip,
-                                testTag = "player_pip_button",
-                                enabled = props.canEnterPipManually && showNativeVideo
+                                onClick = props.onOpenSpeed,
+                                testTag = "player_speed_button"
+                            ) {
+                                val speedLabel = if (state.playbackSpeed % 1f == 0f) {
+                                    "${state.playbackSpeed.toInt()}×"
+                                } else {
+                                    "${state.playbackSpeed}×"
+                                }
+                                Text(
+                                    text = speedLabel,
+                                    color = Color.White,
+                                    style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
+                            }
+
+                            PlayerControlPill(
+                                onClick = props.onToggleAspectRatio,
+                                testTag = "player_aspect_button"
                             ) {
                                 Icon(
-                                    imageVector = Icons.Outlined.PictureInPictureAlt,
-                                    contentDescription = stringResource(R.string.cd_pip_enter),
-                                    tint = if (props.canEnterPipManually && showNativeVideo) {
-                                        Color.White
-                                    } else {
-                                        Color.White.copy(alpha = 0.4f)
-                                    },
+                                    imageVector = Icons.Outlined.AspectRatio,
+                                    contentDescription = "Toggle aspect ratio",
+                                    tint = if (state.fillScreen) MaterialTheme.colorScheme.primary else Color.White,
                                     modifier = Modifier.size(16.dp)
                                 )
+                            }
+
+                            if (!isCompactWidth && props.pipSupported) {
+                                PlayerControlPill(
+                                    onClick = props.onEnterPip,
+                                    testTag = "player_pip_button",
+                                    enabled = props.canEnterPipManually
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.PictureInPictureAlt,
+                                        contentDescription = stringResource(R.string.cd_pip_enter),
+                                        tint = if (props.canEnterPipManually) {
+                                            Color.White
+                                        } else {
+                                            Color.White.copy(alpha = 0.4f)
+                                        },
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                }
                             }
                         }
 

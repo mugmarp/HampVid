@@ -438,7 +438,7 @@ class PlayerViewModel(
             }
         }
         startHistoryLookup(activeVideoId)
-        if (!initialTitle.isNullOrBlank()) {
+        if (activeOfflineOnly && !initialTitle.isNullOrBlank()) {
             viewModelScope.launch {
                 libraryRepository.recordHistory(
                     activeVideoId,
@@ -876,7 +876,7 @@ class PlayerViewModel(
             target.title != "Loading video…" &&
             target.title != "Offline Video" &&
             !target.title.startsWith("Video ")
-        if (hasResolvedTitle) {
+        if (nextOfflineOnly && hasResolvedTitle) {
             viewModelScope.launch {
                 libraryRepository.recordHistory(
                     targetId,

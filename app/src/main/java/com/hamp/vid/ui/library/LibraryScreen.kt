@@ -176,8 +176,13 @@ fun LibraryScreen(
         viewModel.selectPlaylist(null)
     }
 
+    var lastScrollKey by rememberSaveable { mutableStateOf("${state.activeTab.key}:${selectedPlaylist?.id.orEmpty()}") }
     LaunchedEffect(state.activeTab, selectedPlaylist?.id) {
-        listState.scrollToItem(0)
+        val currentKey = "${state.activeTab.key}:${selectedPlaylist?.id.orEmpty()}"
+        if (currentKey != lastScrollKey) {
+            lastScrollKey = currentKey
+            listState.scrollToItem(0)
+        }
     }
     LaunchedEffect(reselectToken) {
         if (reselectToken > 0L) {

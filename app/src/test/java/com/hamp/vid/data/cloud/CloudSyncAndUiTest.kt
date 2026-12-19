@@ -181,7 +181,7 @@ class CloudSyncAndUiTest {
             }
             composeRule.onNodeWithTag("profile_google_signin_button").performScrollTo().assertIsDisplayed()
             composeRule.onNodeWithText("Sign in with Google").assertIsDisplayed()
-            composeRule.onNodeWithText("Local Private Profile").assertIsDisplayed()
+            composeRule.onNodeWithText("Local Library").assertIsDisplayed()
         } finally {
             db.close()
         }
@@ -207,20 +207,58 @@ class CloudSyncAndUiTest {
                 HampVidTheme {
                     SettingsScreen(
                         viewModel = vm,
-                        onBack = {}
+                        onBack = {},
+                        onOpenAccount = {},
+                        onOpenPlayback = {},
+                        onOpenStorage = {},
+                        onOpenSubscriptions = {},
+                        onOpenAbout = {}
                     )
                 }
             }
-            composeRule.onNode(hasScrollAction()).performScrollToNode(hasTestTag("settings_background_playback_switch"))
+            composeRule.onNodeWithTag("settings_category_account").assertIsDisplayed()
+            composeRule.onNodeWithTag("settings_category_playback").assertIsDisplayed()
+            composeRule.onNodeWithTag("settings_category_storage").assertIsDisplayed()
+            composeRule.onNode(hasScrollAction()).performScrollToNode(hasTestTag("settings_category_subscriptions"))
+            composeRule.onNodeWithTag("settings_category_subscriptions").assertIsDisplayed()
+            composeRule.onNode(hasScrollAction()).performScrollToNode(hasTestTag("settings_category_about"))
+            composeRule.onNodeWithTag("settings_category_about").assertIsDisplayed()
+        } finally {
+            db.close()
+        }
+    }
+
+    @Test
+    fun `Settings sub-screens display playback toggles and storage controls`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val db = Room.inMemoryDatabaseBuilder(context, HampVidDatabase::class.java)
+            .allowMainThreadQueries()
+            .build()
+        try {
+            val libraryRepo = LibraryRepository(db.hampVidDao())
+            val innerTube = InnerTubeClient()
+            val ytRepo = YouTubeRepository(innerTube, AndroidBotGuardPoTokenProvider(context, innerTube.httpClient))
+            val downloadRepo = DownloadRepository(context, ytRepo)
+            val api = YouTubeAccountApi(OkHttpClient())
+            val authManager = GoogleAuthManager(context, api)
+            val syncRepo = YouTubeSyncRepository(authManager, api, libraryRepo)
+            val vm = ProfileSettingsViewModel(libraryRepo, downloadRepo, syncRepo)
+
+            val showStorage = androidx.compose.runtime.mutableStateOf(false)
+            composeRule.setContent {
+                HampVidTheme {
+                    if (showStorage.value) {
+                        com.hamp.vid.ui.settings.SettingsStorageScreen(viewModel = vm, onBack = {})
+                    } else {
+                        com.hamp.vid.ui.settings.SettingsPlaybackScreen(viewModel = vm, onBack = {})
+                    }
+                }
+            }
             composeRule.onNodeWithTag("settings_background_playback_switch").assertIsDisplayed()
-            composeRule.onNode(hasScrollAction()).performScrollToNode(hasTestTag("settings_pip_switch"))
             composeRule.onNodeWithTag("settings_pip_switch").assertIsDisplayed()
-            composeRule.onNode(hasScrollAction()).performScrollToNode(hasTestTag("settings_subscriptions_row"))
-            composeRule.onNodeWithTag("settings_subscriptions_row").assertIsDisplayed()
-            composeRule.onNode(hasScrollAction()).performScrollToNode(hasTestTag("settings_clear_all_row"))
+            composeRule.runOnUiThread { showStorage.value = true }
+            composeRule.onNodeWithTag("settings_clear_history_row").assertIsDisplayed()
             composeRule.onNodeWithTag("settings_clear_all_row").assertIsDisplayed()
-            composeRule.onNode(hasScrollAction()).performScrollToNode(hasText("On this device"))
-            composeRule.onNodeWithText("On this device").assertIsDisplayed()
         } finally {
             db.close()
         }

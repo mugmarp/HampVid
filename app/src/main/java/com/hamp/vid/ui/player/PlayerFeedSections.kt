@@ -56,7 +56,10 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import com.hamp.vid.domain.LiveVideo
 import com.hamp.vid.domain.MediaSelection
 import com.hamp.vid.ui.components.mutedAvatarColor
@@ -111,7 +114,8 @@ internal fun VideoInfoBlock(
                         listOfNotNull(viewsLabel, ageLabel).joinToString(" · ").ifEmpty { "YouTube video" }
                     }
                     state.detailsLoading -> "Loading video details…"
-                    else -> "Video details unavailable"
+                    state.detailsError != null -> "Stream unavailable"
+                    else -> "YouTube video"
                 }
                 Text(
                     text = subtitle,
@@ -625,11 +629,35 @@ internal fun LazyListScope.playerFeedDetailsItems(
                         }
                     }
                     Spacer(modifier = Modifier.height(4.dp))
+                    var commentExpanded by remember(comment.id) { mutableStateOf(false) }
+                    var commentOverflows by remember(comment.id) { mutableStateOf(false) }
                     Text(
                         text = comment.text,
                         style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = if (commentExpanded) Int.MAX_VALUE else 4,
+                        overflow = TextOverflow.Ellipsis,
+                        onTextLayout = { result ->
+                            if (!commentExpanded) {
+                                commentOverflows = result.hasVisualOverflow
+                            }
+                        }
                     )
+                    if (commentOverflows || commentExpanded) {
+                        Box(
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .clickable(role = Role.Button) { commentExpanded = !commentExpanded },
+                            contentAlignment = Alignment.CenterStart
+                        ) {
+                            Text(
+                                text = if (commentExpanded) "Show less" else "Read more",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                    }
                     if (comment.likes > 0) {
                         Spacer(modifier = Modifier.height(6.dp))
                         Text(

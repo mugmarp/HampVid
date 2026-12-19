@@ -1,7 +1,6 @@
 <resources>
     <string name="app_name">HampVid</string>
     <string name="tab_home">Home</string>
-    <string name="tab_explore">Explore</string>
     <string name="tab_library">Library</string>
     <string name="tab_profile">Profile</string>
 
@@ -12,7 +11,6 @@
     <string name="cd_back">Back</string>
     <string name="cd_close">Close</string>
 
-    <string name="home_recent_heading">Recently watched on this device</string>
     <string name="home_discovery_banner">Fresh mix · pull down to refresh</string>
     <string name="home_loading_videos">Loading videos…</string>
     <string name="home_error_title">Videos couldn’t be loaded</string>
@@ -20,16 +18,19 @@
     <string name="home_empty_detail">No videos are available for this category right now.</string>
     <string name="action_try_again">Try again</string>
 
-    <string name="explore_search_placeholder">Search videos, channels…</string>
-    <string name="explore_searching">Searching videos…</string>
-    <string name="explore_browse_categories">Browse categories</string>
-    <string name="explore_discover_videos">Discover videos</string>
-    <string name="explore_loading_recommendations">Loading recommendations…</string>
-    <string name="explore_no_recommendations">No recommendations were returned.</string>
+    <string name="search_placeholder">Search videos, channels…</string>
+    <string name="search_loading">Searching videos…</string>
+    <string name="search_quick_topics">Topics</string>
+    <string name="search_empty_title">No results</string>
+    <string name="search_empty_detail">Try another keyword or topic.</string>
 
     <string name="profile_title_anonymous">Your HampVid</string>
-    <string name="profile_subtitle_anonymous">On this device · no sign-in required.</string>
     <string name="settings_title">Settings</string>
+    <string name="settings_account_title">Account &amp; Sync</string>
+    <string name="settings_playback_title">Playback</string>
+    <string name="settings_storage_title">Storage &amp; History</string>
+    <string name="settings_subscriptions_title">Subscriptions</string>
+    <string name="settings_about_title">Privacy &amp; About</string>
 
     <string name="cd_pip_enter">Picture-in-Picture</string>
     <string name="pip_action_play">Play</string>

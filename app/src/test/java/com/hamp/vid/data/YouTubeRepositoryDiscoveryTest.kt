@@ -23,13 +23,13 @@ class YouTubeRepositoryDiscoveryTest {
     )
 
     @Test
-    fun `home and explore topic pools are distinct`() {
-        assertTrue(YouTubeRepository.HOME_TOPIC_POOLS.size >= 3)
-        assertTrue(YouTubeRepository.EXPLORE_TOPIC_POOLS.size >= 3)
-        assertNotEquals(
-            YouTubeRepository.HOME_TOPIC_POOLS.first(),
-            YouTubeRepository.EXPLORE_TOPIC_POOLS.first()
+    fun `home topic pools cover diverse distinct topics`() {
+        assertTrue(YouTubeRepository.HOME_TOPIC_POOLS.size >= 8)
+        assertEquals(
+            YouTubeRepository.HOME_TOPIC_POOLS.size,
+            YouTubeRepository.HOME_TOPIC_POOLS.toSet().size
         )
+        assertTrue(YouTubeRepository.HOME_TOPIC_POOLS.all { it.size >= 3 })
     }
 
     @Test

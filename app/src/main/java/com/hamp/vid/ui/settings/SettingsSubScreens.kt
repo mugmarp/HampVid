@@ -1,0 +1,516 @@
+package com.hamp.vid.ui.settings
+
+import android.Manifest
+import android.app.Activity
+import android.content.Context
+import android.content.ContextWrapper
+import android.content.pm.PackageManager
+import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Logout
+import androidx.compose.material.icons.outlined.AccountCircle
+import androidx.compose.material.icons.outlined.CloudDownload
+import androidx.compose.material.icons.outlined.DeleteOutline
+import androidx.compose.material.icons.outlined.Headphones
+import androidx.compose.material.icons.outlined.History
+import androidx.compose.material.icons.outlined.Info
+import androidx.compose.material.icons.outlined.PeopleOutline
+import androidx.compose.material.icons.outlined.PhoneAndroid
+import androidx.compose.material.icons.outlined.PictureInPictureAlt
+import androidx.compose.material.icons.outlined.PlayCircle
+import androidx.compose.material.icons.outlined.Security
+import androidx.compose.material.icons.outlined.Sync
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.platform.testTag
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.hamp.vid.BuildConfig
+import com.hamp.vid.R
+import com.hamp.vid.data.db.SubscriptionEntity
+import com.hamp.vid.ui.profile.ClearAllDataState
+import com.hamp.vid.ui.profile.ProfileSettingsViewModel
+import com.hamp.vid.ui.profile.SubscriptionRow
+import com.hamp.vid.ui.theme.HampVidColors
+import java.util.Locale
+
+@Composable
+fun SettingsAccountScreen(
+    viewModel: ProfileSettingsViewModel,
+    onBack: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val authState by viewModel.authState.collectAsStateWithLifecycle()
+    val context = LocalContext.current
+    val activity = remember(context) { context.findActivity() }
+    val authLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartIntentSenderForResult()
+    ) { result ->
+        viewModel.handleAuthorizationResult(result.data, result.resultCode)
+    }
+    val legacySignInLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        viewModel.handleLegacyGoogleSignInResult(activity, result.resultCode, result.data) { req ->
+            authLauncher.launch(req)
+        }
+    }
+    var confirmSignOut by remember { mutableStateOf(false) }
+
+    SettingsSubScreenScaffold(
+        title = stringResource(R.string.settings_account_title),
+        onBack = onBack,
+        backButtonTestTag = "settings_account_back_button",
+        modifier = modifier
+    ) {
+        item(key = "account_actions") {
+            SettingsSection {
+                SettingsRow(
+                    icon = Icons.Outlined.AccountCircle,
+                    label = if (authState.isSignedIn) (authState.displayName ?: "Google account") else "Local library only",
+                    detail = when {
+                        authState.hasYouTubeScope -> authState.email ?: "Cloud backup & YouTube sync active"
+                        authState.isCloudSynced -> authState.email ?: "Cloud backup active"
+                        authState.isSignedIn -> authState.email ?: "YouTube permission needed"
+                        else -> "Sign in for backup & YouTube sync"
+                    }
+                )
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant, thickness = 0.5.dp)
+                if (!authState.isSignedIn) {
+                    SettingsRow(
+                        icon = Icons.Outlined.AccountCircle,
+                        label = if (authState.isAuthorizing) "Connecting…" else "Sign in with Google",
+                        onClick = if (!authState.isAuthorizing && activity != null) {
+                            {
+                                viewModel.signInAndAuthorize(
+                                    activity = activity,
+                                    onResolutionNeeded = { req -> authLauncher.launch(req) },
+                                    onLegacySignInNeeded = { intent -> legacySignInLauncher.launch(intent) }
+                                )
+                            }
+                        } else null,
+                        testTag = "settings_google_signin_row"
+                    )
+                } else {
+                    if (!authState.hasYouTubeScope) {
+                        SettingsRow(
+                            icon = Icons.Outlined.Sync,
+                            label = if (authState.isAuthorizing) "Authorizing…" else "Authorize YouTube",
+                            detail = "Sync subscriptions and playlists",
+                            onClick = if (!authState.isAuthorizing && activity != null) {
+                                {
+                                    viewModel.authorizeYouTube(activity) { req ->
+                                        authLauncher.launch(req)
+                                    }
+                                }
+                            } else null,
+                            testTag = "settings_authorize_youtube_row"
+                        )
+                    } else {
+                        SettingsRow(
+                            icon = Icons.Outlined.Sync,
+                            label = if (authState.isSyncing) "Syncing…" else "Sync now",
+                            detail = authState.statusMessage ?: "Refresh subscriptions & playlists",
+                            onClick = if (!authState.isSyncing) ({ viewModel.syncNow() }) else null,
+                            testTag = "settings_sync_youtube_row"
+                        )
+                    }
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant, thickness = 0.5.dp)
+                    SettingsRow(
+                        icon = Icons.AutoMirrored.Filled.Logout,
+                        label = "Sign out",
+                        detail = "Keep local playlists and history",
+                        onClick = { confirmSignOut = true },
+                        destructive = true,
+                        testTag = "settings_sign_out_row"
+                    )
+                }
+            }
+        }
+        authState.errorMessage?.let { err ->
+            item(key = "account_error") {
+                Text(
+                    text = err,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = HampVidColors.Destructive,
+                    modifier = Modifier.padding(horizontal = 4.dp)
+                )
+            }
+        }
+    }
+
+    if (confirmSignOut) {
+        AlertDialog(
+            onDismissRequest = { confirmSignOut = false },
+            containerColor = MaterialTheme.colorScheme.surface,
+            title = { Text("Sign out of Google?") },
+            text = { Text("Synced YouTube data will be cleared from cache. Local playlists and history stay on this device.") },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        viewModel.signOut()
+                        confirmSignOut = false
+                    }
+                ) {
+                    Text("Sign out", color = HampVidColors.Destructive)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmSignOut = false }) { Text("Cancel") }
+            }
+        )
+    }
+}
+
+@Composable
+fun SettingsPlaybackScreen(
+    viewModel: ProfileSettingsViewModel,
+    onBack: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val autoplayNextEnabled by viewModel.autoplayNextEnabled.collectAsStateWithLifecycle()
+    val backgroundPlaybackEnabled by viewModel.backgroundPlaybackEnabled.collectAsStateWithLifecycle()
+    val autoEnterPipEnabled by viewModel.autoEnterPipEnabled.collectAsStateWithLifecycle()
+    val context = LocalContext.current
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { /* Background playback still functions without notification permission */ }
+
+    SettingsSubScreenScaffold(
+        title = stringResource(R.string.settings_playback_title),
+        onBack = onBack,
+        backButtonTestTag = "settings_playback_back_button",
+        modifier = modifier
+    ) {
+        item(key = "playback_toggles") {
+            SettingsSection {
+                SettingsToggleRow(
+                    icon = Icons.Outlined.PlayCircle,
+                    label = "Autoplay next video",
+                    detail = "5-second countdown after a video ends",
+                    checked = autoplayNextEnabled,
+                    onCheckedChange = { viewModel.setAutoplayNext(it) },
+                    testTag = "settings_autoplay_switch"
+                )
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant, thickness = 0.5.dp)
+                SettingsToggleRow(
+                    icon = Icons.Outlined.Headphones,
+                    label = "Background playback",
+                    detail = "Keep audio playing when switching apps",
+                    checked = backgroundPlaybackEnabled,
+                    onCheckedChange = { enabled ->
+                        viewModel.setBackgroundPlayback(enabled)
+                        if (enabled && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                            val granted = ContextCompat.checkSelfPermission(
+                                context,
+                                Manifest.permission.POST_NOTIFICATIONS
+                            ) == PackageManager.PERMISSION_GRANTED
+                            if (!granted) {
+                                notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                            }
+                        }
+                    },
+                    testTag = "settings_background_playback_switch"
+                )
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant, thickness = 0.5.dp)
+                SettingsToggleRow(
+                    icon = Icons.Outlined.PictureInPictureAlt,
+                    label = "Picture-in-Picture",
+                    detail = "Floating window when leaving the app",
+                    checked = autoEnterPipEnabled,
+                    onCheckedChange = { viewModel.setAutoEnterPip(it) },
+                    testTag = "settings_pip_switch"
+                )
+            }
+        }
+    }
+}
+
+@Composable
+fun SettingsStorageScreen(
+    viewModel: ProfileSettingsViewModel,
+    onBack: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val history by viewModel.history.collectAsStateWithLifecycle()
+    val storageUsedMB by viewModel.storageUsedMB.collectAsStateWithLifecycle()
+    val clearAllState by viewModel.clearAllState.collectAsStateWithLifecycle()
+
+    var confirmClearHistory by remember { mutableStateOf(false) }
+    var confirmClearAll by remember { mutableStateOf(false) }
+
+    SettingsSubScreenScaffold(
+        title = stringResource(R.string.settings_storage_title),
+        onBack = onBack,
+        backButtonTestTag = "settings_storage_back_button",
+        modifier = modifier
+    ) {
+        item(key = "storage_usage") {
+            SettingsSection(title = "STORAGE") {
+                SettingsRow(
+                    icon = Icons.Outlined.CloudDownload,
+                    label = "Offline downloads",
+                    value = storageUsedMB?.let { String.format(Locale.US, "%.1f MB", it) } ?: "0.0 MB",
+                    detail = "Saved files on this device"
+                )
+            }
+        }
+        item(key = "storage_actions") {
+            SettingsSection(title = "MANAGE DATA") {
+                SettingsRow(
+                    icon = Icons.Outlined.History,
+                    label = "Clear watch history",
+                    value = history.size.toString(),
+                    detail = "Keeps saved videos and playlists",
+                    onClick = if (history.isNotEmpty()) ({ confirmClearHistory = true }) else null,
+                    dimmed = history.isEmpty(),
+                    testTag = "settings_clear_history_row"
+                )
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant, thickness = 0.5.dp)
+                SettingsRow(
+                    icon = Icons.Outlined.DeleteOutline,
+                    label = "Clear all HampVid data",
+                    detail = "Deletes likes, saves, playlists, history & files",
+                    onClick = { confirmClearAll = true },
+                    destructive = true,
+                    testTag = "settings_clear_all_row"
+                )
+            }
+        }
+    }
+
+    if (confirmClearHistory) {
+        AlertDialog(
+            onDismissRequest = { confirmClearHistory = false },
+            containerColor = MaterialTheme.colorScheme.surface,
+            title = { Text("Clear watch history?") },
+            text = { Text("Removes recent history from this device. Saved videos, playlists, and subscriptions remain.") },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        viewModel.clearHistory()
+                        confirmClearHistory = false
+                    }
+                ) {
+                    Text("Clear history", color = HampVidColors.Destructive)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmClearHistory = false }) { Text("Cancel") }
+            }
+        )
+    }
+
+    if (confirmClearAll) {
+        AlertDialog(
+            onDismissRequest = { confirmClearAll = false },
+            containerColor = MaterialTheme.colorScheme.surface,
+            title = { Text("Clear all HampVid data?") },
+            text = { Text("Permanently removes likes, saves, playlists, watch history, subscriptions, and downloads (plus Cloud Backup when signed in).") },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        viewModel.clearAllLocalData(localOnlyFallback = false)
+                        confirmClearAll = false
+                    }
+                ) {
+                    Text("Clear all data", color = HampVidColors.Destructive)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmClearAll = false }) { Text("Cancel") }
+            }
+        )
+    }
+
+    val cloudDeleteFailure = clearAllState as? ClearAllDataState.CloudDeleteFailed
+    if (cloudDeleteFailure != null) {
+        AlertDialog(
+            onDismissRequest = { viewModel.dismissClearAllFailure() },
+            containerColor = MaterialTheme.colorScheme.surface,
+            title = { Text("Could not delete Cloud Backup") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text("Cloud Backup could not be reached (${cloudDeleteFailure.message}). Sign-out was paused so your remote backup is not orphaned.")
+                    Text(
+                        "Retry when back online, or clear this device locally only.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            },
+            confirmButton = {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    TextButton(
+                        onClick = { viewModel.clearAllLocalData(localOnlyFallback = true) },
+                        modifier = Modifier.testTag("settings_clear_local_only_button")
+                    ) {
+                        Text("Sign out locally", color = HampVidColors.Destructive)
+                    }
+                    TextButton(
+                        onClick = { viewModel.clearAllLocalData(localOnlyFallback = false) },
+                        modifier = Modifier.testTag("settings_retry_cloud_clear_button")
+                    ) {
+                        Text("Retry", color = MaterialTheme.colorScheme.primary)
+                    }
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { viewModel.dismissClearAllFailure() }) { Text("Cancel") }
+            }
+        )
+    }
+}
+
+@Composable
+fun SettingsSubscriptionsScreen(
+    viewModel: ProfileSettingsViewModel,
+    onBack: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val subscriptions by viewModel.subscriptions.collectAsStateWithLifecycle()
+    var unsubscribeTarget by remember { mutableStateOf<SubscriptionEntity?>(null) }
+
+    SettingsSubScreenScaffold(
+        title = stringResource(R.string.settings_subscriptions_title),
+        onBack = onBack,
+        backButtonTestTag = "settings_subscriptions_back_button",
+        modifier = modifier
+    ) {
+        if (subscriptions.isEmpty()) {
+            item(key = "subscriptions_empty") {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 48.dp, horizontal = 24.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.PeopleOutline,
+                        contentDescription = null,
+                        tint = HampVidColors.ForegroundMuted,
+                        modifier = Modifier.size(36.dp)
+                    )
+                    Text(
+                        text = "No subscriptions yet",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = MaterialTheme.colorScheme.onBackground
+                    )
+                    Text(
+                        text = "Subscribe to any channel while watching a video to manage it here.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        textAlign = TextAlign.Center
+                    )
+                }
+            }
+        } else {
+            item(key = "subscriptions_list") {
+                SettingsSection {
+                    subscriptions.forEachIndexed { idx, sub ->
+                        SubscriptionRow(
+                            sub = sub,
+                            actionLabel = "Unsubscribe",
+                            isDestructiveStyle = true,
+                            onAction = { unsubscribeTarget = sub }
+                        )
+                        if (idx < subscriptions.lastIndex) {
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant, thickness = 0.5.dp)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    unsubscribeTarget?.let { target ->
+        AlertDialog(
+            onDismissRequest = { unsubscribeTarget = null },
+            containerColor = MaterialTheme.colorScheme.surface,
+            title = { Text("Unsubscribe") },
+            text = { Text("Unsubscribe from ${target.name}?") },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        viewModel.unsubscribe(target.channelId, target.name)
+                        unsubscribeTarget = null
+                    }
+                ) {
+                    Text("Unsubscribe", color = HampVidColors.Destructive)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { unsubscribeTarget = null }) { Text("Cancel") }
+            }
+        )
+    }
+}
+
+@Composable
+fun SettingsAboutScreen(
+    viewModel: ProfileSettingsViewModel,
+    onBack: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val authState by viewModel.authState.collectAsStateWithLifecycle()
+
+    SettingsSubScreenScaffold(
+        title = stringResource(R.string.settings_about_title),
+        onBack = onBack,
+        backButtonTestTag = "settings_about_back_button",
+        modifier = modifier
+    ) {
+        item(key = "privacy_about_section") {
+            SettingsSection {
+                SettingsRow(
+                    icon = Icons.Outlined.Security,
+                    label = "Privacy",
+                    value = if (authState.isCloudSynced) "Private cloud" else "On-device",
+                    detail = "No account required. Sync runs only if you sign in."
+                )
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant, thickness = 0.5.dp)
+                SettingsRow(
+                    icon = Icons.Outlined.PhoneAndroid,
+                    label = "Local storage",
+                    detail = "Likes, saves, playlists, downloads & history stay on this device."
+                )
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant, thickness = 0.5.dp)
+                SettingsRow(
+                    icon = Icons.Outlined.Info,
+                    label = "Version",
+                    value = BuildConfig.VERSION_NAME
+                )
+            }
+        }
+    }
+}
+
+private tailrec fun Context?.findActivity(): Activity? = when (this) {
+    is Activity -> this
+    is ContextWrapper -> baseContext.findActivity()
+    else -> null
+}
