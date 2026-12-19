@@ -41,30 +41,33 @@ class DownloadRepository(
 
     private val recoveringJobs = ConcurrentHashMap.newKeySet<Int>()
     private val autoRecoveryAttempts = ConcurrentHashMap<Int, Int>()
+    private val failedClientsByJob = ConcurrentHashMap<Int, MutableSet<String>>()
     private val refreshMutex = kotlinx.coroutines.sync.Mutex()
     private var watchdogJob: Job? = null
 
     init {
         scope.launch {
             refreshDownloadsInternal()
-            launch {
-                native.userRetryEvents.collect { jobId ->
-                    autoRecoveryAttempts.remove(jobId)
-                    val item = _downloads.value.firstOrNull { it.id == jobId }
-                        ?: runCatching { native.list().firstOrNull { it.id == jobId } }.getOrNull()
-                    if (item != null && item.status == "needs-source" && recoveringJobs.add(item.id)) {
-                        try {
-                            recoverSourceForJob(item, userInitiated = true)
-                        } finally {
-                            recoveringJobs.remove(item.id)
-                            refreshDownloadsInternal()
-                        }
-                    } else {
-                        refreshDownloadsInternal()
-                    }
-                }
-            }
             native.updates.conflate().collect {
+                refreshDownloadsInternal()
+            }
+        }
+    }
+
+    internal fun handleNotificationRetry(jobId: Int) {
+        autoRecoveryAttempts.remove(jobId)
+        failedClientsByJob.remove(jobId)
+        scope.launch {
+            val item = _downloads.value.firstOrNull { it.id == jobId }
+                ?: runCatching { native.list().firstOrNull { it.id == jobId } }.getOrNull()
+            if (item != null && item.status == "needs-source" && recoveringJobs.add(item.id)) {
+                try {
+                    recoverSourceForJob(item, userInitiated = true)
+                } finally {
+                    recoveringJobs.remove(item.id)
+                    refreshDownloadsInternal()
+                }
+            } else {
                 refreshDownloadsInternal()
             }
         }
@@ -81,12 +84,11 @@ class DownloadRepository(
             _downloads.value = loaded
             _storageUsedMB.value = runCatching { native.storageUsedMB() }.getOrNull()
 
-            // Prune retry counters for removed or completed jobs.
-            val needsSourceIds = loaded.asSequence()
-                .filter { it.status == "needs-source" }
-                .map { it.id }
-                .toSet()
-            autoRecoveryAttempts.keys.removeAll { it !in needsSourceIds }
+            // Prune retry counters and failed-client history ONLY for deleted/completed/cancelled jobs
+            // so a job transitioning needs-source -> queued -> needs-source keeps its retry budget!
+            val trackedJobIds = trackedRetryJobIds(loaded)
+            autoRecoveryAttempts.keys.removeAll { it !in trackedJobIds }
+            failedClientsByJob.keys.removeAll { it !in trackedJobIds }
 
             val hasActiveOrOrphanWatch = loaded.any {
                 it.status in NativeDownloads.ACTIVE_STATUSES
@@ -103,6 +105,11 @@ class DownloadRepository(
         }
 
         items.filter { it.status == "needs-source" }.forEach { item ->
+            parseFailedClientFromError(item.error)?.let { failedClient ->
+                failedClientsByJob.computeIfAbsent(item.id) {
+                    java.util.Collections.synchronizedSet(mutableSetOf())
+                }.add(failedClient)
+            }
             val attempts = autoRecoveryAttempts[item.id] ?: 0
             if (attempts >= MAX_AUTO_RECOVERY_ATTEMPTS) return@forEach
             if (recoveringJobs.add(item.id)) {
@@ -133,11 +140,13 @@ class DownloadRepository(
 
     private suspend fun recoverSourceForJob(item: OfflineDownloadItem, userInitiated: Boolean): Boolean {
         val format = DownloadFormat.fromKey(item.format)
+        val excluded = failedClientsByJob[item.id]?.toSet().orEmpty()
         val details = runCatching {
             youTubeRepository.fetchYouTubeVideo(
                 id = item.videoId,
                 purpose = if (format == DownloadFormat.AUDIO) ResolutionPurpose.DOWNLOAD_AUDIO else ResolutionPurpose.DOWNLOAD_VIDEO,
-                forceRefresh = true
+                forceRefresh = true,
+                excludeClients = excluded
             )
         }.getOrNull() ?: return false
 
@@ -331,6 +340,7 @@ class DownloadRepository(
                 }
                 val item = native.enqueue(json, epoch)
                 autoRecoveryAttempts.remove(item.id)
+                failedClientsByJob.remove(item.id)
                 refreshDownloadsInternal()
                 item
             }
@@ -346,6 +356,7 @@ class DownloadRepository(
             return@withContext
         }
         autoRecoveryAttempts.remove(item.id)
+        failedClientsByJob.remove(item.id)
         try {
             val nextStatus = native.resume(item.id)
             if (nextStatus == "needs-source") {
@@ -399,7 +410,19 @@ class DownloadRepository(
     }
 
     companion object {
-        private const val MAX_AUTO_RECOVERY_ATTEMPTS = 2
+        internal const val MAX_AUTO_RECOVERY_ATTEMPTS = 2
+        private val FAILED_CLIENT_REGEX = Regex("""\bclient\s+([A-Z0-9_]{2,40})\b""")
+
+        internal fun trackedRetryJobIds(items: List<OfflineDownloadItem>): Set<Int> =
+            items.asSequence()
+                .filter { it.status != "completed" && it.status != "cancelled" }
+                .map { it.id }
+                .toSet()
+
+        internal fun parseFailedClientFromError(error: String?): String? {
+            if (error.isNullOrBlank()) return null
+            return FAILED_CLIENT_REGEX.find(error)?.groupValues?.getOrNull(1)
+        }
 
         fun suggestFileName(videoId: String, extension: String): String = when {
             extension == "audio" -> "$videoId.m4a"

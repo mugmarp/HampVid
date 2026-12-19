@@ -86,4 +86,72 @@ class DownloadPhase1Test {
         assertFalse(TransferEngine.isCompatibleMime("audio/mp4", "text/html"))
         assertFalse(TransferEngine.isCompatibleMime("video/mp4", "application/json"))
     }
+
+    @Test
+    fun `trackedRetryJobIds keeps budget across queued and downloading and prunes completed or cancelled`() {
+        fun item(id: Int, status: String) = OfflineDownloadItem(
+            id = id,
+            fileName = "v$id.mp4",
+            videoId = "vid_$id",
+            title = "Title",
+            channel = "Chan",
+            thumbnail = "",
+            duration = null,
+            format = "mp4",
+            mimeType = "video/mp4",
+            status = status,
+            progress = 0f,
+            bytes = 0L,
+            total = -1L,
+            sizeBytes = null,
+            uri = null,
+            error = null,
+            nextRetryAt = 0L,
+            processing = false
+        )
+        val tracked = DownloadRepository.trackedRetryJobIds(
+            listOf(
+                item(1, "needs-source"),
+                item(2, "queued"),
+                item(3, "downloading"),
+                item(4, "failed"),
+                item(5, "completed"),
+                item(6, "cancelled")
+            )
+        )
+        assertEquals(setOf(1, 2, 3, 4), tracked)
+    }
+
+    @Test
+    fun `parseFailedClientFromError extracts YouTube client tag cleanly`() {
+        assertEquals(
+            "ANDROID_VR",
+            DownloadRepository.parseFailedClientFromError(
+                "Media link refused or expired (HTTP 403, video, client ANDROID_VR). Tap Retry to refresh."
+            )
+        )
+        assertEquals(
+            "MWEB",
+            DownloadRepository.parseFailedClientFromError(
+                "Media link refused or expired (HTTP 403, audio, client MWEB). Tap Retry to refresh."
+            )
+        )
+        assertNull(DownloadRepository.parseFailedClientFromError("Connection interrupted."))
+        assertNull(DownloadRepository.parseFailedClientFromError(null))
+    }
+
+    @Test
+    fun `PlayerExtractor selectClientOrder rotates past excluded clients and falls back when all excluded`() {
+        val excludedOne = com.hamp.vid.data.innertube.PlayerExtractor.selectClientOrder(setOf("android_vr"))
+        assertFalse(excludedOne.any { it.clientName == "ANDROID_VR" })
+        assertEquals("MWEB", excludedOne.first().clientName)
+
+        val excludedAll = com.hamp.vid.data.innertube.PlayerExtractor.selectClientOrder(
+            com.hamp.vid.data.innertube.PlayerExtractor.defaultPlayerClientOrder.map { it.clientName }.toSet()
+        )
+        assertEquals(
+            com.hamp.vid.data.innertube.PlayerExtractor.defaultPlayerClientOrder.map { it.clientName },
+            excludedAll.map { it.clientName }
+        )
+    }
 }

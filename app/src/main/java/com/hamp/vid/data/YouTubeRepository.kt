@@ -194,9 +194,10 @@ class YouTubeRepository(
     suspend fun fetchYouTubeVideo(
         id: String,
         purpose: ResolutionPurpose = ResolutionPurpose.PLAYBACK,
-        forceRefresh: Boolean = false
+        forceRefresh: Boolean = false,
+        excludeClients: Set<String> = emptySet()
     ): LiveVideoDetails {
-        if (purpose == ResolutionPurpose.PLAYBACK && !forceRefresh) {
+        if (purpose == ResolutionPurpose.PLAYBACK && !forceRefresh && excludeClients.isEmpty()) {
             val now = System.currentTimeMillis()
             val cached = cacheMutex.withLock {
                 detailsCache[id]?.takeIf { entry ->
@@ -208,7 +209,13 @@ class YouTubeRepository(
             }
             if (cached != null) return cached
         }
-        val details = PlayerExtractor.extractPlayer(innerTube, id, purpose, poTokenProvider)
+        val details = PlayerExtractor.extractPlayer(
+            client = innerTube,
+            videoId = id,
+            purpose = purpose,
+            poTokenProvider = poTokenProvider,
+            excludeClients = excludeClients
+        )
         if (purpose == ResolutionPurpose.PLAYBACK &&
             !details.livestream &&
             details.nativePlaybackCandidates.any { com.hamp.vid.domain.MediaSelection.isFreshRemoteSource(it) }

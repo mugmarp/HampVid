@@ -44,13 +44,31 @@ object PlayerExtractor {
         }
     }
 
+    internal val defaultPlayerClientOrder: List<InnerTubeClientConfig> = listOf(
+        InnerTubeConstants.ANDROID_VR,
+        InnerTubeConstants.MWEB,
+        InnerTubeConstants.TVHTML5,
+        InnerTubeConstants.IOS,
+        InnerTubeConstants.ANDROID,
+        InnerTubeConstants.WEB
+    )
+
+    internal fun selectClientOrder(excludeClients: Set<String>): List<InnerTubeClientConfig> {
+        if (excludeClients.isEmpty()) return defaultPlayerClientOrder
+        val normalized = excludeClients.map { it.trim().uppercase() }.toSet()
+        return defaultPlayerClientOrder
+            .filterNot { it.clientName.uppercase() in normalized }
+            .ifEmpty { defaultPlayerClientOrder }
+    }
+
     suspend fun extractPlayer(
         client: InnerTubeClient,
         videoId: String,
         purpose: ResolutionPurpose = ResolutionPurpose.PLAYBACK,
         poTokenProvider: PoTokenProvider? = null,
         region: String = InnerTubeConstants.defaultRegion(),
-        language: String = InnerTubeConstants.defaultLanguage()
+        language: String = InnerTubeConstants.defaultLanguage(),
+        excludeClients: Set<String> = emptySet()
     ): LiveVideoDetails {
         require(VIDEO_ID_REGEX.matches(videoId)) { "Invalid YouTube video ID format." }
 
@@ -145,14 +163,7 @@ object PlayerExtractor {
                         }
                     }
                 },
-                clientOrder = listOf(
-                    InnerTubeConstants.ANDROID_VR,
-                    InnerTubeConstants.MWEB,
-                    InnerTubeConstants.TVHTML5,
-                    InnerTubeConstants.IOS,
-                    InnerTubeConstants.ANDROID,
-                    InnerTubeConstants.WEB
-                ),
+                clientOrder = selectClientOrder(excludeClients),
                 region = region,
                 awaitVisitorBootstrap = false,
                 awaitVisitorForClient = { it.isWebLike },

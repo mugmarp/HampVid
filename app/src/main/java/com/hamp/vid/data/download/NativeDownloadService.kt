@@ -56,7 +56,7 @@ class NativeDownloadService : JobService() {
                             retry = true
                             break
                         }
-                        notify(params, latestRow, "Waiting to retry", ongoing = true, work = work)
+                        notify(params, latestRow, "Waiting to retry", ongoing = true, work = work, indeterminate = true, actionMode = NotificationActionMode.ACTIVE)
                         if (delay > 0) Thread.sleep(delay)
                         if (work.stopped.get()) {
                             retry = false
@@ -575,7 +575,7 @@ class NativeDownloadService : JobService() {
         ) ?: return
 
         main.post {
-            if (work.stopped.get() || work.osStopped) return@post
+            if (work.stopped.get() || work.osStopped || downloads.isCancelled(row.id)) return@post
             if (ongoing && downloads.running[row.id] !== work) return@post
             dispatchNotification(params, 900000 + row.id, notification, ongoing)
         }
@@ -663,7 +663,11 @@ class DownloadControlReceiver : BroadcastReceiver() {
                     NativeDownloadService.ACTION_CANCEL -> downloads.removeById(id)
                     NativeDownloadService.ACTION_RETRY -> {
                         val next = runCatching { downloads.resume(id) }.getOrNull()
-                        if (next != null) downloads.notifyUserRetry(id)
+                        if (next != null) {
+                            (context.applicationContext as? com.hamp.vid.HampVidApplication)
+                                ?.downloadRepository
+                                ?.handleNotificationRetry(id)
+                        }
                     }
                     else -> downloads.requestPause(id)
                 }

@@ -19,7 +19,6 @@ import android.widget.FrameLayout
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.annotation.OptIn
-import androidx.core.content.ContextCompat
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -671,12 +670,6 @@ fun PlayerScreen(
                         HampVidPlaybackHost.keepAliveInBackground = true
                         attachVideoSurface = false
                         serviceSessionActive = true
-                        runCatching {
-                            ContextCompat.startForegroundService(
-                                context,
-                                Intent(context, HampVidPlaybackService::class.java)
-                            )
-                        }
                     } else {
                         pipDismissedPendingStop = false
                         attachVideoSurface = false

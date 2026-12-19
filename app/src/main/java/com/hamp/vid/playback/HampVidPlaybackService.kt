@@ -228,6 +228,7 @@ object HampVidPlaybackHost {
 
     private var playerListener: Player.Listener? = null
     private var lastCommandFlags: Pair<Boolean, Boolean>? = null
+    private var lastAppliedWakeMode: Int = -1
 
     internal fun setSessionPlayerCallback(callback: ((HampVidSessionPlayer) -> Unit)?) {
         onSessionPlayerUpdated = callback
@@ -375,18 +376,20 @@ object HampVidPlaybackHost {
             .setPrioritizeTimeOverSizeThresholds(true)
             .build()
 
+        val initialWakeMode = if (state?.offlineOnly == true) C.WAKE_MODE_LOCAL else C.WAKE_MODE_NETWORK
         val player = ExoPlayer.Builder(appCtx, renderersFactory)
             .setTrackSelector(selector)
             .setBandwidthMeter(bandwidthMeter)
             .setLoadControl(loadControl)
             .setAudioAttributes(audioAttributes, true)
             .setHandleAudioBecomingNoisy(true)
-            .setWakeMode(if (state?.offlineOnly == true) C.WAKE_MODE_LOCAL else C.WAKE_MODE_NETWORK)
+            .setWakeMode(initialWakeMode)
             .build()
             .apply {
                 setSeekParameters(SeekParameters.DEFAULT)
                 playWhenReady = shouldAutoPlay
             }
+        lastAppliedWakeMode = initialWakeMode
 
         val listener = createPlayerListener(player)
         player.addListener(listener)
@@ -784,9 +787,12 @@ object HampVidPlaybackHost {
                     return@collect
                 }
 
-                // Keep CPU/Wi-Fi wake lock matched to online vs. offline playback
+                // Keep CPU/Wi-Fi wake lock matched to online vs. offline playback (only on change)
                 val desiredWakeMode = if (state.offlineOnly) C.WAKE_MODE_LOCAL else C.WAKE_MODE_NETWORK
-                player.setWakeMode(desiredWakeMode)
+                if (lastAppliedWakeMode != desiredWakeMode) {
+                    player.setWakeMode(desiredWakeMode)
+                    lastAppliedWakeMode = desiredWakeMode
+                }
 
                 // Apply adaptive track parameters dynamically
                 applyTrackSelectorParameters(state)
@@ -1267,6 +1273,7 @@ object HampVidPlaybackHost {
         playerListener = null
         sessionPlayer = null
         loadedSourceSignature = null
+        lastAppliedWakeMode = -1
         _runtimeState.update { it.copy(isPlaying = false, isBuffering = false) }
     }
 }

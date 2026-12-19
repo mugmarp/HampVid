@@ -51,6 +51,7 @@ class NativeDownloads private constructor(private val context: Context) {
     private val missingSince = ConcurrentHashMap<Int, Long>()
     private val locks = ConcurrentHashMap<String, ReentrantLock>()
     private val recovering = ConcurrentHashMap.newKeySet<Int>()
+    private val cancelledJobIds = ConcurrentHashMap.newKeySet<Int>()
     private val publicationExecutor = java.util.concurrent.Executors.newSingleThreadExecutor()
 
     private val _updates = MutableSharedFlow<Unit>(
@@ -60,20 +61,11 @@ class NativeDownloads private constructor(private val context: Context) {
     )
     val updates: SharedFlow<Unit> = _updates.asSharedFlow()
 
-    private val _userRetryEvents = MutableSharedFlow<Int>(
-        replay = 0,
-        extraBufferCapacity = 16,
-        onBufferOverflow = BufferOverflow.DROP_OLDEST
-    )
-    val userRetryEvents: SharedFlow<Int> = _userRetryEvents.asSharedFlow()
-
     internal fun notifyChanged() {
         _updates.tryEmit(Unit)
     }
 
-    internal fun notifyUserRetry(id: Int) {
-        _userRetryEvents.tryEmit(id)
-    }
+    internal fun isCancelled(id: Int): Boolean = cancelledJobIds.contains(id)
 
     internal fun lock(name: String) = locks.getOrPut(name) { ReentrantLock() }
 
@@ -224,6 +216,7 @@ class NativeDownloads private constructor(private val context: Context) {
                 store.rows().also { items ->
                     items.forEach { row ->
                         lock(row.name).withLock {
+                            cancelledJobIds.add(row.id)
                             store.state(row.id, "cancelled")
                             running[row.id]?.stop()
                             scheduler().cancel(schedulerId(row.id))
@@ -362,6 +355,7 @@ class NativeDownloads private constructor(private val context: Context) {
     fun remove(name: String) {
         val row = store.byName(name) ?: return
         lock(name).withLock {
+            cancelledJobIds.add(row.id)
             store.state(row.id, "cancelled")
             running[row.id]?.stop()
             scheduler().cancel(schedulerId(row.id))
