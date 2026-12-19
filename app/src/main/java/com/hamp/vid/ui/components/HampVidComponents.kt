@@ -25,12 +25,16 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -39,13 +43,14 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
+import coil.request.ImageRequest
 import com.hamp.vid.data.db.HistoryEntity
 import com.hamp.vid.domain.LiveVideo
 import com.hamp.vid.domain.MediaSelection
 import com.hamp.vid.ui.theme.HampVidColors
 import kotlin.math.abs
 
-private fun mutedAvatarColor(channelName: String): Color {
+internal fun mutedAvatarColor(channelName: String): Color {
     val palette = HampVidColors.AvatarFallbackPalette
     val idx = abs(channelName.trim().lowercase().hashCode()) % palette.size
     return palette[idx]
@@ -140,6 +145,8 @@ fun VideoCard(
             horizontalArrangement = Arrangement.spacedBy(12.dp),
             verticalAlignment = Alignment.Top
         ) {
+            val context = LocalContext.current
+            var avatarLoaded by remember(video.channelAvatar) { mutableStateOf(false) }
             Box(
                 modifier = Modifier
                     .size(36.dp)
@@ -147,17 +154,27 @@ fun VideoCard(
                     .background(avatarFallbackBg),
                 contentAlignment = Alignment.Center
             ) {
-                Text(
-                    text = channelInitials,
-                    color = HampVidColors.Foreground,
-                    style = MaterialTheme.typography.labelMedium,
-                    fontWeight = FontWeight.SemiBold
-                )
+                if (!avatarLoaded) {
+                    Text(
+                        text = channelInitials,
+                        color = HampVidColors.Foreground,
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
                 if (video.channelAvatar.isNotBlank()) {
+                    val avatarRequest = remember(video.channelAvatar, context) {
+                        ImageRequest.Builder(context)
+                            .data(video.channelAvatar)
+                            .crossfade(true)
+                            .build()
+                    }
                     AsyncImage(
-                        model = video.channelAvatar,
+                        model = avatarRequest,
                         contentDescription = video.channel,
                         contentScale = ContentScale.Crop,
+                        onSuccess = { avatarLoaded = true },
+                        onError = { avatarLoaded = false },
                         modifier = Modifier.fillMaxSize()
                     )
                 }

@@ -474,9 +474,18 @@ object PlayerExtractor {
                     ?.optJSONArray("metadataRows")
                 val bylineText = metaRows?.optJSONObject(0)?.optJSONArray("metadataParts")
                     ?.optJSONObject(0)?.optJSONObject("text")
-                val statsParts = metaRows?.optJSONObject(1)?.optJSONArray("metadataParts")
-                val viewCountObj = statsParts?.optJSONObject(0)?.optJSONObject("text")
-                val publishedObj = statsParts?.optJSONObject(1)?.optJSONObject("text")
+                val statsTexts = buildList {
+                    if (metaRows != null) {
+                        for (rowIdx in 1 until metaRows.length()) {
+                            val parts = metaRows.optJSONObject(rowIdx)?.optJSONArray("metadataParts") ?: continue
+                            for (pIdx in 0 until parts.length()) {
+                                val text = BrowseExtractor.extractText(parts.optJSONObject(pIdx)?.optJSONObject("text"))
+                                if (text.isNotBlank()) add(text)
+                            }
+                        }
+                    }
+                }
+                val (parsedViews, parsedPublished) = MediaSelection.parseLockupStats(statsTexts)
                 val avatarSources = lockupMeta?.optJSONObject("image")
                     ?.optJSONObject("decoratedAvatarViewModel")
                     ?.optJSONObject("avatar")
@@ -493,8 +502,8 @@ object PlayerExtractor {
                     put("videoId", vId)
                     put("title", lockupMeta?.opt("title"))
                     bylineText?.let { put("shortBylineText", it) }
-                    viewCountObj?.let { put("shortViewCountText", it) }
-                    publishedObj?.let { put("publishedTimeText", it) }
+                    parsedViews?.let { put("shortViewCountText", JSONObject().put("simpleText", it)) }
+                    parsedPublished?.let { put("publishedTimeText", JSONObject().put("simpleText", it)) }
                     avatarSources?.let {
                         put(
                             "channelThumbnailSupportedRenderers",

@@ -88,7 +88,11 @@ fun HomeScreen(
     }
     LaunchedEffect(reselectToken) {
         if (reselectToken > 0L) {
-            listState.animateScrollToItem(0)
+            if (listState.firstVisibleItemIndex == 0 && listState.firstVisibleItemScrollOffset == 0) {
+                viewModel.refresh()
+            } else {
+                listState.animateScrollToItem(0)
+            }
         }
     }
     LaunchedEffect(state.isRefreshing, state.refreshError) {

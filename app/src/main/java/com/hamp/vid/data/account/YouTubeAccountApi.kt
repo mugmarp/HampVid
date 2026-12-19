@@ -381,7 +381,7 @@ class YouTubeAccountApi(
                             title = title.ifBlank { "Video $videoId" },
                             channel = channel,
                             thumbnail = extractThumbnail(snippet)
-                                .ifBlank { "https://i.ytimg.com/vi/$videoId/hqdefault.jpg" },
+                                .ifBlank { "https://i.ytimg.com/vi/$videoId/mqdefault.jpg" },
                             position = pos
                         )
                     )
@@ -489,7 +489,7 @@ class YouTubeAccountApi(
             title = snippet?.optString("title")?.takeIf { it.isNotBlank() } ?: "Video $videoId",
             channel = snippet?.optString("videoOwnerChannelTitle").orEmpty(),
             thumbnail = extractThumbnail(snippet)
-                .ifBlank { "https://i.ytimg.com/vi/$videoId/hqdefault.jpg" },
+                .ifBlank { "https://i.ytimg.com/vi/$videoId/mqdefault.jpg" },
             position = snippet?.optLong("position", 0L) ?: 0L
         )
     }

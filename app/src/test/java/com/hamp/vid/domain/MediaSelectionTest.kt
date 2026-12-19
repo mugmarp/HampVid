@@ -1162,11 +1162,21 @@ class MediaSelectionTest {
         assertNull(MediaSelection.formatViewCount("   "))
         assertEquals("816,932 views", MediaSelection.formatViewCount("816,932 views"))
         assertEquals("816,932 views", MediaSelection.formatViewCount("816932"))
+        assertEquals("1,234 views", MediaSelection.formatViewCount("1 234"))
         assertEquals("1 view", MediaSelection.formatViewCount("1"))
         assertEquals("17,404,749 views", MediaSelection.formatViewCount("17404749"))
         assertEquals("17,404,749 views", MediaSelection.formatViewCount("17,404,749"))
         assertEquals("1 view", MediaSelection.formatViewCount("1 view"))
         assertEquals("4.2K watching", MediaSelection.formatViewCount("4.2K watching"))
+    }
+
+    @Test
+    fun `parseLockupStats classifies views and published date regardless of order`() {
+        assertEquals("42K views" to "3 days ago", MediaSelection.parseLockupStats(listOf("42K views", "•", "3 days ago")))
+        assertEquals("4.2K watching" to "Live now", MediaSelection.parseLockupStats(listOf("Live now", "4.2K watching")))
+        assertEquals(null to "Premiered 2 hours ago", MediaSelection.parseLockupStats(listOf("Premiered 2 hours ago")))
+        assertEquals("1.2M views" to null, MediaSelection.parseLockupStats(listOf("1.2M views")))
+        assertEquals(null to null, MediaSelection.parseLockupStats(emptyList()))
     }
 
     @Test

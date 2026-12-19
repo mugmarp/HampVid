@@ -942,7 +942,7 @@ private fun StatPill(
             .heightIn(min = 48.dp)
             .clip(RoundedCornerShape(12.dp))
             .background(MaterialTheme.colorScheme.surface)
-            .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(12.dp))
+            .border(0.5.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(12.dp))
             .clickable(role = Role.Button, onClick = onClick)
             .padding(vertical = 12.dp, horizontal = 4.dp)
             .testTag(testTag),
@@ -1028,13 +1028,13 @@ private fun SubscriptionRow(
                 modifier = Modifier
                     .clip(RoundedCornerShape(14.dp))
                     .background(
-                        if (isDestructiveStyle) MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)
+                        if (isDestructiveStyle) HampVidColors.DestructiveSoftBg
                         else MaterialTheme.colorScheme.surfaceVariant
                     )
                     .border(
-                        1.dp,
-                        if (isDestructiveStyle) MaterialTheme.colorScheme.primary.copy(alpha = 0.3f)
-                        else MaterialTheme.colorScheme.outline,
+                        0.5.dp,
+                        if (isDestructiveStyle) HampVidColors.DestructiveSoftBorder
+                        else MaterialTheme.colorScheme.outlineVariant,
                         RoundedCornerShape(14.dp)
                     )
                     .padding(horizontal = 12.dp, vertical = 6.dp),
@@ -1044,7 +1044,7 @@ private fun SubscriptionRow(
                     text = actionLabel,
                     style = MaterialTheme.typography.labelMedium,
                     fontWeight = FontWeight.SemiBold,
-                    color = if (isDestructiveStyle) MaterialTheme.colorScheme.primary
+                    color = if (isDestructiveStyle) HampVidColors.DestructiveText
                     else MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }

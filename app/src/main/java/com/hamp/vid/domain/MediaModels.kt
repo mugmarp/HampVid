@@ -279,18 +279,42 @@ object MediaSelection {
     )
     private val SHORT_HASHTAG_REGEX = Regex("""(?i)#shorts?\b""")
     private val VIEW_UNIT_REGEX = Regex("""(?i)\b(?:views?|watching)\b""")
+    private val PUBLISHED_HINT_REGEX = Regex("""(?i)\b(?:ago|streamed|premiered|live|scheduled|today|yesterday)\b""")
     private val RAW_DIGITS_REGEX = Regex("""^\d+$""")
+    private val GROUPED_DIGITS_REGEX = Regex("""^\d{1,3}(?:[, ]\d{3})+$""")
 
     fun formatViewCount(raw: String?): String? {
         val trimmed = raw?.trim()?.takeIf { it.isNotBlank() } ?: return null
         if (VIEW_UNIT_REGEX.containsMatchIn(trimmed)) return trimmed
-        val digitsOnly = trimmed.replace(",", "").replace(" ", "")
-        if (RAW_DIGITS_REGEX.matches(digitsOnly) && RAW_DIGITS_REGEX.matches(trimmed)) {
+        if (RAW_DIGITS_REGEX.matches(trimmed) || GROUPED_DIGITS_REGEX.matches(trimmed)) {
+            val digitsOnly = trimmed.replace(",", "").replace(" ", "")
             val count = digitsOnly.toLongOrNull() ?: return "$trimmed views"
             val formatted = java.text.NumberFormat.getIntegerInstance(java.util.Locale.US).format(count)
             return if (count == 1L) "$formatted view" else "$formatted views"
         }
         return "$trimmed views"
+    }
+
+    fun parseLockupStats(rawParts: List<String>): Pair<String?, String?> {
+        val parts = rawParts
+            .map { it.trim().trim('•', '·', ' ') }
+            .filter { it.isNotBlank() }
+        if (parts.isEmpty()) return null to null
+
+        var views: String? = null
+        var published: String? = null
+        for (part in parts) {
+            when {
+                views == null && VIEW_UNIT_REGEX.containsMatchIn(part) -> views = part
+                published == null && PUBLISHED_HINT_REGEX.containsMatchIn(part) -> published = part
+            }
+        }
+        // Fallback when YouTube omits explicit units (e.g. compact live/older lockup rows)
+        if (views == null && published == null) {
+            views = parts.getOrNull(0)
+            published = parts.getOrNull(1)
+        }
+        return views to published
     }
 
     fun formatRelativeWatched(timestampMs: Long, nowMs: Long = System.currentTimeMillis()): String {
@@ -328,18 +352,22 @@ object MediaSelection {
         }
     }
 
-    fun pickBestThumbnailUrl(candidates: List<Pair<String, Int>>): String? {
-        val normalized = candidates.mapNotNull { (url, width) ->
-            normalizeMediaUrl(url)?.let { it to width }
+    fun pickBestThumbnailCandidate(candidates: List<Triple<String, Int, Int>>): Triple<String, Int, Int>? {
+        val normalized = candidates.mapNotNull { (url, width, height) ->
+            normalizeMediaUrl(url)?.let { Triple(it, width, height) }
         }
         if (normalized.isEmpty()) return null
         val withWidth = normalized.filter { it.second > 0 }
         if (withWidth.isNotEmpty()) {
             // Prefer the largest image up to 1280px wide so cards stay sharp without over-fetching 4K stills.
-            return withWidth.filter { it.second in 480..1280 }.maxByOrNull { it.second }?.first
-                ?: withWidth.maxByOrNull { it.second }?.first
+            return withWidth.filter { it.second in 480..1280 }.maxByOrNull { it.second }
+                ?: withWidth.maxByOrNull { it.second }
         }
-        return normalized.last().first
+        return normalized.last()
+    }
+
+    fun pickBestThumbnailUrl(candidates: List<Pair<String, Int>>): String? {
+        return pickBestThumbnailCandidate(candidates.map { Triple(it.first, it.second, 0) })?.first
     }
 
     fun parseStoryboardSpec(spec: String?, durationMs: Long = 0L): StoryboardSpec? {

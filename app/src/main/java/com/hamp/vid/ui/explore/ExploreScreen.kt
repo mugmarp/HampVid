@@ -86,9 +86,17 @@ fun ExploreScreen(
     LaunchedEffect(reselectToken) {
         if (reselectToken > 0L) {
             if (isSearching) {
-                searchListState.animateScrollToItem(0)
+                if (searchListState.firstVisibleItemIndex == 0 && searchListState.firstVisibleItemScrollOffset == 0) {
+                    viewModel.submitSearchNow()
+                } else {
+                    searchListState.animateScrollToItem(0)
+                }
             } else {
-                trendingListState.animateScrollToItem(0)
+                if (trendingListState.firstVisibleItemIndex == 0 && trendingListState.firstVisibleItemScrollOffset == 0) {
+                    viewModel.refreshTrending()
+                } else {
+                    trendingListState.animateScrollToItem(0)
+                }
             }
         }
     }
@@ -201,8 +209,26 @@ fun ExploreScreen(
                     modifier = Modifier
                         .fillMaxSize()
                         .widthIn(max = if (columnCount > 1) 1280.dp else 720.dp),
-                    contentPadding = PaddingValues(top = 12.dp, bottom = 24.dp)
+                    contentPadding = PaddingValues(top = 8.dp, bottom = 24.dp)
                 ) {
+                    item(key = "search_category_chips") {
+                        LazyRow(
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 4.dp),
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            items(viewModel.categories, key = { it }) { category ->
+                                HampVidCategoryChip(
+                                    label = category,
+                                    selected = normalizedQuery.equals(category, ignoreCase = true),
+                                    onClick = {
+                                        focusManager.clearFocus()
+                                        viewModel.searchCategoryNow(category)
+                                    },
+                                    testTag = "explore_search_category_${category.lowercase()}"
+                                )
+                            }
+                        }
+                    }
                     when {
                         state.searchLoading -> {
                             item(key = "search_loading") {

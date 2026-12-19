@@ -130,8 +130,7 @@ object BrowseExtractor {
                 channelName = extractText(firstRowText)
             }
 
-            val videoThumbList = mutableListOf<Pair<String, Int>>()
-            var hasVerticalThumb = false
+            val videoThumbList = mutableListOf<Triple<String, Int, Int>>()
             run {
                 val arr = video?.optJSONObject("thumbnail")?.optJSONArray("thumbnails")
                 if (arr != null) {
@@ -140,8 +139,7 @@ object BrowseExtractor {
                         val url = obj.optString("url")
                         val w = obj.optInt("width", 0)
                         val h = obj.optInt("height", 0)
-                        if (w > 0 && h > w) hasVerticalThumb = true
-                        if (url.isNotBlank()) videoThumbList.add(url to w)
+                        if (url.isNotBlank()) videoThumbList.add(Triple(url, w, h))
                     }
                 }
                 val sources = lockup?.optJSONObject("contentImage")?.optJSONObject("thumbnailViewModel")
@@ -152,13 +150,14 @@ object BrowseExtractor {
                         val url = obj.optString("url")
                         val w = obj.optInt("width", 0)
                         val h = obj.optInt("height", 0)
-                        if (w > 0 && h > w) hasVerticalThumb = true
-                        if (url.isNotBlank()) videoThumbList.add(url to w)
+                        if (url.isNotBlank()) videoThumbList.add(Triple(url, w, h))
                     }
                 }
             }
-            val thumbnailUrl = com.hamp.vid.domain.MediaSelection.pickBestThumbnailUrl(videoThumbList)
-                ?: "https://i.ytimg.com/vi/$id/mqdefault.jpg"
+            val bestThumbnail = com.hamp.vid.domain.MediaSelection.pickBestThumbnailCandidate(videoThumbList)
+            val thumbnailUrl = bestThumbnail?.first ?: "https://i.ytimg.com/vi/$id/mqdefault.jpg"
+            val hasVerticalThumb = bestThumbnail != null &&
+                bestThumbnail.second > 0 && bestThumbnail.third > bestThumbnail.second
 
             val avatarCandidates = buildList {
                 val rendererArr = video?.optJSONObject("channelThumbnailSupportedRenderers")
@@ -239,16 +238,25 @@ object BrowseExtractor {
             val lockupMetaRows = lockupMeta?.optJSONObject("metadata")
                 ?.optJSONObject("contentMetadataViewModel")
                 ?.optJSONArray("metadataRows")
-            val lockupStatsParts = lockupMetaRows?.optJSONObject(1)?.optJSONArray("metadataParts")
-            val lockupViews = extractText(lockupStatsParts?.optJSONObject(0)?.optJSONObject("text"))
-            val lockupPublished = extractText(lockupStatsParts?.optJSONObject(1)?.optJSONObject("text"))
+            val lockupStatTexts = buildList {
+                if (lockupMetaRows != null) {
+                    for (rowIdx in 1 until lockupMetaRows.length()) {
+                        val parts = lockupMetaRows.optJSONObject(rowIdx)?.optJSONArray("metadataParts") ?: continue
+                        for (pIdx in 0 until parts.length()) {
+                            val text = extractText(parts.optJSONObject(pIdx)?.optJSONObject("text"))
+                            if (text.isNotBlank()) add(text)
+                        }
+                    }
+                }
+            }
+            val (lockupViews, lockupPublished) = com.hamp.vid.domain.MediaSelection.parseLockupStats(lockupStatTexts)
 
             val views = extractText(video?.opt("viewCountText") ?: video?.opt("shortViewCountText"))
-                .ifBlank { lockupViews }
+                .ifBlank { lockupViews.orEmpty() }
             val duration = extractText(video?.opt("lengthText")).takeIf { it.isNotBlank() }
                 ?: lockupDuration
             val publishedAt = extractText(video?.opt("publishedTimeText"))
-                .ifBlank { lockupPublished }
+                .ifBlank { lockupPublished.orEmpty() }
 
             videos[id] = LiveVideo(
                 id = id,

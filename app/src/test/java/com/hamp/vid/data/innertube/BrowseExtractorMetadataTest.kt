@@ -119,6 +119,29 @@ class BrowseExtractorMetadataTest {
                 )
             )
 
+        val mixedLandscape = JSONObject()
+            .put("videoId", "landscapeMix1")
+            .put("title", JSONObject().put("simpleText", "Regular Widescreen Video"))
+            .put(
+                "thumbnail",
+                JSONObject().put(
+                    "thumbnails",
+                    JSONArray()
+                        .put(
+                            JSONObject()
+                                .put("url", "https://i.ytimg.com/vi/landscapeMix1/vertical_prev.jpg")
+                                .put("width", 180)
+                                .put("height", 320)
+                        )
+                        .put(
+                            JSONObject()
+                                .put("url", "https://i.ytimg.com/vi/landscapeMix1/hq720.jpg")
+                                .put("width", 1280)
+                                .put("height", 720)
+                        )
+                )
+            )
+
         val response = JSONObject().put(
             "contents",
             JSONObject().put(
@@ -128,12 +151,13 @@ class BrowseExtractorMetadataTest {
                     JSONArray()
                         .put(JSONObject().put("lockupViewModel", lockupVideo))
                         .put(JSONObject().put("videoRenderer", verticalShort))
+                        .put(JSONObject().put("videoRenderer", mixedLandscape))
                 )
             )
         )
 
         val parsed = BrowseExtractor.parseBrowseResponse(response)
-        assertEquals(2, parsed.size)
+        assertEquals(3, parsed.size)
 
         val lockup = parsed[0]
         assertEquals("vidLockup1", lockup.id)
@@ -146,5 +170,10 @@ class BrowseExtractorMetadataTest {
         val vert = parsed[1]
         assertEquals("shortVert1", vert.id)
         assertTrue(vert.isShort)
+
+        val mixed = parsed[2]
+        assertEquals("landscapeMix1", mixed.id)
+        assertFalse(mixed.isShort)
+        assertEquals("https://i.ytimg.com/vi/landscapeMix1/hq720.jpg", mixed.thumbnail)
     }
 }

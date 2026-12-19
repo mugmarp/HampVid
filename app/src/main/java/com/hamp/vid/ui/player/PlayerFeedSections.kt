@@ -57,8 +57,10 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
+import androidx.compose.runtime.remember
 import com.hamp.vid.domain.LiveVideo
 import com.hamp.vid.domain.MediaSelection
+import com.hamp.vid.ui.components.mutedAvatarColor
 import com.hamp.vid.ui.theme.HampVidColors
 
 @Composable
@@ -79,18 +81,19 @@ internal fun VideoInfoBlock(
             horizontalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             val initials = state.channel.trim().take(2).uppercase().ifEmpty { "YT" }
+            val avatarFallbackBg = remember(state.channel) { mutedAvatarColor(state.channel) }
             Box(
                 modifier = Modifier
                     .size(40.dp)
                     .clip(CircleShape)
-                    .background(MaterialTheme.colorScheme.primary),
+                    .background(avatarFallbackBg),
                 contentAlignment = Alignment.Center
             ) {
                 Text(
                     text = initials,
-                    color = MaterialTheme.colorScheme.onPrimary,
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 13.sp
+                    color = HampVidColors.Foreground,
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.SemiBold
                 )
             }
             Column(modifier = Modifier.weight(1f)) {
@@ -113,7 +116,7 @@ internal fun VideoInfoBlock(
                 }
                 Text(
                     text = subtitle,
-                    style = MaterialTheme.typography.bodySmall,
+                    style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
                     color = HampVidColors.ForegroundMuted,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
@@ -617,7 +620,7 @@ internal fun LazyListScope.playerFeedDetailsItems(
                         if (comment.published.isNotBlank()) {
                             Text(
                                 text = comment.published,
-                                style = MaterialTheme.typography.labelMedium,
+                                style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
                                 color = HampVidColors.ForegroundMuted
                             )
                         }
@@ -632,7 +635,7 @@ internal fun LazyListScope.playerFeedDetailsItems(
                         Spacer(modifier = Modifier.height(6.dp))
                         Text(
                             text = "${comment.likes} likes",
-                            style = MaterialTheme.typography.labelMedium,
+                            style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
                             color = HampVidColors.ForegroundMuted
                         )
                     }
@@ -749,7 +752,7 @@ internal fun LazyListScope.playerFeedDetailsItems(
                         Text(
                             text = rel.duration ?: "Video",
                             color = HampVidColors.PlayerOverlayForeground,
-                            fontSize = 10.sp,
+                            style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
                             fontWeight = FontWeight.SemiBold
                         )
                     }
@@ -764,14 +767,17 @@ internal fun LazyListScope.playerFeedDetailsItems(
                         overflow = TextOverflow.Ellipsis
                     )
                     Spacer(modifier = Modifier.height(4.dp))
+                    val relStats = listOfNotNull(
+                        rel.channel.takeIf { it.isNotBlank() },
+                        MediaSelection.formatViewCount(rel.views),
+                        rel.publishedAt.takeIf { it.isNotBlank() }
+                    ).joinToString(" · ")
                     Text(
-                        text = buildString {
-                            append(rel.channel)
-                            if (!rel.views.isNullOrBlank()) append(" · ${rel.views} views")
-                        },
-                        style = MaterialTheme.typography.labelMedium,
+                        text = relStats.ifEmpty { "YouTube video" },
+                        style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
                         color = HampVidColors.ForegroundMuted,
-                        maxLines = 2
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
             }
