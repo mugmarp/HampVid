@@ -36,6 +36,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
@@ -47,6 +48,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.FastForward
 import androidx.compose.material.icons.filled.PlayCircle
+import androidx.compose.material.icons.filled.Headphones
 import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material.icons.outlined.AspectRatio
 import androidx.compose.material.icons.outlined.PauseCircle
@@ -79,6 +81,8 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -186,6 +190,7 @@ fun PlayerScreen(
     onOpenVideo: (LiveVideo) -> Unit,
     onPlayOnline: () -> Unit,
     onOpenPlaylists: () -> Unit,
+    manageLifecycleInternally: Boolean = true,
     modifier: Modifier = Modifier
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
@@ -220,9 +225,10 @@ fun PlayerScreen(
         HampVidPlaybackHost.bindViewModel(context, viewModel)
     }
 
-    // Bind MediaController to HampVidPlaybackService so Media3 manages foreground notification automatically
-    DisposableEffect(context, serviceSessionActive) {
-        if (!serviceSessionActive) return@DisposableEffect onDispose {}
+    // Bind MediaController only when PlayerScreen owns playback lifecycle (standalone mode).
+    // In MainActivity, HampVidAppShell owns MediaController so minimizing keeps notifications alive.
+    DisposableEffect(context, serviceSessionActive, manageLifecycleInternally) {
+        if (!manageLifecycleInternally || !serviceSessionActive) return@DisposableEffect onDispose {}
         val sessionToken = SessionToken(context, ComponentName(context, HampVidPlaybackService::class.java))
         val future = MediaController.Builder(context, sessionToken).buildAsync()
         onDispose {
@@ -230,9 +236,12 @@ fun PlayerScreen(
         }
     }
 
-    // Release shared engine & service only when user truly leaves PlayerScreen
-    DisposableEffect(viewModel) {
+    // Track visibility & disable auto-PiP when leaving PlayerScreen.
+    // Release shared engine ONLY when manageLifecycleInternally is true (standalone mode).
+    DisposableEffect(viewModel, manageLifecycleInternally) {
+        HampVidPlaybackHost.isPlayerScreenVisible = true
         onDispose {
+            HampVidPlaybackHost.isPlayerScreenVisible = false
             HampVidPlaybackHost.clearUiHooks()
             if (activity?.isChangingConfigurations != true) {
                 if (componentActivity != null && pipSupported && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
@@ -244,9 +253,11 @@ fun PlayerScreen(
                         )
                     }
                 }
-                HampVidPlaybackHost.releaseIfOwner(viewModel)
-                runCatching {
-                    context.stopService(Intent(context, HampVidPlaybackService::class.java))
+                if (manageLifecycleInternally) {
+                    HampVidPlaybackHost.releaseIfOwner(viewModel)
+                    runCatching {
+                        context.stopService(Intent(context, HampVidPlaybackService::class.java))
+                    }
                 }
             }
         }
@@ -440,7 +451,7 @@ fun PlayerScreen(
     val isLiveStream = state.details?.liveState == LiveState.LIVE || state.details?.livestream == true
     val isSeekable = exoPlayer != null && (!isLiveStream || runtime.durationMs > 0L)
 
-    val hasVideoTrack = runtime.hasVideoTrack && !isLikelyAudioOnlyUri(state.localUri)
+    val hasVideoTrack = runtime.hasVideoTrack && !isLikelyAudioOnlyUri(state.localUri) && !state.audioOnlyMode
     val canEnterPipManually = PlayerPipMath.canEnterPipManually(
         pipSupported = pipSupported,
         hasActivePlayer = exoPlayer != null,
@@ -600,7 +611,9 @@ fun PlayerScreen(
     )
 
     // Lifecycle observer coordinating Foreground, PiP, and Media3 Background Audio Playback
-    DisposableEffect(lifecycleOwner, viewModel) {
+    // (Skipped when MainActivity coordinates playback lifecycle globally for mini-player support.)
+    DisposableEffect(lifecycleOwner, viewModel, manageLifecycleInternally) {
+        if (!manageLifecycleInternally) return@DisposableEffect onDispose {}
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
                 Lifecycle.Event.ON_START -> {
@@ -1126,7 +1139,8 @@ fun PlayerScreen(
                                     onToggleLike = { viewModel.toggleLike() },
                                     onToggleSave = { viewModel.toggleSave() },
                                     onOpenPlaylistSheet = { showPlaylistSheet = true },
-                                    onOpenDownload = downloadClick
+                                    onOpenDownload = downloadClick,
+                                    onToggleAudioOnly = { viewModel.toggleAudioOnlyMode() }
                                 )
                             }
                         }
@@ -1243,7 +1257,8 @@ fun PlayerScreen(
                                         onToggleLike = { viewModel.toggleLike() },
                                         onToggleSave = { viewModel.toggleSave() },
                                         onOpenPlaylistSheet = { showPlaylistSheet = true },
-                                        onOpenDownload = downloadClick
+                                        onOpenDownload = downloadClick,
+                                        onToggleAudioOnly = { viewModel.toggleAudioOnlyMode() }
                                     )
                                 }
                                 playerFeedDetailsItems(
@@ -1419,13 +1434,48 @@ private fun PlayerVideoContainer(
             }
         }
 
-        if ((!showNativeVideo || props.posterVisible) && state.thumbnail.isNotBlank()) {
+        if ((!showNativeVideo || props.posterVisible || state.audioOnlyMode) && state.thumbnail.isNotBlank()) {
             AsyncImage(
                 model = state.thumbnail,
                 contentDescription = state.title,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize()
             )
+        }
+
+        if (state.audioOnlyMode && !props.isInPipMode) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = 0.62f))
+                    .testTag("player_audio_only_overlay"),
+                contentAlignment = Alignment.Center
+            ) {
+                androidx.compose.foundation.layout.Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.padding(horizontal = 16.dp)
+                ) {
+                    androidx.compose.material3.Icon(
+                        imageVector = Icons.Filled.Headphones,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(30.dp)
+                    )
+                    Text(
+                        text = stringResource(
+                            if (state.audioOnlySavesData) {
+                                R.string.player_audio_only_active_badge
+                            } else {
+                                R.string.player_audio_only_same_data_badge
+                            }
+                        ),
+                        color = Color.White,
+                        style = MaterialTheme.typography.labelLarge,
+                        textAlign = TextAlign.Center
+                    )
+                }
+            }
         }
 
         if (props.isInPipMode) {

@@ -92,6 +92,7 @@ data class PlayerUiState(
     val playbackSpeed: Float = 1.0f,
     val isFullscreen: Boolean = false,
     val fillScreen: Boolean = false,
+    val audioOnlyMode: Boolean = false,
     val localUri: String? = null,
     val playlistId: String? = null,
     val playlistName: String? = null,
@@ -106,6 +107,13 @@ data class PlayerUiState(
     val historyResumedFromMs: Long? = null
 ) {
     val activeSource: PlaybackSource? get() = allCandidates.getOrNull(candidateIndex)
+    val audioOnlySavesData: Boolean
+        get() {
+            val src = activeSource ?: return false
+            return src.contentType == ContentType.DASH ||
+                src.contentType == ContentType.HLS ||
+                !src.audioUri.isNullOrBlank()
+        }
     val hasPrevious: Boolean
         get() = queueIndex > 0 && queue.isNotEmpty()
     val hasExplicitNext: Boolean
@@ -711,6 +719,74 @@ class PlayerViewModel(
         return next
     }
 
+    fun toggleAudioOnlyMode(): Boolean {
+        var next = false
+        _uiState.update { cur ->
+            next = !cur.audioOnlyMode
+            cur.copy(
+                audioOnlyMode = next,
+                feedbackMessage = when {
+                    !next -> "Switched back to video"
+                    cur.audioOnlySavesData -> "Audio only · video data paused"
+                    else -> "Audio only · same data for this format"
+                }
+            )
+        }
+        return next
+    }
+
+    fun setAudioOnlyMode(enabled: Boolean) {
+        _uiState.update { cur ->
+            if (cur.audioOnlyMode == enabled) cur else cur.copy(audioOnlyMode = enabled)
+        }
+    }
+
+    /**
+     * Reuses this ViewModel when the user navigates to a video from Home, Search, or Library
+     * while an in-app mini-player session is active. If the requested item matches the currently
+     * loaded video, playback continues seamlessly with zero reload.
+     */
+    fun openExternalVideo(
+        newVideoId: String,
+        newTitle: String?,
+        newChannel: String?,
+        newThumbnail: String?,
+        newLocalUri: String?,
+        newPlaylistId: String? = null,
+        newStartIndex: Int = 0,
+        newQueueOfflineDownloads: Boolean = false
+    ) {
+        val cur = _uiState.value
+        val sameVideo = cur.videoId == newVideoId && cur.localUri == newLocalUri
+        val samePlaylist = newPlaylistId.isNullOrBlank() || cur.playlistId == newPlaylistId
+        if (sameVideo && samePlaylist && !newQueueOfflineDownloads) {
+            return
+        }
+        val item = QueuedVideoItem(
+            videoId = newVideoId,
+            title = newTitle.orEmpty(),
+            channel = newChannel.orEmpty(),
+            thumbnail = newThumbnail.orEmpty(),
+            localUri = newLocalUri
+        )
+        _uiState.update { it.copy(audioOnlyMode = false, isFullscreen = false) }
+        switchToQueueItem(
+            target = item,
+            nextQueue = listOf(item),
+            nextIndex = 0,
+            clearPlaylist = newPlaylistId.isNullOrBlank()
+        )
+        if (!newPlaylistId.isNullOrBlank()) {
+            viewModelScope.launch {
+                hydratePlaylistQueue(newPlaylistId, newStartIndex, newVideoId)
+            }
+        } else if (newQueueOfflineDownloads) {
+            viewModelScope.launch {
+                hydrateOfflineQueue(newVideoId)
+            }
+        }
+    }
+
     fun playCurrentOnline() {
         val cur = _uiState.value
         if (!cur.offlineOnly) return
@@ -916,7 +992,7 @@ class PlayerViewModel(
         // Ignore noisy linkDownstreamBandwidthKbps oscillations on the same transport.
         // Only adapt ceiling / restore adaptive playback on genuine tier or connectivity transitions.
         val reconnectedFromOffline = prevProfile.isOffline && !profile.isOffline
-        val transportUpgraded = reconnectedFromOffline ||
+        val transportUpgraded = (reconnectedFromOffline && !profile.isConstrained) ||
             (prevProfile.isMetered && !profile.isMetered) ||
             (prevProfile.isConstrained && !profile.isConstrained && prevProfile.transportLabel != profile.transportLabel) ||
             (!profile.isMetered && profile.initialMaxVideoHeight >= 720 && prevProfile.initialMaxVideoHeight <= 360)
@@ -1237,7 +1313,7 @@ class PlayerViewModel(
             sources = details.nativePlaybackCandidates,
             preferSafeAvc = true,
             durationSeconds = details.durationSeconds,
-            networkMaxVideoHeight = minOf(720, networkProfile.initialMaxVideoHeight),
+            networkMaxVideoHeight = minOf(720, initialAutoCeiling() ?: 720),
             maxAudioBitrateBps = networkProfile.maxAudioBitrateBps
         )
         val firstReranked = reranked.firstOrNull() ?: return false
@@ -1270,7 +1346,7 @@ class PlayerViewModel(
                 allCandidates = combined,
                 candidateIndex = 0,
                 selectedQualityHeight = null,
-                autoMaxHeightCeiling = minOf(720, networkProfile.initialMaxVideoHeight),
+                autoMaxHeightCeiling = initialAutoCeiling(),
                 maxAudioBitrateBps = networkProfile.maxAudioBitrateBps,
                 availableAdaptiveHeights = emptyList(),
                 playbackError = null,

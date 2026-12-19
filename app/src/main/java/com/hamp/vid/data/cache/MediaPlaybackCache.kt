@@ -136,28 +136,40 @@ object MediaPlaybackCache {
 
     /**
      * Returns merged normalized [0f..1f] ranges representing bytes already stored in [cache]
-     * for [videoId]. For YouTube streams, matches keys prefixed with `yt:<videoId>:` and
-     * parses `clen` from the cache key; prefers the stream whose `clen` matches the largest
-     * video representation cached (so audio tracks don't skew the seekbar).
+     * for [videoId]. When [preferredItag] is provided, matches `yt:<videoId>:itag=<preferredItag>:`
+     * first so resolution switches reflect the active stream accurately; otherwise falls back to
+     * the largest cached `clen` stream for that video.
      */
     fun getCachedRangesForVideo(
         cache: SimpleCache?,
-        videoId: String
+        videoId: String,
+        preferredItag: String? = null
     ): List<Pair<Float, Float>> {
         if (cache == null || videoId.isBlank()) return emptyList()
         val prefix = "yt:$videoId:"
+        val preferredPrefix = preferredItag?.takeIf { it.isNotBlank() }?.let { "${prefix}itag=$it:" }
         return runCatching {
             val keys = cache.keys
-            var bestKey: String? = null
-            var bestClen = 0L
+            var preferredKey: String? = null
+            var preferredClen = 0L
+            var fallbackKey: String? = null
+            var fallbackClen = 0L
             for (key in keys) {
                 if (!key.startsWith(prefix)) continue
                 val clen = parseClenFromKey(key) ?: continue
-                if (clen > bestClen) {
-                    bestClen = clen
-                    bestKey = key
+                if (preferredPrefix != null && key.startsWith(preferredPrefix)) {
+                    if (clen > preferredClen) {
+                        preferredClen = clen
+                        preferredKey = key
+                    }
+                }
+                if (clen > fallbackClen) {
+                    fallbackClen = clen
+                    fallbackKey = key
                 }
             }
+            val bestKey = preferredKey ?: fallbackKey
+            val bestClen = if (preferredKey != null) preferredClen else fallbackClen
             if (bestKey == null || bestClen <= 0L) return emptyList()
             val spans = cache.getCachedSpans(bestKey)
             val raw = spans.mapNotNull { span ->

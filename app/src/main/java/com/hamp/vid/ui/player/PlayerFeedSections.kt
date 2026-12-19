@@ -28,12 +28,14 @@ import androidx.compose.material.icons.automirrored.outlined.PlaylistPlay
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Favorite
+import androidx.compose.material.icons.filled.Headphones
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
 import androidx.compose.material.icons.outlined.BookmarkBorder
 import androidx.compose.material.icons.outlined.CloudDownload
 import androidx.compose.material.icons.outlined.FavoriteBorder
+import androidx.compose.material.icons.outlined.Headphones
 import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -165,7 +167,8 @@ internal fun VideoActionsRow(
     onToggleLike: () -> Unit,
     onToggleSave: () -> Unit,
     onOpenPlaylistSheet: () -> Unit,
-    onOpenDownload: () -> Unit
+    onOpenDownload: () -> Unit,
+    onToggleAudioOnly: () -> Unit = {}
 ) {
     Column {
         LazyRow(
@@ -227,6 +230,17 @@ internal fun VideoActionsRow(
                     onClick = onOpenDownload,
                     testTag = "player_download_button"
                 )
+            }
+            if (state.activeSource != null && !state.offlineOnly) {
+                item {
+                    PlayerActionButton(
+                        icon = if (state.audioOnlyMode) Icons.Filled.Headphones else Icons.Outlined.Headphones,
+                        label = if (state.audioOnlyMode) "Audio on" else "Audio",
+                        active = state.audioOnlyMode,
+                        onClick = onToggleAudioOnly,
+                        testTag = "player_audio_only_button"
+                    )
+                }
             }
         }
         Spacer(modifier = Modifier.height(6.dp))

@@ -1,9 +1,12 @@
 package com.hamp.vid
 
 import android.app.Activity
+import android.content.ComponentName
 import android.content.Context
 import android.content.ContextWrapper
+import android.content.Intent
 import android.os.Bundle
+import android.os.PowerManager
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
@@ -20,6 +23,7 @@ import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
@@ -49,6 +53,7 @@ import androidx.compose.material3.windowsizeclass.ExperimentalMaterial3WindowSiz
 import androidx.compose.material3.windowsizeclass.WindowWidthSizeClass
 import androidx.compose.material3.windowsizeclass.calculateWindowSizeClass
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -67,8 +72,16 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.media3.common.C
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.session.MediaController
+import androidx.media3.session.SessionToken
 import androidx.navigation.NavBackStackEntry
 import androidx.navigation.NavController
 import androidx.navigation.NavDestination.Companion.hasRoute
@@ -84,6 +97,8 @@ import com.google.firebase.FirebaseApp
 import com.google.firebase.auth.auth
 import com.hamp.vid.data.cloud.CloudSyncViewModel
 import com.hamp.vid.data.cloud.authStateFlow
+import com.hamp.vid.playback.HampVidPlaybackHost
+import com.hamp.vid.playback.HampVidPlaybackService
 import com.hamp.vid.ui.hampVidViewModelFactory
 import com.hamp.vid.ui.home.HomeScreen
 import com.hamp.vid.ui.home.HomeViewModel
@@ -101,6 +116,7 @@ import com.hamp.vid.ui.navigation.SettingsPlaybackRoute
 import com.hamp.vid.ui.navigation.SettingsRoute
 import com.hamp.vid.ui.navigation.SettingsStorageRoute
 import com.hamp.vid.ui.navigation.SettingsSubscriptionsRoute
+import com.hamp.vid.ui.player.MiniPlayerBar
 import com.hamp.vid.ui.player.PlayerScreen
 import com.hamp.vid.ui.player.PlayerViewModel
 import com.hamp.vid.ui.profile.ProfileScreen
@@ -141,11 +157,18 @@ private data class HampVidTabDestination(
     val route: Any
 )
 
+@androidx.annotation.OptIn(UnstableApi::class)
 @Composable
 private fun HampVidAppShell(widthSizeClass: WindowWidthSizeClass) {
     val context = LocalContext.current
     val activity = remember(context) { context.findActivity() }
     val app = remember(context) { context.applicationContext as HampVidApplication }
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val powerManager = remember(context) { context.applicationContext.getSystemService(PowerManager::class.java) }
+    val playbackHolder: ActivePlaybackHolder = viewModel()
+    val activePlayerVm by playbackHolder.activeViewModel.collectAsStateWithLifecycle()
+    val playbackRuntime by HampVidPlaybackHost.runtimeState.collectAsStateWithLifecycle()
+    val backgroundEnabled by app.playbackPreferences.backgroundPlayback.collectAsStateWithLifecycle()
     val firebaseAvailable = remember(context) { FirebaseApp.getApps(context.applicationContext).isNotEmpty() }
     val firebaseAuth = remember(firebaseAvailable) { if (firebaseAvailable) Firebase.auth else null }
     val currentUser = if (firebaseAuth != null) {
@@ -239,6 +262,160 @@ private fun HampVidAppShell(widthSizeClass: WindowWidthSizeClass) {
         navigateTopLevel(LibraryRoute())
     }
 
+    fun openPlayerSession(
+        videoId: String,
+        title: String? = null,
+        channel: String? = null,
+        thumbnail: String? = null,
+        localUri: String? = null,
+        playlistId: String? = null,
+        startIndex: Int = 0,
+        queueOfflineDownloads: Boolean = false
+    ) {
+        val existing = playbackHolder.activeViewModel.value
+        if (existing != null) {
+            existing.openExternalVideo(
+                newVideoId = videoId,
+                newTitle = title,
+                newChannel = channel,
+                newThumbnail = thumbnail,
+                newLocalUri = localUri,
+                newPlaylistId = playlistId,
+                newStartIndex = startIndex,
+                newQueueOfflineDownloads = queueOfflineDownloads
+            )
+            HampVidPlaybackHost.bindViewModel(context, existing)
+        } else {
+            val created = PlayerViewModel(
+                videoId = videoId,
+                initialTitle = title,
+                initialChannel = channel,
+                initialThumbnail = thumbnail,
+                localUri = localUri,
+                youTubeRepository = app.youTubeRepository,
+                libraryRepository = app.libraryRepository,
+                downloadRepository = app.downloadRepository,
+                youTubeSyncRepository = app.youTubeSyncRepository,
+                initialNetworkProfile = app.networkMonitor.profile.value,
+                initialPlaylistId = playlistId,
+                initialQueueIndex = startIndex,
+                queueOfflineDownloads = queueOfflineDownloads,
+                playbackPreferences = app.playbackPreferences
+            )
+            playbackHolder.setActive(created)
+            HampVidPlaybackHost.bindViewModel(context, created)
+        }
+        navController.navigate(
+            PlayerRoute(
+                videoId = videoId,
+                title = title,
+                channel = channel,
+                thumbnail = thumbnail,
+                localUri = localUri,
+                playlistId = playlistId,
+                startIndex = startIndex,
+                queueOfflineDownloads = queueOfflineDownloads
+            )
+        ) {
+            launchSingleTop = true
+        }
+    }
+
+    fun closeMiniPlayer() {
+        val existing = playbackHolder.activeViewModel.value
+        if (existing != null) {
+            val dur = playbackRuntime.durationMs
+            val pos = HampVidPlaybackHost.snapshotCurrentPosition()
+            if (dur > 0L) {
+                existing.flushProgress(pos, dur)
+            }
+        }
+        HampVidPlaybackHost.releaseAll()
+        runCatching {
+            context.stopService(Intent(context, HampVidPlaybackService::class.java))
+        }
+        playbackHolder.clearActive()
+    }
+
+    // Keep MediaController connected whenever an active session exists so notifications survive minimizing.
+    val hasActiveSession = activePlayerVm != null
+    DisposableEffect(context, hasActiveSession) {
+        if (!hasActiveSession) return@DisposableEffect onDispose {}
+        val sessionToken = SessionToken(context, ComponentName(context, HampVidPlaybackService::class.java))
+        val future = MediaController.Builder(context, sessionToken).buildAsync()
+        onDispose {
+            runCatching { MediaController.releaseFuture(future) }
+        }
+    }
+
+    // Coordinate Activity lifecycle globally so background playback & screen-off work whether expanded or minimized.
+    DisposableEffect(lifecycleOwner, activePlayerVm, backgroundEnabled) {
+        val vm = activePlayerVm ?: return@DisposableEffect onDispose {}
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_START -> {
+                    HampVidPlaybackHost.isUiInForeground = true
+                    HampVidPlaybackHost.keepAliveInBackground = false
+                    HampVidPlaybackHost.bindViewModel(context, vm)
+                }
+                Lifecycle.Event.ON_RESUME -> {
+                    HampVidPlaybackHost.isUiInForeground = true
+                    if (HampVidPlaybackHost.pausedByLifecycle) {
+                        HampVidPlaybackHost.pausedByLifecycle = false
+                        HampVidPlaybackHost.exoPlayer?.let { player ->
+                            if (!player.playWhenReady && HampVidPlaybackHost.shouldAutoPlay) {
+                                player.play()
+                            }
+                        }
+                    }
+                }
+                Lifecycle.Event.ON_PAUSE -> {
+                    HampVidPlaybackHost.isUiInForeground = false
+                    val player = HampVidPlaybackHost.exoPlayer
+                    val inPip = (activity?.isInPictureInPictureMode == true) || HampVidPlaybackHost.isInPipMode
+                    val keepAudio = backgroundEnabled && player != null && (player.isPlaying || player.playWhenReady)
+                    if (player != null) {
+                        val wasAutoPlay = HampVidPlaybackHost.shouldAutoPlay || player.playWhenReady
+                        val snapPos = HampVidPlaybackHost.snapshotCurrentPosition()
+                        val dur = player.duration.takeIf { it != C.TIME_UNSET && it > 0L } ?: playbackRuntime.durationMs
+                        if (dur > 0L && !player.isCurrentMediaItemLive) {
+                            vm.flushProgress(snapPos, dur)
+                        }
+                        vm.savePlaybackSnapshot(positionMs = snapPos, autoPlay = wasAutoPlay)
+                        if (!inPip && !keepAudio) {
+                            if (wasAutoPlay && player.playWhenReady) {
+                                HampVidPlaybackHost.pausedByLifecycle = true
+                            }
+                            if (player.isPlaying || player.playWhenReady) {
+                                player.pause()
+                            }
+                        }
+                    }
+                }
+                Lifecycle.Event.ON_STOP -> {
+                    HampVidPlaybackHost.isUiInForeground = false
+                    val player = HampVidPlaybackHost.exoPlayer
+                    val activePlayback = player != null && (player.isPlaying || player.playWhenReady)
+                    val stayAlive = backgroundEnabled && activePlayback
+                    if (stayAlive) {
+                        HampVidPlaybackHost.keepAliveInBackground = true
+                    } else {
+                        val isInteractive = powerManager?.isInteractive != false
+                        HampVidPlaybackHost.pauseAndSuspendForStop(forceAutoPlayOff = false)
+                        if (isInteractive || !backgroundEnabled) {
+                            runCatching {
+                                context.stopService(Intent(context, HampVidPlaybackService::class.java))
+                            }
+                        }
+                    }
+                }
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
     @Composable
     fun sharedSettingsViewModel(entry: NavBackStackEntry): ProfileSettingsViewModel {
         val parentEntry = remember(entry) {
@@ -257,42 +434,99 @@ private fun HampVidAppShell(widthSizeClass: WindowWidthSizeClass) {
         )
     }
 
+    val isOnPlayerRoute = currentDest?.hasRoute<PlayerRoute>() == true
+    val showMiniPlayer = activePlayerVm != null && !isOnPlayerRoute
+
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
         bottomBar = {
-            if (isTopLevel && !useNavigationRail) {
-                NavigationBar(
-                    containerColor = MaterialTheme.colorScheme.background,
-                    tonalElevation = 0.dp
+            val showBottomNav = isTopLevel && !useNavigationRail
+            if (showMiniPlayer || showBottomNav) {
+                Column(
+                    modifier = if (!showBottomNav) Modifier.navigationBarsPadding() else Modifier
                 ) {
-                    topLevelTabs.forEach { tab ->
-                        val selected = when (tab.route) {
-                            is HomeRoute -> currentDest?.hasRoute<HomeRoute>() == true
-                            is LibraryRoute -> currentDest?.hasRoute<LibraryRoute>() == true
-                            is ProfileRoute -> currentDest?.hasRoute<ProfileRoute>() == true
-                            else -> false
+                    AnimatedVisibility(
+                        visible = showMiniPlayer,
+                        enter = expandVertically(),
+                        exit = shrinkVertically()
+                    ) {
+                        val vm = activePlayerVm
+                        if (vm != null) {
+                            val miniState by vm.uiState.collectAsStateWithLifecycle()
+                            MiniPlayerBar(
+                                title = miniState.title,
+                                channel = miniState.channel,
+                                thumbnailUrl = miniState.thumbnail,
+                                isPlaying = playbackRuntime.isPlaying,
+                                audioOnlyMode = miniState.audioOnlyMode,
+                                positionMs = playbackRuntime.positionMs,
+                                bufferedPositionMs = playbackRuntime.bufferedPositionMs,
+                                durationMs = playbackRuntime.durationMs,
+                                onExpand = {
+                                    navController.navigate(
+                                        PlayerRoute(
+                                            videoId = miniState.videoId,
+                                            title = miniState.title,
+                                            channel = miniState.channel,
+                                            thumbnail = miniState.thumbnail,
+                                            localUri = miniState.localUri,
+                                            playlistId = miniState.playlistId
+                                        )
+                                    ) {
+                                        launchSingleTop = true
+                                    }
+                                },
+                                onTogglePlayPause = {
+                                    val player = HampVidPlaybackHost.exoPlayer
+                                    if (player != null) {
+                                        if (player.isPlaying) {
+                                            HampVidPlaybackHost.shouldAutoPlay = false
+                                            player.pause()
+                                        } else {
+                                            HampVidPlaybackHost.shouldAutoPlay = true
+                                            player.play()
+                                        }
+                                    }
+                                },
+                                onClose = { closeMiniPlayer() }
+                            )
                         }
-                        val label = stringResource(tab.labelResId)
-                        NavigationBarItem(
-                            selected = selected,
-                            onClick = { navigateTopLevel(tab.route) },
-                            icon = {
-                                Icon(
-                                    imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
-                                    contentDescription = label
+                    }
+                    if (showBottomNav) {
+                        NavigationBar(
+                            containerColor = MaterialTheme.colorScheme.background,
+                            tonalElevation = 0.dp
+                        ) {
+                            topLevelTabs.forEach { tab ->
+                                val selected = when (tab.route) {
+                                    is HomeRoute -> currentDest?.hasRoute<HomeRoute>() == true
+                                    is LibraryRoute -> currentDest?.hasRoute<LibraryRoute>() == true
+                                    is ProfileRoute -> currentDest?.hasRoute<ProfileRoute>() == true
+                                    else -> false
+                                }
+                                val label = stringResource(tab.labelResId)
+                                NavigationBarItem(
+                                    selected = selected,
+                                    onClick = { navigateTopLevel(tab.route) },
+                                    icon = {
+                                        Icon(
+                                            imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
+                                            contentDescription = label
+                                        )
+                                    },
+                                    label = { Text(label, style = MaterialTheme.typography.labelMedium) },
+                                    colors = NavigationBarItemDefaults.colors(
+                                        selectedIconColor = MaterialTheme.colorScheme.primary,
+                                        selectedTextColor = MaterialTheme.colorScheme.primary,
+                                        unselectedIconColor = HampVidColors.ForegroundMuted,
+                                        unselectedTextColor = HampVidColors.ForegroundMuted,
+                                        indicatorColor = Color.Transparent
+                                    ),
+                                    modifier = Modifier.testTag(tab.testTag)
                                 )
-                            },
-                            label = { Text(label, style = MaterialTheme.typography.labelMedium) },
-                            colors = NavigationBarItemDefaults.colors(
-                                selectedIconColor = MaterialTheme.colorScheme.primary,
-                                selectedTextColor = MaterialTheme.colorScheme.primary,
-                                unselectedIconColor = HampVidColors.ForegroundMuted,
-                                unselectedTextColor = HampVidColors.ForegroundMuted,
-                                indicatorColor = Color.Transparent
-                            ),
-                            modifier = Modifier.testTag(tab.testTag)
-                        )
+                            }
+                        }
                     }
                 }
             }
@@ -429,13 +663,11 @@ private fun HampVidAppShell(widthSizeClass: WindowWidthSizeClass) {
                         HomeScreen(
                             viewModel = vm,
                             onOpenVideo = { video ->
-                                navController.navigate(
-                                    PlayerRoute(
-                                        videoId = video.id,
-                                        title = video.title,
-                                        channel = video.channel,
-                                        thumbnail = video.thumbnail
-                                    )
+                                openPlayerSession(
+                                    videoId = video.id,
+                                    title = video.title,
+                                    channel = video.channel,
+                                    thumbnail = video.thumbnail
                                 )
                             },
                             onOpenSearch = {
@@ -456,13 +688,11 @@ private fun HampVidAppShell(widthSizeClass: WindowWidthSizeClass) {
                         SearchScreen(
                             viewModel = vm,
                             onOpenVideo = { video ->
-                                navController.navigate(
-                                    PlayerRoute(
-                                        videoId = video.id,
-                                        title = video.title,
-                                        channel = video.channel,
-                                        thumbnail = video.thumbnail
-                                    )
+                                openPlayerSession(
+                                    videoId = video.id,
+                                    title = video.title,
+                                    channel = video.channel,
+                                    thumbnail = video.thumbnail
                                 )
                             },
                             onBack = { navController.popBackStack() }
@@ -495,17 +725,15 @@ private fun HampVidAppShell(widthSizeClass: WindowWidthSizeClass) {
                         LibraryScreen(
                             viewModel = vm,
                             onOpenVideo = { id, title, channel, thumb, localUri, playlistId, startIndex, queueOffline ->
-                                navController.navigate(
-                                    PlayerRoute(
-                                        videoId = id,
-                                        title = title,
-                                        channel = channel,
-                                        thumbnail = thumb,
-                                        localUri = localUri,
-                                        playlistId = playlistId,
-                                        startIndex = startIndex,
-                                        queueOfflineDownloads = queueOffline
-                                    )
+                                openPlayerSession(
+                                    videoId = id,
+                                    title = title,
+                                    channel = channel,
+                                    thumbnail = thumb,
+                                    localUri = localUri,
+                                    playlistId = playlistId,
+                                    startIndex = startIndex,
+                                    queueOfflineDownloads = queueOffline
                                 )
                             },
                             reselectToken = libraryReselectToken
@@ -578,32 +806,31 @@ private fun HampVidAppShell(widthSizeClass: WindowWidthSizeClass) {
 
                     composable<PlayerRoute> { entry ->
                         val args = entry.toRoute<PlayerRoute>()
-                        val vm: PlayerViewModel = viewModel(
-                            factory = hampVidViewModelFactory { appInstance ->
-                                PlayerViewModel(
-                                    videoId = args.videoId,
-                                    initialTitle = args.title,
-                                    initialChannel = args.channel,
-                                    initialThumbnail = args.thumbnail,
-                                    localUri = args.localUri,
-                                    youTubeRepository = appInstance.youTubeRepository,
-                                    libraryRepository = appInstance.libraryRepository,
-                                    downloadRepository = appInstance.downloadRepository,
-                                    youTubeSyncRepository = appInstance.youTubeSyncRepository,
-                                    initialNetworkProfile = appInstance.networkMonitor.profile.value,
-                                    initialPlaylistId = args.playlistId,
-                                    initialQueueIndex = args.startIndex,
-                                    queueOfflineDownloads = args.queueOfflineDownloads,
-                                    playbackPreferences = appInstance.playbackPreferences
-                                )
-                            }
-                        )
+                        val vm = activePlayerVm ?: remember(args.videoId, args.localUri, args.playlistId) {
+                            PlayerViewModel(
+                                videoId = args.videoId,
+                                initialTitle = args.title,
+                                initialChannel = args.channel,
+                                initialThumbnail = args.thumbnail,
+                                localUri = args.localUri,
+                                youTubeRepository = app.youTubeRepository,
+                                libraryRepository = app.libraryRepository,
+                                downloadRepository = app.downloadRepository,
+                                youTubeSyncRepository = app.youTubeSyncRepository,
+                                initialNetworkProfile = app.networkMonitor.profile.value,
+                                initialPlaylistId = args.playlistId,
+                                initialQueueIndex = args.startIndex,
+                                queueOfflineDownloads = args.queueOfflineDownloads,
+                                playbackPreferences = app.playbackPreferences
+                            ).also { playbackHolder.setActive(it) }
+                        }
                         PlayerScreen(
                             viewModel = vm,
                             onBack = { navController.popBackStack() },
                             onOpenVideo = { rel -> vm.playRelatedVideo(rel) },
                             onPlayOnline = { vm.playCurrentOnline() },
-                            onOpenPlaylists = { openLibraryTab("playlists") }
+                            onOpenPlaylists = { openLibraryTab("playlists") },
+                            manageLifecycleInternally = false
                         )
                     }
                 }
@@ -636,6 +863,19 @@ private fun CloudSyncCoordinator(
     val errorMsg by syncViewModel.syncErrorMessage.collectAsStateWithLifecycle()
     LaunchedEffect(errorMsg) {
         onSyncError(errorMsg)
+    }
+}
+
+private class ActivePlaybackHolder : ViewModel() {
+    private val _activeViewModel = kotlinx.coroutines.flow.MutableStateFlow<PlayerViewModel?>(null)
+    val activeViewModel: kotlinx.coroutines.flow.StateFlow<PlayerViewModel?> = _activeViewModel
+
+    fun setActive(vm: PlayerViewModel) {
+        _activeViewModel.value = vm
+    }
+
+    fun clearActive() {
+        _activeViewModel.value = null
     }
 }
 

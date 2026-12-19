@@ -1591,9 +1591,19 @@ private fun PlayerSeekBar(
                 cornerRadius = corner
             )
 
+            // Subtle full-track pulse behind cached spans when actively buffering with empty forward buffer
+            if (isBuffering && bufferedFraction <= 0f) {
+                drawRoundRect(
+                    color = Color.White.copy(alpha = bufferShimmerAlpha * 0.35f),
+                    topLeft = Offset(trackStart, topY),
+                    size = Size(trackWidth, trackHeight),
+                    cornerRadius = corner
+                )
+            }
+
             // Multi-segment disk-cached byte spans (dim translucent gray behind active buffer)
             if (cachedRanges.isNotEmpty()) {
-                val cachedColor = Color.White.copy(alpha = 0.34f)
+                val cachedColor = Color.White.copy(alpha = 0.42f)
                 cachedRanges.forEach { (startFrac, endFrac) ->
                     val s = startFrac.coerceIn(0f, 1f)
                     val e = endFrac.coerceIn(s, 1f)
@@ -1615,13 +1625,6 @@ private fun PlayerSeekBar(
                     color = Color.White.copy(alpha = bufferShimmerAlpha),
                     topLeft = Offset(trackStart, topY),
                     size = Size(trackWidth * bufferedFraction, trackHeight),
-                    cornerRadius = corner
-                )
-            } else if (isBuffering) {
-                drawRoundRect(
-                    color = Color.White.copy(alpha = bufferShimmerAlpha * 0.65f),
-                    topLeft = Offset(trackStart, topY),
-                    size = Size(trackWidth, trackHeight),
                     cornerRadius = corner
                 )
             }

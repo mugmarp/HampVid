@@ -72,6 +72,7 @@ fun SettingsScreen(
     val autoplayNextEnabled by viewModel.autoplayNextEnabled.collectAsStateWithLifecycle()
     val backgroundPlaybackEnabled by viewModel.backgroundPlaybackEnabled.collectAsStateWithLifecycle()
     val autoEnterPipEnabled by viewModel.autoEnterPipEnabled.collectAsStateWithLifecycle()
+    val maxAutoQualityHeight by viewModel.maxAutoQualityHeight.collectAsStateWithLifecycle()
     val storageUsedMB by viewModel.storageUsedMB.collectAsStateWithLifecycle()
 
     val accountSummary = when {
@@ -85,6 +86,7 @@ fun SettingsScreen(
         if (autoplayNextEnabled) add("Autoplay")
         if (backgroundPlaybackEnabled) add("Background")
         if (autoEnterPipEnabled) add("PiP")
+        if (maxAutoQualityHeight > 0) add("${maxAutoQualityHeight}p max")
     }.ifEmpty { listOf("All off") }.joinToString(" · ")
 
     val storageSummary = buildList {
