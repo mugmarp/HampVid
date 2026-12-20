@@ -257,8 +257,19 @@ class CloudSyncAndUiTest {
             composeRule.onNodeWithTag("settings_background_playback_switch").assertIsDisplayed()
             composeRule.onNodeWithTag("settings_pip_switch").assertIsDisplayed()
             composeRule.runOnUiThread { showStorage.value = true }
-            composeRule.onNodeWithTag("settings_clear_history_row").assertIsDisplayed()
-            composeRule.onNodeWithTag("settings_clear_all_row").assertIsDisplayed()
+            listOf(
+                "settings_max_downloads_row",
+                "settings_speed_limit_row",
+                "settings_mobile_data_downloads_toggle",
+                "settings_data_saver_toggle",
+                "settings_export_backup_row",
+                "settings_import_backup_row",
+                "settings_clear_history_row",
+                "settings_clear_all_row"
+            ).forEach { tag ->
+                composeRule.onNode(hasScrollAction()).performScrollToNode(hasTestTag(tag))
+                composeRule.onNodeWithTag(tag).assertIsDisplayed()
+            }
         } finally {
             db.close()
         }

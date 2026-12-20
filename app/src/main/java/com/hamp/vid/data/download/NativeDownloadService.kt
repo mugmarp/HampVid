@@ -17,6 +17,7 @@ import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import android.util.Log
+import com.hamp.vid.domain.NetworkPolicy
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import java.io.FileOutputStream
 import java.util.Locale
@@ -74,6 +75,40 @@ class NativeDownloadService : JobService() {
                                 "failed" -> notify(params, latestRow, "Recovered media needs retry in HampVid", ongoing = false, work = work, isAlert = true, actionMode = NotificationActionMode.ERROR)
                             }
                             return@execute
+                        }
+                        val isMetered = runCatching {
+                            NetworkPolicy.currentProfile(applicationContext).isMetered
+                        }.getOrDefault(false)
+                        when (downloads.tryAcquireTransferSlot(id, isMetered)) {
+                            DownloadGateDecision.WAIT_UNMETERED -> {
+                                downloads.lock(latestRow.name).withLockValue {
+                                    if (!work.stopped.get()) {
+                                        downloads.store.state(id, "waiting-network", "Waiting for Wi-Fi…")
+                                    }
+                                }
+                                downloads.notifyChanged()
+                                notify(params, latestRow, "Waiting for Wi-Fi", ongoing = true, work = work, indeterminate = true, actionMode = NotificationActionMode.ACTIVE)
+                                retry = true
+                                break
+                            }
+                            DownloadGateDecision.WAIT_SLOT -> {
+                                downloads.lock(latestRow.name).withLockValue {
+                                    if (!work.stopped.get()) {
+                                        downloads.store.update(
+                                            id,
+                                            ContentValues().apply {
+                                                put("status", "queued")
+                                                put("error", "Waiting for download slot…")
+                                                put("nextRetry", System.currentTimeMillis() + 2_500L)
+                                            }
+                                        )
+                                    }
+                                }
+                                downloads.notifyChanged()
+                                retry = true
+                                break
+                            }
+                            DownloadGateDecision.ALLOW -> Unit
                         }
                         val current = downloads.lock(latestRow.name).withLockValue {
                             val snapshot = requireNotNull(downloads.store.row(id))
@@ -160,7 +195,8 @@ class NativeDownloadService : JobService() {
                                 downloads.store.checkpoint(id, current.run, state)
                                 downloads.notifyChanged()
                                 postProgressThrottled()
-                            }
+                            },
+                            rateLimiter = downloads.sharedRateLimiter
                         )
                         if (work.stopped.get()) throw TransferStopped()
 
@@ -194,7 +230,8 @@ class NativeDownloadService : JobService() {
                                     downloads.store.audioCheckpoint(id, current.run, audioState)
                                     downloads.notifyChanged()
                                     postProgressThrottled()
-                                }
+                                },
+                                rateLimiter = downloads.sharedRateLimiter
                             )
                             if (work.stopped.get()) throw TransferStopped()
                         }
@@ -343,6 +380,7 @@ class NativeDownloadService : JobService() {
             } catch (_: InterruptedException) {
                 retry = false
             } finally {
+                downloads.releaseTransferSlot(id)
                 work.thread = null
                 downloads.running.remove(id, work)
                 work.done.countDown()
@@ -590,7 +628,7 @@ class NativeDownloadService : JobService() {
         private const val PROGRESS_NOTIFY_INTERVAL_MS = 850L
 
         private val WEB_CLIENT_TAGS = setOf("WEB", "MWEB", "WEB_EMBEDDED_PLAYER", "WEB_REMIX", "TVHTML5", "TVHTML5_SIMPLY_EMBEDDED_PLAYER")
-        private val executor = Executors.newFixedThreadPool(3)
+        private val executor = Executors.newFixedThreadPool(4)
         internal val controlExecutor = Executors.newSingleThreadExecutor()
         private val channelLock = Any()
 

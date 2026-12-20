@@ -536,6 +536,10 @@ fun LibraryScreen(
                                         OfflineStorageCard(
                                             storageUsedMB = storageUsedMB,
                                             completedCount = downloads.count { it.status == "completed" },
+                                            resumableCount = downloads.count {
+                                                it.status in setOf("paused", "failed", "needs-source", "waiting-network")
+                                            },
+                                            onResumeAll = { viewModel.resumeAllDownloads() },
                                             onClearAll = { confirmClearOffline = true }
                                         )
                                     }
@@ -1075,6 +1079,8 @@ private fun LocalVideoRow(
 private fun OfflineStorageCard(
     storageUsedMB: Double?,
     completedCount: Int,
+    resumableCount: Int,
+    onResumeAll: () -> Unit,
     onClearAll: () -> Unit
 ) {
     Column(
@@ -1126,21 +1132,44 @@ private fun OfflineStorageCard(
                 style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
                 color = HampVidColors.ForegroundMuted
             )
-            Box(
-                modifier = Modifier
-                    .minimumInteractiveComponentSize()
-                    .clip(RoundedCornerShape(8.dp))
-                    .clickable(role = Role.Button, onClick = onClearAll)
-                    .padding(horizontal = 8.dp, vertical = 4.dp)
-                    .testTag("offline_clear_all_button"),
-                contentAlignment = Alignment.Center
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Text(
-                    text = "Clear all",
-                    style = MaterialTheme.typography.labelMedium,
-                    fontWeight = FontWeight.SemiBold,
-                    color = MaterialTheme.colorScheme.primary
-                )
+                if (resumableCount > 0) {
+                    Box(
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable(role = Role.Button, onClick = onResumeAll)
+                            .padding(horizontal = 8.dp, vertical = 4.dp)
+                            .testTag("offline_resume_all_button"),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = if (resumableCount == 1) "Resume (1)" else "Resume all ($resumableCount)",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                }
+                Box(
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable(role = Role.Button, onClick = onClearAll)
+                        .padding(horizontal = 8.dp, vertical = 4.dp)
+                        .testTag("offline_clear_all_button"),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = "Clear all",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
             }
         }
     }

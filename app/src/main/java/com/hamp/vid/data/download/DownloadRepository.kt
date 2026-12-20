@@ -374,6 +374,33 @@ class DownloadRepository(
         }
     }
 
+    suspend fun applyNetworkPolicyChange() = withContext(Dispatchers.IO) {
+        native.applyNetworkPolicyChange()
+        refreshDownloadsInternal()
+    }
+
+    suspend fun resumeAllDownloads(): Int = withContext(Dispatchers.IO) {
+        val result = native.resumeAll()
+        var total = result.queuedCount
+        result.needsSourceItems.forEach { item ->
+            autoRecoveryAttempts.remove(item.id)
+            failedClientsByJob.remove(item.id)
+            if (recoveringJobs.add(item.id)) {
+                total++
+                scope.launch {
+                    try {
+                        recoverSourceForJob(item, userInitiated = true)
+                    } finally {
+                        recoveringJobs.remove(item.id)
+                        refreshDownloadsInternal()
+                    }
+                }
+            }
+        }
+        refreshDownloadsInternal()
+        total
+    }
+
     suspend fun removeDownload(fileName: String) = withContext(Dispatchers.IO) {
         native.remove(fileName)
         refreshDownloadsInternal()

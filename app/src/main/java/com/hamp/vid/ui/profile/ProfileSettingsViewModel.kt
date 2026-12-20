@@ -1,7 +1,9 @@
 package com.hamp.vid.ui.profile
 
 import android.app.Activity
+import android.content.Context
 import android.content.Intent
+import android.net.Uri
 import androidx.activity.result.IntentSenderRequest
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
@@ -9,17 +11,21 @@ import com.hamp.vid.data.InMemoryPlaybackPreferences
 import com.hamp.vid.data.PlaybackPreferences
 import com.hamp.vid.data.account.GoogleAuthState
 import com.hamp.vid.data.account.YouTubeSyncRepository
+import com.hamp.vid.data.db.HampVidBackupPayload
 import com.hamp.vid.data.db.HistoryEntity
 import com.hamp.vid.data.db.LibraryRepository
+import com.hamp.vid.data.db.LocalBackupCodec
 import com.hamp.vid.data.db.PlaylistModel
 import com.hamp.vid.data.db.SubscriptionEntity
 import com.hamp.vid.data.download.DownloadRepository
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 sealed class ClearAllDataState {
     data object Idle : ClearAllDataState()
@@ -39,6 +45,23 @@ class ProfileSettingsViewModel(
     val backgroundPlaybackEnabled: StateFlow<Boolean> = playbackPreferences.backgroundPlayback
     val autoEnterPipEnabled: StateFlow<Boolean> = playbackPreferences.autoEnterPip
     val maxAutoQualityHeight: StateFlow<Int> = playbackPreferences.maxAutoQualityHeight
+    val allowMobileDataDownloads: StateFlow<Boolean> = playbackPreferences.allowMobileDataDownloads
+    val maxWifiDownloads: StateFlow<Int> = playbackPreferences.maxWifiDownloads
+    val maxCellularDownloads: StateFlow<Int> = playbackPreferences.maxCellularDownloads
+    val downloadSpeedLimitKbps: StateFlow<Int> = playbackPreferences.downloadSpeedLimitKbps
+    val dataSaverMode: StateFlow<Boolean> = playbackPreferences.dataSaverMode
+
+    private val _backupBusy = MutableStateFlow(false)
+    val backupBusy: StateFlow<Boolean> = _backupBusy.asStateFlow()
+
+    private val _backupStatusMessage = MutableStateFlow<String?>(null)
+    val backupStatusMessage: StateFlow<String?> = _backupStatusMessage.asStateFlow()
+
+    private val _backupErrorMessage = MutableStateFlow<String?>(null)
+    val backupErrorMessage: StateFlow<String?> = _backupErrorMessage.asStateFlow()
+
+    private val _pendingBackupImport = MutableStateFlow<HampVidBackupPayload?>(null)
+    val pendingBackupImport: StateFlow<HampVidBackupPayload?> = _pendingBackupImport.asStateFlow()
 
     fun setAutoplayNext(enabled: Boolean) {
         playbackPreferences.setAutoplayNext(enabled)
@@ -54,6 +77,107 @@ class ProfileSettingsViewModel(
 
     fun setMaxAutoQualityHeight(height: Int) {
         playbackPreferences.setMaxAutoQualityHeight(height)
+    }
+
+    fun setAllowMobileDataDownloads(enabled: Boolean) {
+        playbackPreferences.setAllowMobileDataDownloads(enabled)
+        viewModelScope.launch {
+            runCatching { downloadRepository.applyNetworkPolicyChange() }
+        }
+    }
+
+    fun setMaxWifiDownloads(count: Int) {
+        playbackPreferences.setMaxWifiDownloads(count)
+    }
+
+    fun setMaxCellularDownloads(count: Int) {
+        playbackPreferences.setMaxCellularDownloads(count)
+    }
+
+    fun setDownloadSpeedLimitKbps(kbps: Int) {
+        playbackPreferences.setDownloadSpeedLimitKbps(kbps)
+    }
+
+    fun setDataSaverMode(enabled: Boolean) {
+        playbackPreferences.setDataSaverMode(enabled)
+    }
+
+    fun exportBackupToUri(context: Context, targetUri: Uri) {
+        if (_backupBusy.value) return
+        val appContext = context.applicationContext
+        viewModelScope.launch {
+            _backupBusy.value = true
+            _backupStatusMessage.value = null
+            _backupErrorMessage.value = null
+            runCatching {
+                val payload = libraryRepository.buildBackupSnapshot()
+                val encoded = LocalBackupCodec.encodeBackup(payload)
+                withContext(Dispatchers.IO) {
+                    val out = appContext.contentResolver.openOutputStream(targetUri)
+                        ?: error("Could not open destination file for writing.")
+                    out.bufferedWriter(Charsets.UTF_8).use { it.write(encoded) }
+                }
+                payload
+            }.onSuccess { payload ->
+                _backupStatusMessage.value = "Exported ${payload.totalItemCount} items to backup."
+            }.onFailure { err ->
+                _backupErrorMessage.value = err.message ?: "Backup export failed."
+            }
+            _backupBusy.value = false
+        }
+    }
+
+    fun previewBackupImportFromUri(context: Context, sourceUri: Uri) {
+        if (_backupBusy.value) return
+        val appContext = context.applicationContext
+        viewModelScope.launch {
+            _backupBusy.value = true
+            _backupStatusMessage.value = null
+            _backupErrorMessage.value = null
+            runCatching {
+                val raw = withContext(Dispatchers.IO) {
+                    val input = appContext.contentResolver.openInputStream(sourceUri)
+                        ?: error("Could not open selected backup file.")
+                    input.bufferedReader(Charsets.UTF_8).use { it.readText() }
+                }
+                LocalBackupCodec.decodeBackup(raw).getOrThrow()
+            }.onSuccess { payload ->
+                _pendingBackupImport.value = payload
+            }.onFailure { err ->
+                _backupErrorMessage.value = err.message ?: "Could not read backup file."
+            }
+            _backupBusy.value = false
+        }
+    }
+
+    fun confirmBackupImport() {
+        val payload = _pendingBackupImport.value ?: return
+        _pendingBackupImport.value = null
+        if (_backupBusy.value) return
+        viewModelScope.launch {
+            _backupBusy.value = true
+            _backupStatusMessage.value = null
+            _backupErrorMessage.value = null
+            runCatching {
+                libraryRepository.importBackupMerge(payload)
+            }.onSuccess { summary ->
+                val added = summary.playlistsMerged + summary.subscriptionsMerged +
+                    summary.likesMerged + summary.savesMerged + summary.historyMerged
+                _backupStatusMessage.value = "Backup merged ($added new or updated entries)."
+            }.onFailure { err ->
+                _backupErrorMessage.value = err.message ?: "Backup restore failed."
+            }
+            _backupBusy.value = false
+        }
+    }
+
+    fun dismissPendingBackupImport() {
+        _pendingBackupImport.value = null
+    }
+
+    fun clearBackupMessages() {
+        _backupStatusMessage.value = null
+        _backupErrorMessage.value = null
     }
 
     private val _clearAllState = MutableStateFlow<ClearAllDataState>(ClearAllDataState.Idle)

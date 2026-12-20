@@ -1,6 +1,11 @@
 package com.hamp.vid
 
 import android.app.Application
+import coil.ImageLoader
+import coil.ImageLoaderFactory
+import coil.intercept.Interceptor
+import coil.request.CachePolicy
+import coil.request.ImageResult
 import com.hamp.vid.data.YouTubeRepository
 import com.hamp.vid.data.account.GoogleAuthManager
 import com.hamp.vid.data.account.YouTubeAccountApi
@@ -18,8 +23,29 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 
-class HampVidApplication : Application() {
+class HampVidApplication : Application(), ImageLoaderFactory {
     private val applicationScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    override fun newImageLoader(): ImageLoader =
+        ImageLoader.Builder(this)
+            .components {
+                add(object : Interceptor {
+                    override suspend fun intercept(chain: Interceptor.Chain): ImageResult {
+                        val saveData = playbackPreferences.dataSaverMode.value &&
+                            networkMonitor.profile.value.isMetered
+                        val request = if (saveData) {
+                            chain.request.newBuilder()
+                                .networkCachePolicy(CachePolicy.DISABLED)
+                                .build()
+                        } else {
+                            chain.request
+                        }
+                        return chain.proceed(request)
+                    }
+                })
+            }
+            .crossfade(true)
+            .build()
 
     override fun onCreate() {
         super.onCreate()

@@ -260,6 +260,26 @@ class LibraryViewModel(
         }
     }
 
+    fun resumeAllDownloads() {
+        viewModelScope.launch {
+            runCatching { downloadRepository.resumeAllDownloads() }
+                .onSuccess { count ->
+                    _uiState.update {
+                        it.copy(
+                            snackbarMessage = when (count) {
+                                0 -> "No paused or failed downloads to resume."
+                                1 -> "Resumed 1 download."
+                                else -> "Resumed $count downloads."
+                            }
+                        )
+                    }
+                }
+                .onFailure { err ->
+                    _uiState.update { it.copy(snackbarMessage = err.message ?: "Could not resume downloads.") }
+                }
+        }
+    }
+
     fun removeDownload(item: OfflineDownloadItem) {
         viewModelScope.launch {
             runCatching {

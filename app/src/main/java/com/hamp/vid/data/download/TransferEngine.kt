@@ -44,7 +44,8 @@ class TransferEngine(
         file: File,
         saved: TransferCheckpoint,
         active: () -> Boolean,
-        checkpoint: (TransferCheckpoint) -> Unit
+        checkpoint: (TransferCheckpoint) -> Unit,
+        rateLimiter: TokenBucketRateLimiter? = null
     ): TransferCheckpoint {
         var state = saved
         val hasValidator = strongEtag(state.etag) != null || state.modified != null
@@ -186,6 +187,7 @@ class TransferEngine(
                             }
                             output.write(buffer, 0, count)
                             written += count
+                            rateLimiter?.acquire(count, active)
                             if (written - committed >= 1024 * 1024 || System.nanoTime() - lastCommit >= 1_000_000_000L) {
                                 if (!active()) throw TransferStopped()
                                 state = state.copy(bytes = written)

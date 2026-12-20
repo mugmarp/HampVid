@@ -590,6 +590,164 @@ class LibraryRepository(
         dao.clearOfflineVideoExtras()
     }
 
+    suspend fun buildBackupSnapshot(exportedAtMs: Long = System.currentTimeMillis()): HampVidBackupPayload {
+        val pls = dao.getPlaylistsOnce().map { pl ->
+            BackupPlaylistEntry(
+                id = pl.id,
+                name = pl.name,
+                isPrivate = pl.isPrivate,
+                createdAt = pl.createdAt,
+                videoIds = dao.getPlaylistItemsForPlaylist(pl.id).map { it.videoId }
+            )
+        }
+        val subs = dao.getAllSubscriptionsOnce().map { sub ->
+            BackupSubscriptionEntry(
+                channelId = sub.channelId,
+                name = sub.name,
+                thumbnail = sub.thumbnail,
+                subscribedAt = sub.subscribedAt
+            )
+        }
+        val likes = dao.getLikesOnce().map {
+            BackupVideoEntry(it.videoId, it.title, it.channel, it.thumbnail, it.likedAt)
+        }
+        val saves = dao.getSavesOnce().map {
+            BackupVideoEntry(it.videoId, it.title, it.channel, it.thumbnail, it.savedAt)
+        }
+        val hist = dao.getHistoryOnce().map {
+            BackupVideoEntry(it.videoId, it.title, it.channel, it.thumbnail, it.lastWatchedAt, it.progress)
+        }
+        return HampVidBackupPayload(
+            schemaVersion = HampVidBackupPayload.CURRENT_SCHEMA_VERSION,
+            exportedAtMs = exportedAtMs,
+            playlists = pls,
+            subscriptions = subs,
+            likes = likes,
+            saves = saves,
+            history = hist
+        )
+    }
+
+    suspend fun importBackupMerge(payload: HampVidBackupPayload): BackupImportSummary {
+        var playlistsMerged = 0
+        var subsMerged = 0
+        var likesMerged = 0
+        var savesMerged = 0
+        var historyMerged = 0
+        val catalogEntries = mutableListOf<VideoCatalogEntity>()
+
+        val existingPlaylists = dao.getPlaylistsOnce().associateBy { it.id }
+        for (pl in payload.playlists) {
+            if (pl.id !in existingPlaylists) {
+                dao.insertPlaylist(
+                    PlaylistEntity(
+                        id = pl.id,
+                        name = pl.name,
+                        isPrivate = pl.isPrivate,
+                        createdAt = pl.createdAt,
+                        source = PlaylistEntity.SOURCE_LOCAL
+                    )
+                )
+            }
+            val existingIds = dao.getPlaylistItemsForPlaylist(pl.id).mapTo(HashSet()) { it.videoId }
+            val newItems = pl.videoIds
+                .filter { it !in existingIds }
+                .mapIndexed { idx, vid ->
+                    PlaylistItemEntity(
+                        playlistId = pl.id,
+                        videoId = vid,
+                        position = (existingIds.size + idx).toLong(),
+                        remoteItemId = null
+                    )
+                }
+            if (newItems.isNotEmpty()) dao.upsertPlaylistItems(newItems)
+            if (pl.id !in existingPlaylists || newItems.isNotEmpty()) playlistsMerged++
+        }
+
+        val existingSubs = dao.getAllSubscriptionsOnce().associateBy { it.channelId }
+        for (sub in payload.subscriptions) {
+            if (sub.channelId !in existingSubs) {
+                dao.upsertSubscription(
+                    SubscriptionEntity(
+                        channelId = sub.channelId,
+                        name = sub.name,
+                        thumbnail = sub.thumbnail,
+                        subscribedAt = sub.subscribedAt,
+                        source = PlaylistEntity.SOURCE_LOCAL,
+                        isLocal = true,
+                        isRemote = false
+                    )
+                )
+                subsMerged++
+            }
+        }
+
+        val existingLikes = dao.getLikesOnce().associateBy { it.videoId }
+        for (like in payload.likes) {
+            if (like.videoId !in existingLikes) {
+                dao.upsertLike(
+                    LikedVideoEntity(
+                        videoId = like.videoId,
+                        title = like.title,
+                        channel = like.channel,
+                        thumbnail = like.thumbnail,
+                        likedAt = like.timestampMs
+                    )
+                )
+                likesMerged++
+            }
+            if (like.title.isNotBlank()) {
+                catalogEntries.add(VideoCatalogEntity(like.videoId, like.title, like.channel, like.thumbnail, like.timestampMs))
+            }
+        }
+
+        val existingSaves = dao.getSavesOnce().associateBy { it.videoId }
+        for (save in payload.saves) {
+            if (save.videoId !in existingSaves) {
+                dao.upsertSave(
+                    SavedVideoEntity(
+                        videoId = save.videoId,
+                        title = save.title,
+                        channel = save.channel,
+                        thumbnail = save.thumbnail,
+                        savedAt = save.timestampMs
+                    )
+                )
+                savesMerged++
+            }
+            if (save.title.isNotBlank()) {
+                catalogEntries.add(VideoCatalogEntity(save.videoId, save.title, save.channel, save.thumbnail, save.timestampMs))
+            }
+        }
+
+        val existingHistory = dao.getHistoryOnce().associateBy { it.videoId }
+        for (h in payload.history) {
+            val prev = existingHistory[h.videoId]
+            if (prev == null || h.timestampMs > prev.lastWatchedAt) {
+                dao.upsertHistory(
+                    HistoryEntity(
+                        videoId = h.videoId,
+                        title = h.title,
+                        channel = h.channel,
+                        thumbnail = h.thumbnail,
+                        progress = h.progress.coerceIn(0f, 1f),
+                        lastWatchedAt = h.timestampMs
+                    )
+                )
+                historyMerged++
+            }
+            if (h.title.isNotBlank()) {
+                catalogEntries.add(VideoCatalogEntity(h.videoId, h.title, h.channel, h.thumbnail, h.timestampMs))
+            }
+        }
+
+        if (catalogEntries.isNotEmpty()) {
+            dao.upsertVideoCatalogList(catalogEntries)
+        }
+        dao.pruneHistory()
+        return BackupImportSummary(playlistsMerged, subsMerged, likesMerged, savesMerged, historyMerged)
+    }
+
     suspend fun resetAllLocalData() {
         dao.resetAllLocalData()
     }

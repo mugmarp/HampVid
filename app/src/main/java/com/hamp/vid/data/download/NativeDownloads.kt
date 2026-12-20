@@ -13,6 +13,8 @@ import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
+import com.hamp.vid.HampVidApplication
+import com.hamp.vid.domain.NetworkPolicy
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import org.json.JSONObject
 import java.io.File
@@ -52,7 +54,45 @@ class NativeDownloads private constructor(private val context: Context) {
     private val locks = ConcurrentHashMap<String, ReentrantLock>()
     private val recovering = ConcurrentHashMap.newKeySet<Int>()
     private val cancelledJobIds = ConcurrentHashMap.newKeySet<Int>()
+    private val activeTransferSlots = ConcurrentHashMap.newKeySet<Int>()
     private val publicationExecutor = java.util.concurrent.Executors.newSingleThreadExecutor()
+
+    private fun preferences() = (context.applicationContext as? HampVidApplication)?.playbackPreferences
+
+    internal fun allowMobileData(): Boolean = preferences()?.allowMobileDataDownloads?.value ?: true
+    internal fun maxWifiDownloads(): Int = preferences()?.maxWifiDownloads?.value ?: 2
+    internal fun maxCellularDownloads(): Int = preferences()?.maxCellularDownloads?.value ?: 1
+
+    internal val sharedRateLimiter = TokenBucketRateLimiter(
+        bytesPerSecondProvider = {
+            val kbps = preferences()?.downloadSpeedLimitKbps?.value ?: 0
+            if (kbps <= 0) 0L else kbps.toLong() * 1024L
+        }
+    )
+
+    internal fun tryAcquireTransferSlot(jobId: Int, isMetered: Boolean): DownloadGateDecision {
+        if (isMetered && !allowMobileData()) return DownloadGateDecision.WAIT_UNMETERED
+        synchronized(activeTransferSlots) {
+            if (activeTransferSlots.contains(jobId)) return DownloadGateDecision.ALLOW
+            val decision = DownloadConcurrencyPolicy.canStartDownload(
+                isMetered = isMetered,
+                allowMobileData = allowMobileData(),
+                activeCount = activeTransferSlots.size,
+                maxWifi = maxWifiDownloads(),
+                maxCellular = maxCellularDownloads()
+            )
+            if (decision == DownloadGateDecision.ALLOW) {
+                activeTransferSlots.add(jobId)
+            }
+            return decision
+        }
+    }
+
+    internal fun releaseTransferSlot(jobId: Int) {
+        synchronized(activeTransferSlots) {
+            activeTransferSlots.remove(jobId)
+        }
+    }
 
     private val _updates = MutableSharedFlow<Unit>(
         replay = 0,
@@ -112,7 +152,7 @@ class NativeDownloads private constructor(private val context: Context) {
             schedulerId(row.id),
             ComponentName(context, NativeDownloadService::class.java)
         )
-            .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY)
+            .setRequiredNetworkType(DownloadConcurrencyPolicy.requiredJobNetworkType(allowMobileData()))
             .setPersisted(true)
             .setBackoffCriteria(10000, JobInfo.BACKOFF_POLICY_EXPONENTIAL)
             .setRequiresStorageNotLow(true)
@@ -291,22 +331,72 @@ class NativeDownloads private constructor(private val context: Context) {
         }
     }
 
+    fun applyNetworkPolicyChange() {
+        val allowMobile = allowMobileData()
+        val meteredNow = runCatching { NetworkPolicy.currentProfile(context).isMetered }.getOrDefault(false)
+        store.rows().forEach { row ->
+            lock(row.name).withLock {
+                val current = store.row(row.id) ?: return@withLock
+                if (current.status !in ACTIVE_STATUSES) return@withLock
+                if (!allowMobile && meteredNow && running[row.id] != null) {
+                    store.state(row.id, "waiting-network", "Waiting for Wi-Fi…")
+                    running[row.id]?.stop()
+                    schedule(requireNotNull(store.row(row.id)), userInitiated = false)
+                } else if (current.status in listOf("queued", "waiting-network", "retrying") && running[row.id] == null) {
+                    if (allowMobile && current.status == "waiting-network") {
+                        store.state(row.id, "queued")
+                    }
+                    schedule(requireNotNull(store.row(row.id)), userInitiated = false)
+                }
+            }
+        }
+        notifyChanged()
+    }
+
     fun resume(id: Int): String {
         val row = requireNotNull(store.row(id)) { "Download no longer exists." }
         awaitStopped(id)
         return lock(row.name).withLock {
             val current = requireNotNull(store.row(id))
-            check(current.status in listOf("paused", "failed", "needs-source")) {
+            check(current.status in listOf("paused", "failed", "needs-source", "waiting-network")) {
                 "This download cannot be resumed."
             }
             val nextStatus = if (current.status in listOf("failed", "needs-source")) "needs-source" else "queued"
             store.state(id, nextStatus)
-            if (current.status == "paused") {
+            if (current.status in listOf("paused", "waiting-network")) {
                 schedule(requireNotNull(store.row(id)), userInitiated = true)
             }
             notifyChanged()
             nextStatus
         }
+    }
+
+    data class ResumeAllResult(
+        val queuedCount: Int,
+        val needsSourceItems: List<OfflineDownloadItem>
+    )
+
+    fun resumeAll(): ResumeAllResult {
+        var queued = 0
+        val needsSource = mutableListOf<OfflineDownloadItem>()
+        store.rows().forEach { row ->
+            if (row.status !in listOf("paused", "failed", "needs-source", "waiting-network")) return@forEach
+            if (running[row.id] != null) return@forEach
+            lock(row.name).withLock {
+                val current = store.row(row.id) ?: return@withLock
+                if (current.status !in listOf("paused", "failed", "needs-source", "waiting-network")) return@withLock
+                if (current.status in listOf("failed", "needs-source")) {
+                    store.state(row.id, "needs-source")
+                    needsSource.add(store.snapshot(requireNotNull(store.row(row.id))))
+                } else {
+                    store.state(row.id, "queued")
+                    schedule(requireNotNull(store.row(row.id)), userInitiated = true)
+                    queued++
+                }
+            }
+        }
+        notifyChanged()
+        return ResumeAllResult(queuedCount = queued, needsSourceItems = needsSource)
     }
 
     fun replaceSource(id: Int, source: Map<String, Any?>, userInitiated: Boolean = true) {

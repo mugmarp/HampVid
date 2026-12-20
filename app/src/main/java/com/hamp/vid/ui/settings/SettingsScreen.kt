@@ -89,11 +89,14 @@ fun SettingsScreen(
         if (maxAutoQualityHeight > 0) add("${maxAutoQualityHeight}p max")
     }.ifEmpty { listOf("All off") }.joinToString(" · ")
 
+    val dataSaverMode by viewModel.dataSaverMode.collectAsStateWithLifecycle()
+
     val storageSummary = buildList {
         storageUsedMB?.let { mb ->
             add(String.format(Locale.US, "%.1f MB offline", mb))
         }
         add(if (history.size == 1) "1 watched" else "${history.size} watched")
+        if (dataSaverMode) add("Data saver")
     }.joinToString(" · ")
 
     val subscriptionsSummary = when (subscriptions.size) {
