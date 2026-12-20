@@ -197,7 +197,8 @@ fun SearchScreen(
                         .background(MaterialTheme.colorScheme.surface)
                         .testTag("search_suggestions_list")
                 ) {
-                    state.suggestions.take(5).forEachIndexed { idx, suggestion ->
+                    val visibleSuggestions = state.suggestions.take(8)
+                    visibleSuggestions.forEachIndexed { idx, suggestion ->
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -231,13 +232,13 @@ fun SearchScreen(
                             ) {
                                 Icon(
                                     imageVector = Icons.Outlined.NorthWest,
-                                    contentDescription = "Use suggestion",
+                                    contentDescription = "Fill search with $suggestion",
                                     tint = HampVidSemantic.colors.foregroundMuted,
                                     modifier = Modifier.size(18.dp)
                                 )
                             }
                         }
-                        if (idx < state.suggestions.take(5).lastIndex) {
+                        if (idx < visibleSuggestions.lastIndex) {
                             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant, thickness = 0.5.dp)
                         }
                     }

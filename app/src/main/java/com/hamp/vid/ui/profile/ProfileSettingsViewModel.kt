@@ -24,14 +24,21 @@ import com.hamp.vid.data.db.LocalBackupCodec
 import com.hamp.vid.data.db.PlaylistModel
 import com.hamp.vid.data.db.SubscriptionEntity
 import com.hamp.vid.data.download.DownloadRepository
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
+import java.util.concurrent.atomic.AtomicInteger
 
 sealed class ClearAllDataState {
     data object Idle : ClearAllDataState()
@@ -176,22 +183,49 @@ class ProfileSettingsViewModel(
         viewModelScope.launch {
             _checkingSubscriptionUpdates.value = true
             _subscriptionCheckMessage.value = null
-            var newCount = 0
-            currentSubs.take(12).forEach { sub ->
-                val latest = repo.fetchLatestChannelVideo(sub.channelId)
-                if (latest != null) {
-                    val beforeNew = subscriptionBadgeTracker.statuses.value[sub.channelId]?.hasNewVideo == true
-                    subscriptionBadgeTracker.recordObservedVideo(sub.channelId, latest.id, latest.title)
-                    val afterNew = subscriptionBadgeTracker.statuses.value[sub.channelId]?.hasNewVideo == true
-                    if (!beforeNew && afterNew) newCount++
+            try {
+                val semaphore = Semaphore(4)
+                val newCount = AtomicInteger(0)
+                val failedCount = AtomicInteger(0)
+                coroutineScope {
+                    currentSubs.map { sub ->
+                        async {
+                            semaphore.withPermit {
+                                val latest = try {
+                                    repo.fetchLatestChannelVideo(sub.channelId)
+                                } catch (e: CancellationException) {
+                                    if (e is kotlinx.coroutines.TimeoutCancellationException) {
+                                        failedCount.incrementAndGet()
+                                        return@withPermit
+                                    }
+                                    throw e
+                                } catch (_: Throwable) {
+                                    failedCount.incrementAndGet()
+                                    return@withPermit
+                                }
+                                if (latest != null && subscriptions.value.any { it.channelId == sub.channelId }) {
+                                    val beforeNew = subscriptionBadgeTracker.statuses.value[sub.channelId]?.hasNewVideo == true
+                                    subscriptionBadgeTracker.recordObservedVideo(sub.channelId, latest.id, latest.title)
+                                    val afterNew = subscriptionBadgeTracker.statuses.value[sub.channelId]?.hasNewVideo == true
+                                    if (!beforeNew && afterNew) newCount.incrementAndGet()
+                                }
+                            }
+                        }
+                    }.awaitAll()
                 }
-            }
-            _checkingSubscriptionUpdates.value = false
-            val totalUnread = subscriptionBadgeTracker.statuses.value.values.count { it.hasNewVideo }
-            _subscriptionCheckMessage.value = when {
-                newCount > 0 -> "$newCount new upload${if (newCount == 1) "" else "s"} found."
-                totalUnread > 0 -> "$totalUnread channel${if (totalUnread == 1) "" else "s"} with new uploads."
-                else -> "All subscribed channels checked — no new uploads."
+                val found = newCount.get()
+                val failed = failedCount.get()
+                val totalUnread = subscriptionBadgeTracker.statuses.value.values.count { it.hasNewVideo }
+                _subscriptionCheckMessage.value = when {
+                    failed == currentSubs.size -> "Could not reach YouTube to check uploads."
+                    found > 0 && failed > 0 -> "$found new upload${if (found == 1) "" else "s"} found ($failed channel${if (failed == 1) "" else "s"} failed)."
+                    found > 0 -> "$found new upload${if (found == 1) "" else "s"} found."
+                    failed > 0 -> "Checked ${currentSubs.size - failed} of ${currentSubs.size} channels ($failed failed)."
+                    totalUnread > 0 -> "$totalUnread channel${if (totalUnread == 1) "" else "s"} with new uploads."
+                    else -> "All subscribed channels checked — no new uploads."
+                }
+            } finally {
+                _checkingSubscriptionUpdates.value = false
             }
         }
     }

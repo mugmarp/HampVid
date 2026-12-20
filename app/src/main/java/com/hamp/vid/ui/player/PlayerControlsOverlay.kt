@@ -855,22 +855,37 @@ internal fun BoxScope.PlayerControlsLayer(
                 }
 
                 if (!state.offlineOnly && showNativeVideo && state.audioTracks.size > 1) {
-                    PlayerControlPill(
-                        onClick = props.onOpenAudioTracks,
-                        testTag = "player_audio_track_button"
+                    val activeTrack = state.audioTracks.firstOrNull { it.id == state.selectedAudioTrackId }
+                        ?: state.audioTracks.first()
+                    val baseCode = activeTrack.languageCode?.substringBefore('-')?.uppercase() ?: "AUD"
+                    val sharesLanguage = state.audioTracks.count {
+                        it.languageCode?.substringBefore('-')?.uppercase() == baseCode
+                    } > 1
+                    val pillText = if (sharesLanguage) {
+                        when (activeTrack.kind) {
+                            com.hamp.vid.domain.AudioTrackKind.DESCRIPTIVE -> "$baseCode·AD"
+                            com.hamp.vid.domain.AudioTrackKind.DUBBED -> "$baseCode·D"
+                            else -> baseCode
+                        }
+                    } else {
+                        baseCode
+                    }
+                    Box(
+                        modifier = Modifier.semantics {
+                            contentDescription = "Audio track: ${activeTrack.label}"
+                        }
                     ) {
-                        val activeLang = state.audioTracks
-                            .firstOrNull { it.id == state.selectedAudioTrackId }
-                            ?.languageCode
-                            ?.substringBefore('-')
-                            ?.uppercase()
-                            ?: "AUD"
-                        Text(
-                            text = activeLang,
-                            color = Color.White,
-                            style = MaterialTheme.typography.labelMedium,
-                            fontWeight = FontWeight.Bold
-                        )
+                        PlayerControlPill(
+                            onClick = props.onOpenAudioTracks,
+                            testTag = "player_audio_track_button"
+                        ) {
+                            Text(
+                                text = pillText,
+                                color = Color.White,
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
                     }
                 }
 

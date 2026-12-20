@@ -737,7 +737,7 @@ object MediaSelection {
                 val langAttr = a.audioLanguage?.let { """ lang="${escapeXml(it)}"""" }.orEmpty()
                 val roleValue = when {
                     a.isDescriptiveAudio -> "description"
-                    a.isOriginalAudio -> "main"
+                    a.isOriginalAudio -> "alternate"
                     else -> "dub"
                 }
                 val repId = escapeXml(a.formatId ?: "ax$extraIdx")

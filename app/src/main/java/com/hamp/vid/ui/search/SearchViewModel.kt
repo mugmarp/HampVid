@@ -88,8 +88,13 @@ class SearchViewModel(
         if (playbackPreferences.showSearchSuggestions.value) {
             suggestionsJob = viewModelScope.launch {
                 delay(180L)
-                val items = runCatching { youTubeRepository.fetchSearchSuggestions(normalized) }
-                    .getOrDefault(emptyList())
+                val items = try {
+                    youTubeRepository.fetchSearchSuggestions(normalized)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Throwable) {
+                    emptyList()
+                }
                 if (_uiState.value.query.trim() == normalized && playbackPreferences.showSearchSuggestions.value) {
                     _uiState.update { it.copy(suggestions = items) }
                 }

@@ -620,6 +620,9 @@ fun ProfileScreen(
     if (showSubscriptionsSheet) {
         SubscriptionsModalSheet(
             subscriptions = subscriptions,
+            showBadges = showSubscriptionBadges,
+            statuses = subscriptionStatuses,
+            onMarkChannelSeen = { viewModel.markChannelSeen(it) },
             onDismiss = { showSubscriptionsSheet = false },
             onUnsubscribe = { unsubscribeTarget = it }
         )
@@ -728,8 +731,17 @@ fun SubscriptionRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .then(if (onRowClick != null) Modifier.clickable(role = Role.Button, onClick = onRowClick) else Modifier)
-            .padding(horizontal = 14.dp, vertical = 12.dp),
+            .then(
+                if (onRowClick != null) {
+                    Modifier.clickable(
+                        role = Role.Button,
+                        onClickLabel = if (hasNewBadge) "Mark as seen" else null,
+                        onClick = onRowClick
+                    )
+                } else Modifier
+            )
+            .padding(horizontal = 14.dp, vertical = 12.dp)
+            .testTag("subscription_row_${sub.channelId}"),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp)
     ) {
@@ -834,6 +846,9 @@ fun SubscriptionRow(
 @Composable
 fun SubscriptionsModalSheet(
     subscriptions: List<SubscriptionEntity>,
+    showBadges: Boolean = false,
+    statuses: Map<String, com.hamp.vid.data.SubscriptionChannelStatus> = emptyMap(),
+    onMarkChannelSeen: (String) -> Unit = {},
     onDismiss: () -> Unit,
     onUnsubscribe: (SubscriptionEntity) -> Unit
 ) {
@@ -898,10 +913,13 @@ fun SubscriptionsModalSheet(
             } else {
                 LazyColumn(modifier = Modifier.fillMaxWidth()) {
                     items(subscriptions, key = { it.channelId }) { sub ->
+                        val hasNew = showBadges && statuses[sub.channelId]?.hasNewVideo == true
                         SubscriptionRow(
                             sub = sub,
                             actionLabel = "Unsubscribe",
                             isDestructiveStyle = true,
+                            hasNewBadge = hasNew,
+                            onRowClick = if (hasNew) ({ onMarkChannelSeen(sub.channelId) }) else null,
                             onAction = { onUnsubscribe(sub) }
                         )
                         HorizontalDivider(

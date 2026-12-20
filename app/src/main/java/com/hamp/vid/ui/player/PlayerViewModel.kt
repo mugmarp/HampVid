@@ -486,7 +486,11 @@ class PlayerViewModel(
         viewModelScope.launch {
             playbackPreferences.autoFullscreen.collect { enabled ->
                 _uiState.update { cur ->
-                    if (cur.autoFullscreenEnabled == enabled) cur else cur.copy(autoFullscreenEnabled = enabled)
+                    if (cur.autoFullscreenEnabled == enabled && (!enabled || cur.isFullscreen)) cur
+                    else cur.copy(
+                        autoFullscreenEnabled = enabled,
+                        isFullscreen = if (enabled) true else cur.isFullscreen
+                    )
                 }
             }
         }
@@ -941,8 +945,10 @@ class PlayerViewModel(
                 captionLoading = false,
                 captionRefreshing = false,
                 captionError = null,
+                audioTracks = emptyList(),
+                selectedAudioTrackId = null,
                 relatedVideos = emptyList(),
-                relatedLoading = true,
+                relatedLoading = playbackPreferences.showRelatedContent.value,
                 relatedError = null,
                 comments = emptyList(),
                 commentCount = null,
@@ -1040,8 +1046,10 @@ class PlayerViewModel(
                 captionLoading = false,
                 captionRefreshing = false,
                 captionError = null,
+                audioTracks = emptyList(),
+                selectedAudioTrackId = null,
                 relatedVideos = emptyList(),
-                relatedLoading = !nextOfflineOnly,
+                relatedLoading = !nextOfflineOnly && playbackPreferences.showRelatedContent.value,
                 relatedError = null,
                 comments = emptyList(),
                 commentCount = null,
@@ -1395,10 +1403,16 @@ class PlayerViewModel(
         )
         if (rebuilt.isEmpty()) return
         val combined = offlineCandidatesFor(activeLocalUri) + rebuilt
-        val preferredIdx = combined.indexOfFirst {
-            it.contentType == ContentType.DASH || it.contentType == ContentType.HLS
-        }.takeIf { it >= 0 } ?: 0
+        val preferredIdx = combined.indexOfFirst { it.contentType == ContentType.DASH }
+            .takeIf { it >= 0 }
+            ?: combined.indexOfFirst { it.contentType == ContentType.ADAPTIVE_VIDEO && !it.audioUri.isNullOrBlank() }
+                .takeIf { it >= 0 }
+            ?: combined.indexOfFirst { it.contentType == ContentType.PROGRESSIVE }
+                .takeIf { it >= 0 }
+            ?: 0
         val active = combined.getOrNull(preferredIdx)
+        triedCandidateIndices.clear()
+        manualCandidatePinActive = false
         _uiState.update { cur ->
             cur.copy(
                 allCandidates = combined,
@@ -1454,7 +1468,8 @@ class PlayerViewModel(
             preferSafeAvc = true,
             durationSeconds = details.durationSeconds,
             networkMaxVideoHeight = minOf(720, initialAutoCeiling() ?: 720),
-            maxAudioBitrateBps = networkProfile.maxAudioBitrateBps
+            maxAudioBitrateBps = networkProfile.maxAudioBitrateBps,
+            preferredAudioTrackKey = state.selectedAudioTrackId
         )
         val firstReranked = reranked.firstOrNull() ?: return false
         val sameDash = active?.contentType == ContentType.DASH &&
@@ -1847,7 +1862,8 @@ class PlayerViewModel(
                                 preferSafeAvc = preferSafeAvc,
                                 durationSeconds = details.durationSeconds,
                                 networkMaxVideoHeight = networkProfile.initialMaxVideoHeight,
-                                maxAudioBitrateBps = networkProfile.maxAudioBitrateBps
+                                maxAudioBitrateBps = networkProfile.maxAudioBitrateBps,
+                                preferredAudioTrackKey = cur.selectedAudioTrackId
                             )
                             val baseOffline = offlineCandidatesFor(cur.localUri)
                             val updatedCandidates = if (refreshedCandidates.isNotEmpty()) {
@@ -2259,6 +2275,9 @@ class PlayerViewModel(
             manualQualityLockStallCount = 0
             lastStallStepAtMs = Long.MIN_VALUE
             triedCandidateIndices.clear()
+            val extractedAudioTracks = AudioTrackSupport.extractAudioTrackOptions(details.nativePlaybackCandidates)
+            val initialAudioTrackId = extractedAudioTracks.firstOrNull { it.isOriginal }?.id
+                ?: extractedAudioTracks.firstOrNull()?.id
             _uiState.update { cur ->
                 val updatedQueue = cur.queue.map { q ->
                     if (q.videoId == targetVideoId) {
@@ -2289,16 +2308,15 @@ class PlayerViewModel(
                         activeTrackHeight = active?.height,
                         preferSafeAvc = preferSafeAvc
                     ),
-                    audioTracks = AudioTrackSupport.extractAudioTrackOptions(details.nativePlaybackCandidates),
-                    selectedAudioTrackId = AudioTrackSupport.extractAudioTrackOptions(details.nativePlaybackCandidates)
-                        .firstOrNull()?.id,
+                    audioTracks = extractedAudioTracks,
+                    selectedAudioTrackId = initialAudioTrackId,
                     captionTracks = details.captionTracks,
                     playbackError = null,
                     queue = updatedQueue
                 )
             }
             if (details.channelId.isNotBlank()) {
-                subscriptionBadgeTracker?.markChannelSeen(details.channelId, targetVideoId)
+                subscriptionBadgeTracker?.markVideoWatched(details.channelId, targetVideoId)
             }
             libraryRepository.recordHistory(
                 targetVideoId,

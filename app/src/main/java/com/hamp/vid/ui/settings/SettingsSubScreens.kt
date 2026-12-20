@@ -81,7 +81,7 @@ import androidx.compose.material.icons.outlined.DarkMode
 import androidx.compose.material.icons.outlined.Fullscreen
 import androidx.compose.material.icons.outlined.LightMode
 import androidx.compose.material.icons.outlined.NotificationsActive
-import androidx.compose.material.icons.outlined.PlaylistPlay
+import androidx.compose.material.icons.automirrored.outlined.PlaylistPlay
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.ScreenRotation
 import androidx.compose.material.icons.outlined.Search
@@ -401,7 +401,7 @@ fun SettingsPlaybackScreen(
                 )
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant, thickness = 0.5.dp)
                 SettingsToggleRow(
-                    icon = Icons.Outlined.PlaylistPlay,
+                    icon = Icons.AutoMirrored.Outlined.PlaylistPlay,
                     label = "Related videos",
                     detail = "Show Up Next suggestions below the player",
                     checked = showRelatedContent,

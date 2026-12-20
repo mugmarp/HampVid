@@ -1,6 +1,8 @@
 package com.hamp.vid.ui.player
 
 import android.content.Context
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.hasScrollAction
@@ -9,9 +11,11 @@ import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToNode
+import androidx.compose.ui.test.performSemanticsAction
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import com.hamp.vid.data.DefaultScreenOrientation
+import com.hamp.vid.data.InMemorySubscriptionBadgeTracker
 import com.hamp.vid.data.SharedPrefsPlaybackPreferences
 import com.hamp.vid.data.SharedPrefsSubscriptionBadgeTracker
 import com.hamp.vid.data.YouTubeRepository
@@ -20,6 +24,7 @@ import com.hamp.vid.data.account.YouTubeAccountApi
 import com.hamp.vid.data.account.YouTubeSyncRepository
 import com.hamp.vid.data.db.HampVidDatabase
 import com.hamp.vid.data.db.LibraryRepository
+import com.hamp.vid.data.db.SubscriptionEntity
 import com.hamp.vid.data.download.DownloadRepository
 import com.hamp.vid.data.innertube.AndroidBotGuardPoTokenProvider
 import com.hamp.vid.data.innertube.InnerTubeClient
@@ -32,6 +37,7 @@ import com.hamp.vid.domain.MediaContainer
 import com.hamp.vid.domain.MediaSelection
 import com.hamp.vid.domain.PlaybackSource
 import com.hamp.vid.ui.profile.ProfileSettingsViewModel
+import com.hamp.vid.ui.profile.SubscriptionsModalSheet
 import com.hamp.vid.ui.settings.SettingsPlaybackScreen
 import com.hamp.vid.ui.theme.HampVidTheme
 import okhttp3.OkHttpClient
@@ -236,6 +242,8 @@ class Phase7FeaturesTest {
         assertTrue(
             spanishXml.contains("""<AdaptationSet id="1" contentType="audio" mimeType="audio/mp4" lang="es"""")
         )
+        assertEquals(1, Regex("""value="main"""").findAll(spanishXml).count())
+        assertTrue(spanishXml.contains("""value="alternate""""))
     }
 
     @Test
@@ -292,6 +300,58 @@ class Phase7FeaturesTest {
 
         reloaded.removeChannel("ch1")
         assertNull(reloaded.statuses.value["ch1"])
+
+        // markVideoWatched: older video must NOT overwrite or clear a newer unseen upload
+        reloaded.recordObservedVideo("ch3", "old1", "Old Video")
+        reloaded.recordObservedVideo("ch3", "new2", "New Video")
+        assertTrue(reloaded.statuses.value["ch3"]!!.hasNewVideo)
+        reloaded.markVideoWatched("ch3", "old1")
+        assertTrue(reloaded.statuses.value["ch3"]!!.hasNewVideo)
+        assertEquals("new2", reloaded.statuses.value["ch3"]!!.latestVideoId)
+        reloaded.markVideoWatched("ch3", "new2")
+        assertFalse(reloaded.statuses.value["ch3"]!!.hasNewVideo)
+        assertEquals("new2", reloaded.statuses.value["ch3"]!!.lastSeenVideoId)
+
+        val mem = InMemorySubscriptionBadgeTracker()
+        mem.recordObservedVideo("ch9", "v1", "One")
+        mem.recordObservedVideo("ch9", "v2", "Two")
+        mem.markVideoWatched("ch9", "v1")
+        assertTrue(mem.statuses.value["ch9"]!!.hasNewVideo)
+        mem.markVideoWatched("ch9", "v2")
+        assertFalse(mem.statuses.value["ch9"]!!.hasNewVideo)
+    }
+
+    @Test
+    fun subscriptionsModalSheet_displaysAndClearsNewBadge() {
+        val tracker = InMemorySubscriptionBadgeTracker()
+        tracker.recordObservedVideo("ch_a", "v1", "Old")
+        tracker.recordObservedVideo("ch_a", "v2", "Latest")
+        val sub = SubscriptionEntity(
+            channelId = "ch_a",
+            name = "Creator A",
+            thumbnail = "",
+            subscribedAt = 1L
+        )
+
+        composeRule.setContent {
+            val statuses by tracker.statuses.collectAsState()
+            HampVidTheme {
+                SubscriptionsModalSheet(
+                    subscriptions = listOf(sub),
+                    showBadges = true,
+                    statuses = statuses,
+                    onMarkChannelSeen = { tracker.markChannelSeen(it) },
+                    onDismiss = {},
+                    onUnsubscribe = {}
+                )
+            }
+        }
+
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("subscription_new_badge_ch_a", useUnmergedTree = true).assertIsDisplayed()
+        composeRule.onNodeWithTag("subscription_row_ch_a").performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnClick)
+        composeRule.waitForIdle()
+        assertFalse("Expected badge to clear after row click, status=${tracker.statuses.value["ch_a"]}", tracker.statuses.value["ch_a"]!!.hasNewVideo)
     }
 
     @Test

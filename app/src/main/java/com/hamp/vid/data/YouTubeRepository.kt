@@ -18,6 +18,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
 import java.util.LinkedHashMap
 
@@ -262,11 +263,9 @@ class YouTubeRepository(
     ): LiveVideo? {
         val clean = channelId.trim()
         if (!clean.startsWith("UC")) return null
-        return runCatching {
-            withTimeoutOrNull(4500L) {
-                BrowseExtractor.extractBrowse(innerTube, clean, "EgZ2aWRlb3PyBgQKAjoA", region)
-            }?.firstOrNull()
-        }.getOrNull()
+        return withTimeout(4500L) {
+            BrowseExtractor.extractBrowse(innerTube, clean, "EgZ2aWRlb3PyBgQKAjoA", region)
+        }.firstOrNull()
     }
 
     private suspend fun cacheResult(key: String, result: DiscoveryResult) {

@@ -118,9 +118,10 @@ class HomeViewModel(
                         libraryRepository.subscriptions.first().mapTo(HashSet()) { it.channelId }
                     }.getOrDefault(emptySet())
                     if (subscribedIds.isNotEmpty()) {
+                        val observedChannels = HashSet<String>()
                         result.items.forEach { video ->
                             val cid = video.channelId.trim()
-                            if (cid.isNotEmpty() && cid in subscribedIds) {
+                            if (cid.isNotEmpty() && cid in subscribedIds && observedChannels.add(cid)) {
                                 tracker.recordObservedVideo(cid, video.id, video.title)
                             }
                         }
