@@ -304,6 +304,132 @@ interface HampVidDao {
     suspend fun clearOfflineVideoExtras()
 
     @Transaction
+    suspend fun mergeBackupPayload(payload: HampVidBackupPayload): BackupImportSummary {
+        var playlistsMerged = 0
+        var subsMerged = 0
+        var likesMerged = 0
+        var savesMerged = 0
+        val catalogEntries = mutableListOf<VideoCatalogEntity>()
+
+        val existingPlaylists = getPlaylistsOnce().associateBy { it.id }
+        for (pl in payload.playlists) {
+            if (pl.id !in existingPlaylists) {
+                insertPlaylist(
+                    PlaylistEntity(
+                        id = pl.id,
+                        name = pl.name,
+                        isPrivate = pl.isPrivate,
+                        createdAt = pl.createdAt,
+                        source = PlaylistEntity.SOURCE_LOCAL
+                    )
+                )
+            }
+            val existingIds = getPlaylistItemsForPlaylist(pl.id).mapTo(HashSet()) { it.videoId }
+            val newItems = pl.videoIds
+                .filter { it !in existingIds }
+                .mapIndexed { idx, vid ->
+                    PlaylistItemEntity(
+                        playlistId = pl.id,
+                        videoId = vid,
+                        position = (existingIds.size + idx).toLong(),
+                        remoteItemId = null
+                    )
+                }
+            if (newItems.isNotEmpty()) upsertPlaylistItems(newItems)
+            if (pl.id !in existingPlaylists || newItems.isNotEmpty()) playlistsMerged++
+        }
+
+        val existingSubs = getAllSubscriptionsOnce().associateBy { it.channelId }
+        for (sub in payload.subscriptions) {
+            if (sub.channelId !in existingSubs) {
+                upsertSubscription(
+                    SubscriptionEntity(
+                        channelId = sub.channelId,
+                        name = sub.name,
+                        thumbnail = LocalBackupCodec.sanitizeHttpsUrl(sub.thumbnail),
+                        subscribedAt = sub.subscribedAt,
+                        source = PlaylistEntity.SOURCE_LOCAL,
+                        isLocal = true,
+                        isRemote = false
+                    )
+                )
+                subsMerged++
+            }
+        }
+
+        val existingLikes = getLikesOnce().associateBy { it.videoId }
+        for (like in payload.likes) {
+            val safeThumb = LocalBackupCodec.sanitizeHttpsUrl(like.thumbnail)
+            if (like.videoId !in existingLikes) {
+                upsertLike(
+                    LikedVideoEntity(
+                        videoId = like.videoId,
+                        title = like.title,
+                        channel = like.channel,
+                        thumbnail = safeThumb,
+                        likedAt = like.timestampMs
+                    )
+                )
+                likesMerged++
+            }
+            if (like.title.isNotBlank()) {
+                catalogEntries.add(VideoCatalogEntity(like.videoId, like.title, like.channel, safeThumb, like.timestampMs))
+            }
+        }
+
+        val existingSaves = getSavesOnce().associateBy { it.videoId }
+        for (save in payload.saves) {
+            val safeThumb = LocalBackupCodec.sanitizeHttpsUrl(save.thumbnail)
+            if (save.videoId !in existingSaves) {
+                upsertSave(
+                    SavedVideoEntity(
+                        videoId = save.videoId,
+                        title = save.title,
+                        channel = save.channel,
+                        thumbnail = safeThumb,
+                        savedAt = save.timestampMs
+                    )
+                )
+                savesMerged++
+            }
+            if (save.title.isNotBlank()) {
+                catalogEntries.add(VideoCatalogEntity(save.videoId, save.title, save.channel, safeThumb, save.timestampMs))
+            }
+        }
+
+        val existingHistory = getHistoryOnce().associateBy { it.videoId }
+        val touchedHistory = mutableSetOf<String>()
+        for (h in payload.history) {
+            val safeThumb = LocalBackupCodec.sanitizeHttpsUrl(h.thumbnail)
+            val prev = existingHistory[h.videoId]
+            if (prev == null || h.timestampMs > prev.lastWatchedAt) {
+                upsertHistory(
+                    HistoryEntity(
+                        videoId = h.videoId,
+                        title = h.title,
+                        channel = h.channel,
+                        thumbnail = safeThumb,
+                        progress = h.progress.coerceIn(0f, 1f),
+                        lastWatchedAt = h.timestampMs
+                    )
+                )
+                touchedHistory.add(h.videoId)
+            }
+            if (h.title.isNotBlank()) {
+                catalogEntries.add(VideoCatalogEntity(h.videoId, h.title, h.channel, safeThumb, h.timestampMs))
+            }
+        }
+
+        if (catalogEntries.isNotEmpty()) {
+            upsertVideoCatalogList(catalogEntries)
+        }
+        pruneHistory()
+        val survivingHistoryIds = if (touchedHistory.isEmpty()) emptySet() else getHistoryOnce().mapTo(HashSet()) { it.videoId }
+        val historyMerged = touchedHistory.count { it in survivingHistoryIds }
+        return BackupImportSummary(playlistsMerged, subsMerged, likesMerged, savesMerged, historyMerged)
+    }
+
+    @Transaction
     suspend fun resetAllLocalData() {
         clearHistory()
         clearLikes()

@@ -153,8 +153,52 @@ class Phase5ControlsAndBackupTest {
         assertEquals(0.45f, decoded.history.single().progress, 0.001f)
 
         assertTrue(LocalBackupCodec.decodeBackup("not-json").isFailure)
-        assertTrue(LocalBackupCodec.decodeBackup("""{"schemaVersion":99}""").isFailure)
+        assertTrue(LocalBackupCodec.decodeBackup("""{"app":"HampVid","schemaVersion":99}""").isFailure)
+        assertTrue(LocalBackupCodec.decodeBackup("""{"schemaVersion":1}""").isFailure)
+        assertTrue(LocalBackupCodec.decodeBackup("""{"app":"OtherApp","schemaVersion":1}""").isFailure)
         assertTrue(LocalBackupCodec.decodeBackup("").isFailure)
+    }
+
+    @Test
+    fun localBackupCodec_stripsNonHttpsThumbnailsAndRejectsOversizedJson() {
+        val payload = HampVidBackupPayload(
+            schemaVersion = 1,
+            exportedAtMs = 1_700_000_000_000L,
+            playlists = emptyList(),
+            subscriptions = listOf(
+                BackupSubscriptionEntry("UC1", "Bad Sub", "file:///etc/passwd", 100L),
+                BackupSubscriptionEntry("UC2", "Good Sub", "https://yt3.ggpht.com/a.jpg", 200L)
+            ),
+            likes = listOf(BackupVideoEntry("v1", "T", "C", "content://media/external/1", 300L)),
+            saves = listOf(BackupVideoEntry("v2", "T", "C", "http://insecure.example/t.jpg", 400L)),
+            history = emptyList()
+        )
+        val encoded = LocalBackupCodec.encodeBackup(payload)
+        val decoded = LocalBackupCodec.decodeBackup(encoded).getOrThrow()
+        assertEquals("", decoded.subscriptions[0].thumbnail)
+        assertEquals("https://yt3.ggpht.com/a.jpg", decoded.subscriptions[1].thumbnail)
+        assertEquals("", decoded.likes[0].thumbnail)
+        assertEquals("", decoded.saves[0].thumbnail)
+
+        val oversized = "x".repeat(LocalBackupCodec.MAX_BACKUP_BYTES + 16)
+        assertTrue(LocalBackupCodec.decodeBackup(oversized).isFailure)
+    }
+
+    @Test
+    fun tokenBucketRateLimiter_exitsSleepPromptlyWhenSwitchedToUnlimited() {
+        var rate = 100_000L
+        var sleepCalls = 0
+        val limiter = TokenBucketRateLimiter(
+            bytesPerSecondProvider = { rate },
+            clockNanos = { 0L },
+            sleeper = {
+                sleepCalls++
+                rate = 0L
+            }
+        )
+        limiter.acquire(100_000) { true }
+        limiter.acquire(100_000) { true }
+        assertEquals(1, sleepCalls)
     }
 
     @Test
@@ -182,6 +226,24 @@ class Phase5ControlsAndBackupTest {
             assertEquals(1, summary.likesMerged)
             assertEquals(1, summary.savesMerged)
             assertEquals(1, summary.historyMerged)
+
+            // Re-importing the same backup must be idempotent.
+            val repeatSummary = repo.importBackupMerge(backup)
+            assertEquals(0, repeatSummary.playlistsMerged)
+            assertEquals(0, repeatSummary.subscriptionsMerged)
+            assertEquals(0, repeatSummary.likesMerged)
+            assertEquals(0, repeatSummary.savesMerged)
+            assertEquals(0, repeatSummary.historyMerged)
+
+            // Importing >100 older history entries only reports entries that survived pruning.
+            val bulkHistory = (1..105).map { idx ->
+                BackupVideoEntry("bulk_$idx", "Bulk $idx", "Maker", "", idx.toLong(), 0.2f)
+            }
+            val prunedSummary = repo.importBackupMerge(
+                HampVidBackupPayload(1, 10_000L, emptyList(), emptyList(), emptyList(), emptyList(), bulkHistory)
+            )
+            assertEquals(99, prunedSummary.historyMerged)
+            assertEquals(100, repo.history.first().size)
 
             val likedIds = repo.likedVideoIds.first().toSet()
             assertTrue("existing_vid" in likedIds)

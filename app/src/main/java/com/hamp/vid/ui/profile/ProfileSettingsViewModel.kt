@@ -87,11 +87,23 @@ class ProfileSettingsViewModel(
     }
 
     fun setMaxWifiDownloads(count: Int) {
+        val prev = playbackPreferences.maxWifiDownloads.value
         playbackPreferences.setMaxWifiDownloads(count)
+        if (playbackPreferences.maxWifiDownloads.value > prev) {
+            viewModelScope.launch {
+                runCatching { downloadRepository.applyNetworkPolicyChange() }
+            }
+        }
     }
 
     fun setMaxCellularDownloads(count: Int) {
+        val prev = playbackPreferences.maxCellularDownloads.value
         playbackPreferences.setMaxCellularDownloads(count)
+        if (playbackPreferences.maxCellularDownloads.value > prev) {
+            viewModelScope.launch {
+                runCatching { downloadRepository.applyNetworkPolicyChange() }
+            }
+        }
     }
 
     fun setDownloadSpeedLimitKbps(kbps: Int) {
@@ -111,8 +123,8 @@ class ProfileSettingsViewModel(
             _backupErrorMessage.value = null
             runCatching {
                 val payload = libraryRepository.buildBackupSnapshot()
-                val encoded = LocalBackupCodec.encodeBackup(payload)
                 withContext(Dispatchers.IO) {
+                    val encoded = LocalBackupCodec.encodeBackup(payload)
                     val out = appContext.contentResolver.openOutputStream(targetUri)
                         ?: error("Could not open destination file for writing.")
                     out.bufferedWriter(Charsets.UTF_8).use { it.write(encoded) }
@@ -135,12 +147,14 @@ class ProfileSettingsViewModel(
             _backupStatusMessage.value = null
             _backupErrorMessage.value = null
             runCatching {
-                val raw = withContext(Dispatchers.IO) {
+                withContext(Dispatchers.IO) {
                     val input = appContext.contentResolver.openInputStream(sourceUri)
                         ?: error("Could not open selected backup file.")
-                    input.bufferedReader(Charsets.UTF_8).use { it.readText() }
+                    val raw = input.use { stream ->
+                        readBoundedUtf8(stream, LocalBackupCodec.MAX_BACKUP_BYTES)
+                    }
+                    LocalBackupCodec.decodeBackup(raw).getOrThrow()
                 }
-                LocalBackupCodec.decodeBackup(raw).getOrThrow()
             }.onSuccess { payload ->
                 _pendingBackupImport.value = payload
             }.onFailure { err ->
@@ -148,6 +162,22 @@ class ProfileSettingsViewModel(
             }
             _backupBusy.value = false
         }
+    }
+
+    private fun readBoundedUtf8(stream: java.io.InputStream, maxBytes: Int): String {
+        val out = java.io.ByteArrayOutputStream()
+        val buf = ByteArray(16 * 1024)
+        var total = 0
+        while (true) {
+            val read = stream.read(buf)
+            if (read == -1) break
+            total += read
+            if (total > maxBytes) {
+                error("Backup file is too large (max ${maxBytes / (1024 * 1024)} MB).")
+            }
+            out.write(buf, 0, read)
+        }
+        return out.toString(Charsets.UTF_8.name())
     }
 
     fun confirmBackupImport() {

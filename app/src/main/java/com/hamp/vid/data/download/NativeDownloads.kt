@@ -56,6 +56,7 @@ class NativeDownloads private constructor(private val context: Context) {
     private val cancelledJobIds = ConcurrentHashMap.newKeySet<Int>()
     private val activeTransferSlots = ConcurrentHashMap.newKeySet<Int>()
     private val publicationExecutor = java.util.concurrent.Executors.newSingleThreadExecutor()
+    private val policyExecutor = java.util.concurrent.Executors.newSingleThreadExecutor()
 
     private fun preferences() = (context.applicationContext as? HampVidApplication)?.playbackPreferences
 
@@ -89,8 +90,36 @@ class NativeDownloads private constructor(private val context: Context) {
     }
 
     internal fun releaseTransferSlot(jobId: Int) {
-        synchronized(activeTransferSlots) {
+        val removed = synchronized(activeTransferSlots) {
             activeTransferSlots.remove(jobId)
+        }
+        if (removed) {
+            policyExecutor.execute { wakeNextQueuedJob() }
+        }
+    }
+
+    private fun wakeNextQueuedJob() {
+        if (clearing) return
+        val allowMobile = allowMobileData()
+        val profile = runCatching { NetworkPolicy.currentProfile(context) }.getOrNull()
+        if (profile?.isOffline == true) return
+        val isMetered = profile?.isMetered ?: false
+        if (isMetered && !allowMobile) return
+        val activeCount = synchronized(activeTransferSlots) { activeTransferSlots.size }
+        val limit = (if (isMetered) maxCellularDownloads() else maxWifiDownloads()).coerceIn(1, 4)
+        if (activeCount >= limit) return
+        val next = store.rows()
+            .asReversed()
+            .firstOrNull { it.status == "queued" && running[it.id] == null } ?: return
+        lock(next.name).withLock {
+            val current = store.row(next.id) ?: return@withLock
+            if (current.status != "queued" || running[current.id] != null) return@withLock
+            store.update(
+                current.id,
+                ContentValues().apply { put("nextRetry", 0L) }
+            )
+            schedule(requireNotNull(store.row(current.id)), userInitiated = false)
+            notifyChanged()
         }
     }
 
@@ -333,18 +362,30 @@ class NativeDownloads private constructor(private val context: Context) {
 
     fun applyNetworkPolicyChange() {
         val allowMobile = allowMobileData()
-        val meteredNow = runCatching { NetworkPolicy.currentProfile(context).isMetered }.getOrDefault(false)
+        val profile = runCatching { NetworkPolicy.currentProfile(context) }.getOrNull()
+        val meteredNow = profile?.isMetered ?: false
+        val offlineNow = profile?.isOffline ?: false
         store.rows().forEach { row ->
             lock(row.name).withLock {
                 val current = store.row(row.id) ?: return@withLock
                 if (current.status !in ACTIVE_STATUSES) return@withLock
-                if (!allowMobile && meteredNow && running[row.id] != null) {
+                val activeTransfer = running[row.id]
+                if (!allowMobile && !offlineNow && meteredNow && activeTransfer != null) {
+                    val expectedRun = current.run
                     store.state(row.id, "waiting-network", "Waiting for Wi-Fi…")
-                    running[row.id]?.stop()
-                    schedule(requireNotNull(store.row(row.id)), userInitiated = false)
-                } else if (current.status in listOf("queued", "waiting-network", "retrying") && running[row.id] == null) {
-                    if (allowMobile && current.status == "waiting-network") {
+                    activeTransfer.stop()
+                    policyExecutor.execute {
+                        if (activeTransfer.done.await(30, TimeUnit.SECONDS)) {
+                            requeue(row.id, expectedRun)
+                        }
+                    }
+                } else if (current.status in listOf("queued", "waiting-network", "retrying") && activeTransfer == null) {
+                    val transitioningToQueued = (allowMobile || !meteredNow) && current.status == "waiting-network"
+                    if (transitioningToQueued) {
                         store.state(row.id, "queued")
+                    }
+                    if (current.status == "queued" || transitioningToQueued) {
+                        store.update(row.id, ContentValues().apply { put("nextRetry", 0L) })
                     }
                     schedule(requireNotNull(store.row(row.id)), userInitiated = false)
                 }

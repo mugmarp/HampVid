@@ -68,13 +68,17 @@ class TokenBucketRateLimiter(
                     val deficit = bytes.toDouble() - availableTokens
                     // Reserve deficit upfront so concurrent threads share bandwidth evenly.
                     availableTokens -= bytes.toDouble()
-                    ceil((deficit / rate.toDouble()) * 1000.0).toLong().coerceIn(1L, 1000L)
+                    ceil((deficit / rate.toDouble()) * 1000.0).toLong().coerceIn(1L, 5000L)
                 }
             }
             if (sleepMs <= 0L) return
             var remaining = sleepMs
             while (remaining > 0L) {
                 if (!active()) throw TransferStopped()
+                if (bytesPerSecondProvider() <= 0L) {
+                    synchronized(lock) { lastRate = 0L }
+                    return
+                }
                 val chunk = remaining.coerceAtMost(100L)
                 try {
                     sleeper(chunk)

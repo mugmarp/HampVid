@@ -76,9 +76,21 @@ class NativeDownloadService : JobService() {
                             }
                             return@execute
                         }
-                        val isMetered = runCatching {
-                            NetworkPolicy.currentProfile(applicationContext).isMetered
-                        }.getOrDefault(false)
+                        val profile = runCatching {
+                            NetworkPolicy.currentProfile(applicationContext)
+                        }.getOrNull()
+                        if (profile?.isOffline == true) {
+                            downloads.lock(latestRow.name).withLockValue {
+                                if (!work.stopped.get()) {
+                                    downloads.store.state(id, "waiting-network", "Waiting for network…")
+                                }
+                            }
+                            downloads.notifyChanged()
+                            notify(params, latestRow, "Waiting for network", ongoing = true, work = work, indeterminate = true, actionMode = NotificationActionMode.ACTIVE)
+                            retry = true
+                            break
+                        }
+                        val isMetered = profile?.isMetered ?: false
                         when (downloads.tryAcquireTransferSlot(id, isMetered)) {
                             DownloadGateDecision.WAIT_UNMETERED -> {
                                 downloads.lock(latestRow.name).withLockValue {
@@ -99,7 +111,7 @@ class NativeDownloadService : JobService() {
                                             ContentValues().apply {
                                                 put("status", "queued")
                                                 put("error", "Waiting for download slot…")
-                                                put("nextRetry", System.currentTimeMillis() + 2_500L)
+                                                put("nextRetry", System.currentTimeMillis() + 10_000L)
                                             }
                                         )
                                     }

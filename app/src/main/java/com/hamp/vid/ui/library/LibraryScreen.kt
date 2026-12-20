@@ -1295,7 +1295,7 @@ private fun OfflineDownloadRow(
                     )
                 }
             }
-            if (item.status in setOf("paused", "needs-source", "failed")) {
+            if (item.status in setOf("paused", "needs-source", "failed", "waiting-network")) {
                 IconButton(
                     onClick = onResumeOrRetry,
                     modifier = Modifier.testTag("download_resume_${item.id}")

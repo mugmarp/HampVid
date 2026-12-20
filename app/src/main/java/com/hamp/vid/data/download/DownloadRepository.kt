@@ -25,8 +25,15 @@ import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import org.json.JSONObject
 import java.util.concurrent.ConcurrentHashMap
+
+data class ResumeAllSummary(
+    val queuedCount: Int,
+    val refreshingCount: Int
+)
 
 class DownloadRepository(
     context: Context,
@@ -46,6 +53,7 @@ class DownloadRepository(
     private val autoRecoveryAttempts = ConcurrentHashMap<Int, Int>()
     private val failedClientsByJob = ConcurrentHashMap<Int, MutableSet<String>>()
     private val refreshMutex = kotlinx.coroutines.sync.Mutex()
+    private val resumeAllRefreshSemaphore = Semaphore(permits = 2)
     private var watchdogJob: Job? = null
 
     init {
@@ -379,17 +387,19 @@ class DownloadRepository(
         refreshDownloadsInternal()
     }
 
-    suspend fun resumeAllDownloads(): Int = withContext(Dispatchers.IO) {
+    suspend fun resumeAllDownloads(): ResumeAllSummary = withContext(Dispatchers.IO) {
         val result = native.resumeAll()
-        var total = result.queuedCount
+        var refreshing = 0
         result.needsSourceItems.forEach { item ->
             autoRecoveryAttempts.remove(item.id)
             failedClientsByJob.remove(item.id)
             if (recoveringJobs.add(item.id)) {
-                total++
+                refreshing++
                 scope.launch {
                     try {
-                        recoverSourceForJob(item, userInitiated = true)
+                        resumeAllRefreshSemaphore.withPermit {
+                            recoverSourceForJob(item, userInitiated = true)
+                        }
                     } finally {
                         recoveringJobs.remove(item.id)
                         refreshDownloadsInternal()
@@ -398,7 +408,10 @@ class DownloadRepository(
             }
         }
         refreshDownloadsInternal()
-        total
+        ResumeAllSummary(
+            queuedCount = result.queuedCount,
+            refreshingCount = refreshing
+        )
     }
 
     suspend fun removeDownload(fileName: String) = withContext(Dispatchers.IO) {

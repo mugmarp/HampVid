@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Logout
@@ -510,7 +511,7 @@ fun SettingsStorageScreen(
                     label = "Import local backup",
                     detail = "Merge a JSON backup without erasing current items",
                     onClick = if (!backupBusy && !isClearing) {
-                        { importBackupLauncher.launch(arrayOf("application/json", "text/plain", "*/*")) }
+                        { importBackupLauncher.launch(arrayOf("application/json", "text/plain", "application/octet-stream")) }
                     } else null,
                     dimmed = isClearing || backupBusy,
                     testTag = "settings_import_backup_row"
@@ -649,10 +650,14 @@ fun SettingsStorageScreen(
                                 .fillMaxWidth()
                                 .heightIn(min = 48.dp)
                                 .clip(RoundedCornerShape(8.dp))
-                                .clickable(role = Role.RadioButton) {
-                                    viewModel.setDownloadSpeedLimitKbps(kbps)
-                                    showSpeedLimitDialog = false
-                                }
+                                .selectable(
+                                    selected = selected,
+                                    role = Role.RadioButton,
+                                    onClick = {
+                                        viewModel.setDownloadSpeedLimitKbps(kbps)
+                                        showSpeedLimitDialog = false
+                                    }
+                                )
                                 .testTag("settings_speed_limit_option_$kbps")
                                 .padding(horizontal = 4.dp),
                             verticalAlignment = Alignment.CenterVertically,
@@ -660,10 +665,7 @@ fun SettingsStorageScreen(
                         ) {
                             RadioButton(
                                 selected = selected,
-                                onClick = {
-                                    viewModel.setDownloadSpeedLimitKbps(kbps)
-                                    showSpeedLimitDialog = false
-                                }
+                                onClick = null
                             )
                             Text(
                                 text = PlaybackPreferences.speedLimitLabel(kbps),

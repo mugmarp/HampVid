@@ -56,10 +56,15 @@ data class BackupImportSummary(
  * Versioned org.json codec for zero-permission SAF local library backup & restore.
  */
 object LocalBackupCodec {
+    const val APP_IDENTIFIER = "HampVid"
+    const val MAX_BACKUP_BYTES = 10 * 1024 * 1024
+    const val MAX_SECTION_ITEMS = 5_000
+    const val MAX_PLAYLIST_VIDEO_IDS = 2_000
+    private const val MAX_FIELD_LENGTH = 512
 
     fun encodeBackup(payload: HampVidBackupPayload): String {
         val root = JSONObject().apply {
-            put("app", "HampVid")
+            put("app", APP_IDENTIFIER)
             put("schemaVersion", payload.schemaVersion)
             put("exportedAtMs", payload.exportedAtMs)
             put("playlists", JSONArray().apply {
@@ -83,7 +88,7 @@ object LocalBackupCodec {
                         JSONObject().apply {
                             put("channelId", sub.channelId)
                             put("name", sub.name)
-                            put("thumbnail", sub.thumbnail)
+                            put("thumbnail", sanitizeHttpsUrl(sub.thumbnail))
                             put("subscribedAt", sub.subscribedAt)
                         }
                     )
@@ -98,7 +103,14 @@ object LocalBackupCodec {
 
     fun decodeBackup(rawJson: String): Result<HampVidBackupPayload> = runCatching {
         require(rawJson.isNotBlank()) { "Backup file is empty." }
+        require(rawJson.toByteArray(Charsets.UTF_8).size <= MAX_BACKUP_BYTES) {
+            "Backup file is too large (max ${MAX_BACKUP_BYTES / (1024 * 1024)} MB)."
+        }
         val root = JSONObject(rawJson)
+        val appMarker = root.optString("app", "")
+        require(appMarker == APP_IDENTIFIER) {
+            "This file is not a valid HampVid backup."
+        }
         val version = root.optInt("schemaVersion", -1)
         require(version == HampVidBackupPayload.CURRENT_SCHEMA_VERSION) {
             if (version > HampVidBackupPayload.CURRENT_SCHEMA_VERSION) {
@@ -108,16 +120,18 @@ object LocalBackupCodec {
             }
         }
         val playlistsArr = root.optJSONArray("playlists") ?: JSONArray()
-        val playlists = buildList(playlistsArr.length()) {
-            for (i in 0 until playlistsArr.length()) {
+        val playlistsCount = playlistsArr.length().coerceAtMost(MAX_SECTION_ITEMS)
+        val playlists = buildList(playlistsCount) {
+            for (i in 0 until playlistsCount) {
                 val obj = playlistsArr.optJSONObject(i) ?: continue
-                val id = obj.optString("id").trim()
-                val name = obj.optString("name").trim()
+                val id = obj.optString("id").trim().take(MAX_FIELD_LENGTH)
+                val name = obj.optString("name").trim().take(MAX_FIELD_LENGTH)
                 if (id.isBlank() || name.isBlank()) continue
                 val videoIdsArr = obj.optJSONArray("videoIds") ?: JSONArray()
-                val videoIds = buildList(videoIdsArr.length()) {
-                    for (j in 0 until videoIdsArr.length()) {
-                        val vid = videoIdsArr.optString(j).trim()
+                val videoIdsCount = videoIdsArr.length().coerceAtMost(MAX_PLAYLIST_VIDEO_IDS)
+                val videoIds = buildList(videoIdsCount) {
+                    for (j in 0 until videoIdsCount) {
+                        val vid = videoIdsArr.optString(j).trim().take(64)
                         if (vid.isNotBlank()) add(vid)
                     }
                 }.distinct()
@@ -134,16 +148,17 @@ object LocalBackupCodec {
         }
 
         val subsArr = root.optJSONArray("subscriptions") ?: JSONArray()
-        val subscriptions = buildList(subsArr.length()) {
-            for (i in 0 until subsArr.length()) {
+        val subsCount = subsArr.length().coerceAtMost(MAX_SECTION_ITEMS)
+        val subscriptions = buildList(subsCount) {
+            for (i in 0 until subsCount) {
                 val obj = subsArr.optJSONObject(i) ?: continue
-                val channelId = obj.optString("channelId").trim()
+                val channelId = obj.optString("channelId").trim().take(MAX_FIELD_LENGTH)
                 if (channelId.isBlank()) continue
                 add(
                     BackupSubscriptionEntry(
                         channelId = channelId,
-                        name = obj.optString("name").trim().ifBlank { channelId },
-                        thumbnail = obj.optString("thumbnail"),
+                        name = obj.optString("name").trim().take(MAX_FIELD_LENGTH).ifBlank { channelId },
+                        thumbnail = sanitizeHttpsUrl(obj.optString("thumbnail")),
                         subscribedAt = obj.optLong("subscribedAt", 1L).coerceAtLeast(1L)
                     )
                 )
@@ -152,13 +167,19 @@ object LocalBackupCodec {
 
         HampVidBackupPayload(
             schemaVersion = version,
-            exportedAtMs = root.optLong("exportedAtMs", 0L),
+            exportedAtMs = root.optLong("exportedAtMs", 0L).coerceAtLeast(0L),
             playlists = playlists,
             subscriptions = subscriptions,
             likes = decodeVideoList(root.optJSONArray("likes")),
             saves = decodeVideoList(root.optJSONArray("saves")),
             history = decodeVideoList(root.optJSONArray("history"))
         )
+    }
+
+    internal fun sanitizeHttpsUrl(raw: String): String {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty() || trimmed.length > 2048) return ""
+        return if (trimmed.startsWith("https://", ignoreCase = true)) trimmed else ""
     }
 
     private fun encodeVideoList(items: List<BackupVideoEntry>, includeProgress: Boolean): JSONArray =
@@ -169,7 +190,7 @@ object LocalBackupCodec {
                         put("videoId", item.videoId)
                         put("title", item.title)
                         put("channel", item.channel)
-                        put("thumbnail", item.thumbnail)
+                        put("thumbnail", sanitizeHttpsUrl(item.thumbnail))
                         put("timestampMs", item.timestampMs)
                         if (includeProgress) {
                             put("progress", item.progress.coerceIn(0f, 1f).toDouble())
@@ -181,19 +202,20 @@ object LocalBackupCodec {
 
     private fun decodeVideoList(array: JSONArray?): List<BackupVideoEntry> {
         if (array == null) return emptyList()
-        return buildList(array.length()) {
-            for (i in 0 until array.length()) {
+        val count = array.length().coerceAtMost(MAX_SECTION_ITEMS)
+        return buildList(count) {
+            for (i in 0 until count) {
                 val obj = array.optJSONObject(i) ?: continue
-                val videoId = obj.optString("videoId").trim()
+                val videoId = obj.optString("videoId").trim().take(64)
                 if (videoId.isBlank()) continue
                 val rawProgress = obj.optDouble("progress", 0.0).toFloat()
                 val safeProgress = if (rawProgress.isFinite()) rawProgress.coerceIn(0f, 1f) else 0f
                 add(
                     BackupVideoEntry(
                         videoId = videoId,
-                        title = obj.optString("title"),
-                        channel = obj.optString("channel"),
-                        thumbnail = obj.optString("thumbnail"),
+                        title = obj.optString("title").take(MAX_FIELD_LENGTH),
+                        channel = obj.optString("channel").take(MAX_FIELD_LENGTH),
+                        thumbnail = sanitizeHttpsUrl(obj.optString("thumbnail")),
                         timestampMs = obj.optLong("timestampMs", 1L).coerceAtLeast(1L),
                         progress = safeProgress
                     )

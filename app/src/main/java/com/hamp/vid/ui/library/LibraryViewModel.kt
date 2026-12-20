@@ -263,16 +263,18 @@ class LibraryViewModel(
     fun resumeAllDownloads() {
         viewModelScope.launch {
             runCatching { downloadRepository.resumeAllDownloads() }
-                .onSuccess { count ->
-                    _uiState.update {
-                        it.copy(
-                            snackbarMessage = when (count) {
-                                0 -> "No paused or failed downloads to resume."
-                                1 -> "Resumed 1 download."
-                                else -> "Resumed $count downloads."
-                            }
-                        )
+                .onSuccess { summary ->
+                    val message = when {
+                        summary.queuedCount == 0 && summary.refreshingCount == 0 ->
+                            "No paused or failed downloads to resume."
+                        summary.queuedCount > 0 && summary.refreshingCount > 0 ->
+                            "Resumed ${summary.queuedCount} download(s); refreshing ${summary.refreshingCount} expired link(s)…"
+                        summary.queuedCount > 0 ->
+                            if (summary.queuedCount == 1) "Resumed 1 download." else "Resumed ${summary.queuedCount} downloads."
+                        else ->
+                            if (summary.refreshingCount == 1) "Refreshing 1 expired link…" else "Refreshing ${summary.refreshingCount} expired links…"
                     }
+                    _uiState.update { it.copy(snackbarMessage = message) }
                 }
                 .onFailure { err ->
                     _uiState.update { it.copy(snackbarMessage = err.message ?: "Could not resume downloads.") }
