@@ -253,6 +253,22 @@ class YouTubeRepository(
     suspend fun loadCaptions(track: CaptionTrack): List<CaptionCue> =
         CaptionsService.loadCaptionTrack(innerTube.httpClient, track)
 
+    suspend fun fetchSearchSuggestions(query: String): List<String> =
+        com.hamp.vid.data.innertube.SearchSuggestionsClient.fetchSuggestions(query)
+
+    suspend fun fetchLatestChannelVideo(
+        channelId: String,
+        region: String = InnerTubeConstants.defaultRegion()
+    ): LiveVideo? {
+        val clean = channelId.trim()
+        if (!clean.startsWith("UC")) return null
+        return runCatching {
+            withTimeoutOrNull(4500L) {
+                BrowseExtractor.extractBrowse(innerTube, clean, "EgZ2aWRlb3PyBgQKAjoA", region)
+            }?.firstOrNull()
+        }.getOrNull()
+    }
+
     private suspend fun cacheResult(key: String, result: DiscoveryResult) {
         cacheMutex.withLock {
             discoveryCache[key] = CachedDiscovery(System.currentTimeMillis() + 15 * 60_000L, result)

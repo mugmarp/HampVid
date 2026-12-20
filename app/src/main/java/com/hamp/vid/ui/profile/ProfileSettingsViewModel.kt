@@ -8,8 +8,13 @@ import androidx.activity.result.IntentSenderRequest
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.hamp.vid.data.AppThemeMode
+import com.hamp.vid.data.DefaultScreenOrientation
 import com.hamp.vid.data.InMemoryPlaybackPreferences
+import com.hamp.vid.data.InMemorySubscriptionBadgeTracker
 import com.hamp.vid.data.PlaybackPreferences
+import com.hamp.vid.data.SubscriptionBadgeTracker
+import com.hamp.vid.data.SubscriptionChannelStatus
+import com.hamp.vid.data.YouTubeRepository
 import com.hamp.vid.data.account.GoogleAuthState
 import com.hamp.vid.data.account.YouTubeSyncRepository
 import com.hamp.vid.data.db.HampVidBackupPayload
@@ -38,7 +43,9 @@ class ProfileSettingsViewModel(
     private val libraryRepository: LibraryRepository,
     private val downloadRepository: DownloadRepository,
     private val youTubeSyncRepository: YouTubeSyncRepository,
-    private val playbackPreferences: PlaybackPreferences = InMemoryPlaybackPreferences()
+    private val playbackPreferences: PlaybackPreferences = InMemoryPlaybackPreferences(),
+    private val subscriptionBadgeTracker: SubscriptionBadgeTracker = InMemorySubscriptionBadgeTracker(),
+    private val youTubeRepository: YouTubeRepository? = null
 ) : ViewModel() {
 
     val authState: StateFlow<GoogleAuthState> = youTubeSyncRepository.authManager.state
@@ -52,6 +59,18 @@ class ProfileSettingsViewModel(
     val downloadSpeedLimitKbps: StateFlow<Int> = playbackPreferences.downloadSpeedLimitKbps
     val dataSaverMode: StateFlow<Boolean> = playbackPreferences.dataSaverMode
     val themeMode: StateFlow<AppThemeMode> = playbackPreferences.themeMode
+    val defaultOrientation: StateFlow<DefaultScreenOrientation> = playbackPreferences.defaultOrientation
+    val autoFullscreen: StateFlow<Boolean> = playbackPreferences.autoFullscreen
+    val showSearchSuggestions: StateFlow<Boolean> = playbackPreferences.showSearchSuggestions
+    val showRelatedContent: StateFlow<Boolean> = playbackPreferences.showRelatedContent
+    val showSubscriptionBadges: StateFlow<Boolean> = playbackPreferences.showSubscriptionBadges
+    val subscriptionStatuses: StateFlow<Map<String, SubscriptionChannelStatus>> = subscriptionBadgeTracker.statuses
+
+    private val _checkingSubscriptionUpdates = MutableStateFlow(false)
+    val checkingSubscriptionUpdates: StateFlow<Boolean> = _checkingSubscriptionUpdates.asStateFlow()
+
+    private val _subscriptionCheckMessage = MutableStateFlow<String?>(null)
+    val subscriptionCheckMessage: StateFlow<String?> = _subscriptionCheckMessage.asStateFlow()
 
     private val _backupBusy = MutableStateFlow(false)
     val backupBusy: StateFlow<Boolean> = _backupBusy.asStateFlow()
@@ -118,6 +137,63 @@ class ProfileSettingsViewModel(
 
     fun setThemeMode(mode: AppThemeMode) {
         playbackPreferences.setThemeMode(mode)
+    }
+
+    fun setDefaultOrientation(orientation: DefaultScreenOrientation) {
+        playbackPreferences.setDefaultOrientation(orientation)
+    }
+
+    fun setAutoFullscreen(enabled: Boolean) {
+        playbackPreferences.setAutoFullscreen(enabled)
+    }
+
+    fun setShowSearchSuggestions(enabled: Boolean) {
+        playbackPreferences.setShowSearchSuggestions(enabled)
+    }
+
+    fun setShowRelatedContent(enabled: Boolean) {
+        playbackPreferences.setShowRelatedContent(enabled)
+    }
+
+    fun setShowSubscriptionBadges(enabled: Boolean) {
+        playbackPreferences.setShowSubscriptionBadges(enabled)
+    }
+
+    fun markChannelSeen(channelId: String) {
+        subscriptionBadgeTracker.markChannelSeen(channelId)
+    }
+
+    fun markAllSubscriptionsSeen() {
+        subscriptionBadgeTracker.markAllSeen()
+        _subscriptionCheckMessage.value = "All subscriptions marked seen."
+    }
+
+    fun checkSubscriptionsForNewVideos() {
+        val repo = youTubeRepository ?: return
+        if (_checkingSubscriptionUpdates.value) return
+        val currentSubs = subscriptions.value
+        if (currentSubs.isEmpty()) return
+        viewModelScope.launch {
+            _checkingSubscriptionUpdates.value = true
+            _subscriptionCheckMessage.value = null
+            var newCount = 0
+            currentSubs.take(12).forEach { sub ->
+                val latest = repo.fetchLatestChannelVideo(sub.channelId)
+                if (latest != null) {
+                    val beforeNew = subscriptionBadgeTracker.statuses.value[sub.channelId]?.hasNewVideo == true
+                    subscriptionBadgeTracker.recordObservedVideo(sub.channelId, latest.id, latest.title)
+                    val afterNew = subscriptionBadgeTracker.statuses.value[sub.channelId]?.hasNewVideo == true
+                    if (!beforeNew && afterNew) newCount++
+                }
+            }
+            _checkingSubscriptionUpdates.value = false
+            val totalUnread = subscriptionBadgeTracker.statuses.value.values.count { it.hasNewVideo }
+            _subscriptionCheckMessage.value = when {
+                newCount > 0 -> "$newCount new upload${if (newCount == 1) "" else "s"} found."
+                totalUnread > 0 -> "$totalUnread channel${if (totalUnread == 1) "" else "s"} with new uploads."
+                else -> "All subscribed channels checked — no new uploads."
+            }
+        }
     }
 
     fun exportBackupToUri(context: Context, targetUri: Uri) {
@@ -311,6 +387,7 @@ class ProfileSettingsViewModel(
     }
 
     fun unsubscribe(channelId: String, name: String) {
+        subscriptionBadgeTracker.removeChannel(channelId)
         viewModelScope.launch {
             youTubeSyncRepository.toggleSubscriptionWithSync(
                 channelId = channelId,
@@ -335,6 +412,7 @@ class ProfileSettingsViewModel(
                 youTubeSyncRepository.signOutAndClearRemoteCache()
                 downloadRepository.clearAllDownloads()
                 libraryRepository.resetAllLocalData()
+                subscriptionBadgeTracker.clearAll()
                 _clearAllState.value = ClearAllDataState.Idle
                 return@launch
             }
@@ -342,6 +420,7 @@ class ProfileSettingsViewModel(
             result.onSuccess {
                 downloadRepository.clearAllDownloads()
                 libraryRepository.resetAllLocalData()
+                subscriptionBadgeTracker.clearAll()
                 _clearAllState.value = ClearAllDataState.Idle
             }.onFailure { err ->
                 _clearAllState.value = ClearAllDataState.CloudDeleteFailed(

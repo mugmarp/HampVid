@@ -738,7 +738,7 @@ internal fun LazyListScope.playerFeedDetailsItems(
         }
     }
 
-    if (!state.offlineOnly) {
+    if (!state.offlineOnly && state.showRelatedContent) {
         item(key = "up_next_header") {
             Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 14.dp)) {
                 Text(

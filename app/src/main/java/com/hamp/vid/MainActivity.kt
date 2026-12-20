@@ -463,7 +463,9 @@ private fun HampVidAppShell(widthSizeClass: WindowWidthSizeClass) {
                     libraryRepository = appInstance.libraryRepository,
                     downloadRepository = appInstance.downloadRepository,
                     youTubeSyncRepository = appInstance.youTubeSyncRepository,
-                    playbackPreferences = appInstance.playbackPreferences
+                    playbackPreferences = appInstance.playbackPreferences,
+                    subscriptionBadgeTracker = appInstance.subscriptionBadgeTracker,
+                    youTubeRepository = appInstance.youTubeRepository
                 )
             }
         )
@@ -688,7 +690,11 @@ private fun HampVidAppShell(widthSizeClass: WindowWidthSizeClass) {
                     composable<HomeRoute> {
                         val vm: HomeViewModel = viewModel(
                             factory = hampVidViewModelFactory { appInstance ->
-                                HomeViewModel(appInstance.youTubeRepository, appInstance.libraryRepository)
+                                HomeViewModel(
+                                    youTubeRepository = appInstance.youTubeRepository,
+                                    libraryRepository = appInstance.libraryRepository,
+                                    subscriptionBadgeTracker = appInstance.subscriptionBadgeTracker
+                                )
                             }
                         )
                         val homeState by vm.uiState.collectAsStateWithLifecycle()
@@ -719,7 +725,11 @@ private fun HampVidAppShell(widthSizeClass: WindowWidthSizeClass) {
                     composable<SearchRoute> {
                         val vm: SearchViewModel = viewModel(
                             factory = hampVidViewModelFactory { appInstance ->
-                                SearchViewModel(appInstance.youTubeRepository, appInstance.libraryRepository)
+                                SearchViewModel(
+                                    youTubeRepository = appInstance.youTubeRepository,
+                                    libraryRepository = appInstance.libraryRepository,
+                                    playbackPreferences = appInstance.playbackPreferences
+                                )
                             }
                         )
                         SearchScreen(
@@ -784,7 +794,9 @@ private fun HampVidAppShell(widthSizeClass: WindowWidthSizeClass) {
                                     libraryRepository = appInstance.libraryRepository,
                                     downloadRepository = appInstance.downloadRepository,
                                     youTubeSyncRepository = appInstance.youTubeSyncRepository,
-                                    playbackPreferences = appInstance.playbackPreferences
+                                    playbackPreferences = appInstance.playbackPreferences,
+                                    subscriptionBadgeTracker = appInstance.subscriptionBadgeTracker,
+                                    youTubeRepository = appInstance.youTubeRepository
                                 )
                             }
                         )
@@ -868,7 +880,8 @@ private fun HampVidAppShell(widthSizeClass: WindowWidthSizeClass) {
                                         initialPlaylistId = args.playlistId,
                                         initialQueueIndex = args.startIndex,
                                         queueOfflineDownloads = args.queueOfflineDownloads,
-                                        playbackPreferences = app.playbackPreferences
+                                        playbackPreferences = app.playbackPreferences,
+                                        subscriptionBadgeTracker = app.subscriptionBadgeTracker
                                     )
                                 }
                             }

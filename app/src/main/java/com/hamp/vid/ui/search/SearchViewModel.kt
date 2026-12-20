@@ -2,6 +2,8 @@ package com.hamp.vid.ui.search
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.hamp.vid.data.InMemoryPlaybackPreferences
+import com.hamp.vid.data.PlaybackPreferences
 import com.hamp.vid.data.YouTubeRepository
 import com.hamp.vid.data.db.HistoryEntity
 import com.hamp.vid.data.db.LibraryRepository
@@ -19,6 +21,8 @@ import kotlinx.coroutines.launch
 
 data class SearchUiState(
     val query: String = "",
+    val suggestions: List<String> = emptyList(),
+    val showSearchSuggestions: Boolean = true,
     val results: List<LiveVideo> = emptyList(),
     val resultsQuery: String = "",
     val isLoading: Boolean = false,
@@ -29,7 +33,8 @@ data class SearchUiState(
 
 class SearchViewModel(
     private val youTubeRepository: YouTubeRepository,
-    libraryRepository: LibraryRepository
+    libraryRepository: LibraryRepository,
+    private val playbackPreferences: PlaybackPreferences = InMemoryPlaybackPreferences()
 ) : ViewModel() {
 
     val quickTopics = listOf("Music", "Gaming", "Technology", "Science", "Travel", "Sports", "Documentary", "News")
@@ -37,18 +42,39 @@ class SearchViewModel(
     val history: StateFlow<List<HistoryEntity>> = libraryRepository.history
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
-    private val _uiState = MutableStateFlow(SearchUiState())
+    private val _uiState = MutableStateFlow(
+        SearchUiState(showSearchSuggestions = playbackPreferences.showSearchSuggestions.value)
+    )
     val uiState: StateFlow<SearchUiState> = _uiState.asStateFlow()
 
     private var searchJob: Job? = null
+    private var suggestionsJob: Job? = null
+
+    init {
+        viewModelScope.launch {
+            playbackPreferences.showSearchSuggestions.collect { enabled ->
+                _uiState.update { cur ->
+                    cur.copy(
+                        showSearchSuggestions = enabled,
+                        suggestions = if (enabled) cur.suggestions else emptyList()
+                    )
+                }
+                if (!enabled) {
+                    suggestionsJob?.cancel()
+                }
+            }
+        }
+    }
 
     fun updateQuery(newQuery: String) {
         _uiState.update { it.copy(query = newQuery) }
         val normalized = newQuery.trim()
         searchJob?.cancel()
+        suggestionsJob?.cancel()
         if (normalized.length < 2) {
             _uiState.update {
                 it.copy(
+                    suggestions = emptyList(),
                     results = emptyList(),
                     resultsQuery = "",
                     isLoading = false,
@@ -58,6 +84,16 @@ class SearchViewModel(
                 )
             }
             return
+        }
+        if (playbackPreferences.showSearchSuggestions.value) {
+            suggestionsJob = viewModelScope.launch {
+                delay(180L)
+                val items = runCatching { youTubeRepository.fetchSearchSuggestions(normalized) }
+                    .getOrDefault(emptyList())
+                if (_uiState.value.query.trim() == normalized && playbackPreferences.showSearchSuggestions.value) {
+                    _uiState.update { it.copy(suggestions = items) }
+                }
+            }
         }
         _uiState.update {
             it.copy(
@@ -74,6 +110,32 @@ class SearchViewModel(
         }
     }
 
+    fun selectSuggestion(suggestion: String) {
+        val normalized = suggestion.trim()
+        if (normalized.length < 2) return
+        searchJob?.cancel()
+        suggestionsJob?.cancel()
+        _uiState.update {
+            it.copy(
+                query = normalized,
+                suggestions = emptyList(),
+                results = emptyList(),
+                resultsQuery = "",
+                isLoading = true,
+                isRefreshing = false,
+                error = null,
+                refreshError = null
+            )
+        }
+        searchJob = viewModelScope.launch {
+            executeSearch(normalized, forceRefresh = true, asPullToRefresh = false)
+        }
+    }
+
+    fun fillQueryWithSuggestion(suggestion: String) {
+        updateQuery(suggestion)
+    }
+
     fun searchTopicNow(topic: String) {
         val normalized = topic.trim()
         if (normalized.length < 2) return
@@ -86,9 +148,11 @@ class SearchViewModel(
             return
         }
         searchJob?.cancel()
+        suggestionsJob?.cancel()
         _uiState.update {
             it.copy(
                 query = topic,
+                suggestions = emptyList(),
                 results = emptyList(),
                 resultsQuery = "",
                 isLoading = true,
@@ -106,7 +170,16 @@ class SearchViewModel(
         val normalized = _uiState.value.query.trim()
         if (normalized.length < 2) return
         searchJob?.cancel()
-        _uiState.update { it.copy(isLoading = true, isRefreshing = false, error = null, refreshError = null) }
+        suggestionsJob?.cancel()
+        _uiState.update {
+            it.copy(
+                suggestions = emptyList(),
+                isLoading = true,
+                isRefreshing = false,
+                error = null,
+                refreshError = null
+            )
+        }
         searchJob = viewModelScope.launch {
             executeSearch(normalized, forceRefresh = true, asPullToRefresh = false)
         }

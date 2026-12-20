@@ -52,6 +52,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.hamp.vid.R
+import com.hamp.vid.data.DefaultScreenOrientation
 import com.hamp.vid.ui.profile.ProfileSettingsViewModel
 import com.hamp.vid.ui.theme.HampVidSemantic
 import java.util.Locale
@@ -77,6 +78,16 @@ fun SettingsScreen(
     val maxAutoQualityHeight by viewModel.maxAutoQualityHeight.collectAsStateWithLifecycle()
     val storageUsedMB by viewModel.storageUsedMB.collectAsStateWithLifecycle()
 
+    val dataSaverMode by viewModel.dataSaverMode.collectAsStateWithLifecycle()
+    val themeMode by viewModel.themeMode.collectAsStateWithLifecycle()
+    val defaultOrientation by viewModel.defaultOrientation.collectAsStateWithLifecycle()
+    val autoFullscreen by viewModel.autoFullscreen.collectAsStateWithLifecycle()
+    val showSubscriptionBadges by viewModel.showSubscriptionBadges.collectAsStateWithLifecycle()
+    val subscriptionStatuses by viewModel.subscriptionStatuses.collectAsStateWithLifecycle()
+    val unreadSubCount = if (showSubscriptionBadges) {
+        subscriptions.count { subscriptionStatuses[it.channelId]?.hasNewVideo == true }
+    } else 0
+
     val accountSummary = when {
         authState.hasYouTubeScope -> authState.email ?: "YouTube synced"
         authState.isCloudSynced -> authState.email ?: "Cloud backup active"
@@ -88,11 +99,10 @@ fun SettingsScreen(
         if (autoplayNextEnabled) add("Autoplay")
         if (backgroundPlaybackEnabled) add("Background")
         if (autoEnterPipEnabled) add("PiP")
+        if (defaultOrientation != DefaultScreenOrientation.AUTO) add(defaultOrientation.label)
+        if (autoFullscreen) add("Auto-fullscreen")
         if (maxAutoQualityHeight > 0) add("${maxAutoQualityHeight}p max")
     }.ifEmpty { listOf("All off") }.joinToString(" · ")
-
-    val dataSaverMode by viewModel.dataSaverMode.collectAsStateWithLifecycle()
-    val themeMode by viewModel.themeMode.collectAsStateWithLifecycle()
 
     val storageSummary = buildList {
         storageUsedMB?.let { mb ->
@@ -102,11 +112,16 @@ fun SettingsScreen(
         if (dataSaverMode) add("Data saver")
     }.joinToString(" · ")
 
-    val subscriptionsSummary = when (subscriptions.size) {
-        0 -> "None"
-        1 -> "1 channel"
-        else -> "${subscriptions.size} channels"
-    }
+    val subscriptionsSummary = buildList {
+        add(
+            when (subscriptions.size) {
+                0 -> "None"
+                1 -> "1 channel"
+                else -> "${subscriptions.size} channels"
+            }
+        )
+        if (unreadSubCount > 0) add("$unreadSubCount new")
+    }.joinToString(" · ")
 
     SettingsSubScreenScaffold(
         title = stringResource(R.string.settings_title),

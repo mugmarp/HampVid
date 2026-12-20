@@ -78,10 +78,17 @@ import com.hamp.vid.ui.profile.ClearAllDataState
 import com.hamp.vid.ui.profile.ProfileSettingsViewModel
 import com.hamp.vid.ui.profile.SubscriptionRow
 import androidx.compose.material.icons.outlined.DarkMode
+import androidx.compose.material.icons.outlined.Fullscreen
 import androidx.compose.material.icons.outlined.LightMode
+import androidx.compose.material.icons.outlined.NotificationsActive
+import androidx.compose.material.icons.outlined.PlaylistPlay
+import androidx.compose.material.icons.outlined.Refresh
+import androidx.compose.material.icons.outlined.ScreenRotation
+import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.SettingsBrightness
 import androidx.compose.ui.text.font.FontWeight
 import com.hamp.vid.data.AppThemeMode
+import com.hamp.vid.data.DefaultScreenOrientation
 import com.hamp.vid.ui.theme.HampVidSemantic
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -290,7 +297,13 @@ fun SettingsPlaybackScreen(
     val backgroundPlaybackEnabled by viewModel.backgroundPlaybackEnabled.collectAsStateWithLifecycle()
     val autoEnterPipEnabled by viewModel.autoEnterPipEnabled.collectAsStateWithLifecycle()
     val maxAutoQualityHeight by viewModel.maxAutoQualityHeight.collectAsStateWithLifecycle()
+    val defaultOrientation by viewModel.defaultOrientation.collectAsStateWithLifecycle()
+    val autoFullscreen by viewModel.autoFullscreen.collectAsStateWithLifecycle()
+    val showSearchSuggestions by viewModel.showSearchSuggestions.collectAsStateWithLifecycle()
+    val showRelatedContent by viewModel.showRelatedContent.collectAsStateWithLifecycle()
+    val showSubscriptionBadges by viewModel.showSubscriptionBadges.collectAsStateWithLifecycle()
     var showQualityDialog by remember { mutableStateOf(false) }
+    var showOrientationDialog by remember { mutableStateOf(false) }
     val context = LocalContext.current
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
@@ -355,6 +368,105 @@ fun SettingsPlaybackScreen(
                 )
             }
         }
+        item(key = "playback_display") {
+            SettingsSection(title = "DISPLAY") {
+                SettingsRow(
+                    icon = Icons.Outlined.ScreenRotation,
+                    label = "Default screen orientation",
+                    value = defaultOrientation.label,
+                    detail = "Orientation used when opening the player",
+                    onClick = { showOrientationDialog = true },
+                    testTag = "settings_default_orientation_row"
+                )
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant, thickness = 0.5.dp)
+                SettingsToggleRow(
+                    icon = Icons.Outlined.Fullscreen,
+                    label = "Auto-fullscreen",
+                    detail = "Opens videos fullscreen and hides the manual toggle",
+                    checked = autoFullscreen,
+                    onCheckedChange = { viewModel.setAutoFullscreen(it) },
+                    testTag = "settings_auto_fullscreen_switch"
+                )
+            }
+        }
+        item(key = "playback_experience") {
+            SettingsSection(title = "EXPERIENCE") {
+                SettingsToggleRow(
+                    icon = Icons.Outlined.Search,
+                    label = "Search suggestions",
+                    detail = "Show live autocomplete queries while typing",
+                    checked = showSearchSuggestions,
+                    onCheckedChange = { viewModel.setShowSearchSuggestions(it) },
+                    testTag = "settings_search_suggestions_switch"
+                )
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant, thickness = 0.5.dp)
+                SettingsToggleRow(
+                    icon = Icons.Outlined.PlaylistPlay,
+                    label = "Related videos",
+                    detail = "Show Up Next suggestions below the player",
+                    checked = showRelatedContent,
+                    onCheckedChange = { viewModel.setShowRelatedContent(it) },
+                    testTag = "settings_related_content_switch"
+                )
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant, thickness = 0.5.dp)
+                SettingsToggleRow(
+                    icon = Icons.Outlined.NotificationsActive,
+                    label = "New-video subscription badges",
+                    detail = "Highlight subscribed channels with unseen uploads",
+                    checked = showSubscriptionBadges,
+                    onCheckedChange = { viewModel.setShowSubscriptionBadges(it) },
+                    testTag = "settings_subscription_badges_switch"
+                )
+            }
+        }
+    }
+
+    if (showOrientationDialog) {
+        AlertDialog(
+            onDismissRequest = { showOrientationDialog = false },
+            containerColor = MaterialTheme.colorScheme.surface,
+            title = { Text("Default screen orientation") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    DefaultScreenOrientation.entries.forEach { option ->
+                        val selected = defaultOrientation == option
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                                .selectable(
+                                    selected = selected,
+                                    role = Role.RadioButton,
+                                    onClick = {
+                                        viewModel.setDefaultOrientation(option)
+                                        showOrientationDialog = false
+                                    }
+                                )
+                                .testTag("settings_orientation_option_${option.key}")
+                                .padding(horizontal = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            RadioButton(
+                                selected = selected,
+                                onClick = null
+                            )
+                            Text(
+                                text = option.label,
+                                style = MaterialTheme.typography.bodyLarge,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showOrientationDialog = false }) {
+                    Text(stringResource(R.string.cd_close))
+                }
+            }
+        )
     }
 
     if (showQualityDialog) {
@@ -806,7 +918,14 @@ fun SettingsSubscriptionsScreen(
     modifier: Modifier = Modifier
 ) {
     val subscriptions by viewModel.subscriptions.collectAsStateWithLifecycle()
+    val showSubscriptionBadges by viewModel.showSubscriptionBadges.collectAsStateWithLifecycle()
+    val subscriptionStatuses by viewModel.subscriptionStatuses.collectAsStateWithLifecycle()
+    val checkingUpdates by viewModel.checkingSubscriptionUpdates.collectAsStateWithLifecycle()
+    val checkMessage by viewModel.subscriptionCheckMessage.collectAsStateWithLifecycle()
     var unsubscribeTarget by remember { mutableStateOf<SubscriptionEntity?>(null) }
+    val unreadCount = if (showSubscriptionBadges) {
+        subscriptions.count { subscriptionStatuses[it.channelId]?.hasNewVideo == true }
+    } else 0
 
     SettingsSubScreenScaffold(
         title = stringResource(R.string.settings_subscriptions_title),
@@ -843,13 +962,38 @@ fun SettingsSubscriptionsScreen(
                 }
             }
         } else {
+            item(key = "subscriptions_actions") {
+                SettingsSection {
+                    SettingsRow(
+                        icon = Icons.Outlined.Refresh,
+                        label = if (checkingUpdates) "Checking uploads…" else "Check new uploads",
+                        detail = checkMessage ?: "Check subscribed channels for newer videos",
+                        onClick = if (!checkingUpdates) ({ viewModel.checkSubscriptionsForNewVideos() }) else null,
+                        showProgress = checkingUpdates,
+                        testTag = "settings_check_subscription_uploads_row"
+                    )
+                    if (unreadCount > 0) {
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant, thickness = 0.5.dp)
+                        SettingsRow(
+                            icon = Icons.Outlined.NotificationsActive,
+                            label = "Mark all seen",
+                            detail = "$unreadCount channel${if (unreadCount == 1) "" else "s"} with new uploads",
+                            onClick = { viewModel.markAllSubscriptionsSeen() },
+                            testTag = "settings_mark_all_subscriptions_seen_row"
+                        )
+                    }
+                }
+            }
             item(key = "subscriptions_list") {
                 SettingsSection {
                     subscriptions.forEachIndexed { idx, sub ->
+                        val hasNew = showSubscriptionBadges && subscriptionStatuses[sub.channelId]?.hasNewVideo == true
                         SubscriptionRow(
                             sub = sub,
                             actionLabel = "Unsubscribe",
                             isDestructiveStyle = true,
+                            hasNewBadge = hasNew,
+                            onRowClick = if (hasNew) ({ viewModel.markChannelSeen(sub.channelId) }) else null,
                             onAction = { unsubscribeTarget = sub }
                         )
                         if (idx < subscriptions.lastIndex) {

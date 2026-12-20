@@ -854,6 +854,26 @@ internal fun BoxScope.PlayerControlsLayer(
                     }
                 }
 
+                if (!state.offlineOnly && showNativeVideo && state.audioTracks.size > 1) {
+                    PlayerControlPill(
+                        onClick = props.onOpenAudioTracks,
+                        testTag = "player_audio_track_button"
+                    ) {
+                        val activeLang = state.audioTracks
+                            .firstOrNull { it.id == state.selectedAudioTrackId }
+                            ?.languageCode
+                            ?.substringBefore('-')
+                            ?.uppercase()
+                            ?: "AUD"
+                        Text(
+                            text = activeLang,
+                            color = Color.White,
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+
                 if (!state.offlineOnly && showNativeVideo) {
                     PlayerControlPill(
                         onClick = props.onOpenCaptions,
@@ -1278,20 +1298,22 @@ internal fun BoxScope.PlayerControlsLayer(
                             }
                         }
 
-                        IconButton(
-                            onClick = props.onToggleFullscreen,
-                            modifier = Modifier.testTag("player_fullscreen_button")
-                        ) {
-                            Icon(
-                                imageVector = if (state.isFullscreen) {
-                                    Icons.Outlined.FullscreenExit
-                                } else {
-                                    Icons.Outlined.Fullscreen
-                                },
-                                contentDescription = if (state.isFullscreen) "Exit fullscreen" else "Enter fullscreen",
-                                tint = Color.White,
-                                modifier = Modifier.size(22.dp)
-                            )
+                        if (!state.autoFullscreenEnabled) {
+                            IconButton(
+                                onClick = props.onToggleFullscreen,
+                                modifier = Modifier.testTag("player_fullscreen_button")
+                            ) {
+                                Icon(
+                                    imageVector = if (state.isFullscreen) {
+                                        Icons.Outlined.FullscreenExit
+                                    } else {
+                                        Icons.Outlined.Fullscreen
+                                    },
+                                    contentDescription = if (state.isFullscreen) "Exit fullscreen" else "Enter fullscreen",
+                                    tint = Color.White,
+                                    modifier = Modifier.size(22.dp)
+                                )
+                            }
                         }
                     }
                 }

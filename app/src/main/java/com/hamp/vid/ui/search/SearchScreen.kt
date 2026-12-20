@@ -22,11 +22,16 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.outlined.CloudOff
+import androidx.compose.material.icons.outlined.NorthWest
 import androidx.compose.material.icons.outlined.Search
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -184,6 +189,61 @@ fun SearchScreen(
                 )
             }
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant, thickness = 0.5.dp)
+
+            if (isSearching && state.showSearchSuggestions && state.suggestions.isNotEmpty() && state.resultsQuery != normalizedQuery) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(MaterialTheme.colorScheme.surface)
+                        .testTag("search_suggestions_list")
+                ) {
+                    state.suggestions.take(5).forEachIndexed { idx, suggestion ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .clickable(role = Role.Button) {
+                                    focusManager.clearFocus()
+                                    viewModel.selectSuggestion(suggestion)
+                                }
+                                .padding(start = 16.dp, end = 4.dp)
+                                .testTag("search_suggestion_row_$idx"),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Search,
+                                contentDescription = null,
+                                tint = HampVidSemantic.colors.foregroundMuted,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Text(
+                                text = suggestion,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onBackground,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
+                            IconButton(
+                                onClick = { viewModel.fillQueryWithSuggestion(suggestion) },
+                                modifier = Modifier.testTag("search_suggestion_fill_$idx")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.NorthWest,
+                                    contentDescription = "Use suggestion",
+                                    tint = HampVidSemantic.colors.foregroundMuted,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
+                        if (idx < state.suggestions.take(5).lastIndex) {
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant, thickness = 0.5.dp)
+                        }
+                    }
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant, thickness = 0.5.dp)
+                }
+            }
 
             if (!isSearching) {
                 Column(

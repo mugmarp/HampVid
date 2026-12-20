@@ -100,6 +100,9 @@ internal fun PlayerModalSheets(
     onSelectSpeed: (Float) -> Unit,
     showCaptionsSheet: Boolean,
     onDismissCaptionsSheet: () -> Unit,
+    showAudioTracksSheet: Boolean = false,
+    onDismissAudioTracksSheet: () -> Unit = {},
+    onSelectAudioTrack: (String) -> Unit = {},
     showQualitySheet: Boolean,
     onDismissQualitySheet: () -> Unit,
     onSelectQualityOption: (QualityOption) -> Unit,
@@ -505,6 +508,72 @@ internal fun PlayerModalSheets(
                                 imageVector = if (added) Icons.Filled.CheckCircle else Icons.Outlined.AddCircleOutline,
                                 contentDescription = if (added) "Remove from playlist" else "Add to playlist",
                                 tint = if (added) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (showAudioTracksSheet) {
+        ModalBottomSheet(
+            onDismissRequest = onDismissAudioTracksSheet,
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+            containerColor = MaterialTheme.colorScheme.surface
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .padding(horizontal = 18.dp, vertical = 8.dp)
+                    .padding(bottom = 24.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                SheetHeader("Audio Track", onDismissAudioTracksSheet)
+                state.audioTracks.forEach { track ->
+                    val selected = state.selectedAudioTrackId == track.id
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .minimumInteractiveComponentSize()
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(
+                                if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
+                                else Color.Transparent
+                            )
+                            .clickable(role = Role.Button) {
+                                onSelectAudioTrack(track.id)
+                                onDismissAudioTracksSheet()
+                            }
+                            .padding(horizontal = 12.dp, vertical = 10.dp)
+                            .testTag("player_audio_option_${track.id}"),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = track.label,
+                                style = MaterialTheme.typography.bodyLarge,
+                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onBackground,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = track.subtitle,
+                                style = MaterialTheme.typography.labelMedium,
+                                color = HampVidSemantic.colors.foregroundMuted,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        if (selected) {
+                            Icon(
+                                imageVector = Icons.Filled.CheckCircle,
+                                contentDescription = "Selected",
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(18.dp)
                             )
                         }
                     }

@@ -64,7 +64,12 @@ data class PlaybackSource(
     val indexRange: String? = null,
     val approxDurationMs: Long? = null,
     val isOriginalAudio: Boolean = true,
-    val dashManifestXml: String? = null
+    val dashManifestXml: String? = null,
+    val audioTrackId: String? = null,
+    val audioTrackDisplayName: String? = null,
+    val audioLanguage: String? = null,
+    val audioIsDefault: Boolean = false,
+    val isDescriptiveAudio: Boolean = false
 )
 
 data class QualityOption(
@@ -557,7 +562,8 @@ object MediaSelection {
         sources: List<PlaybackSource>,
         durationSeconds: Int = 0,
         now: Long = System.currentTimeMillis(),
-        preferSafeAvc: Boolean = false
+        preferSafeAvc: Boolean = false,
+        preferredAudioTrackKey: String? = null
     ): PlaybackSource? {
         val fresh = sources.filter { isFreshRemoteSource(it, now) }
         val adaptiveVideos = fresh.filter {
@@ -580,19 +586,25 @@ object MediaSelection {
         )
         if (durationMs <= 0L) return null
 
-        val originalAudios = adaptiveAudios.filter { it.isOriginalAudio }.ifEmpty { adaptiveAudios }
+        // Group audio streams by distinct track (original, dubbed, descriptive) so multi-language videos remain selectable
+        val preferredPool = when {
+            !preferredAudioTrackKey.isNullOrBlank() ->
+                adaptiveAudios.filter { AudioTrackSupport.trackKey(it) == preferredAudioTrackKey }
+                    .ifEmpty { adaptiveAudios.filter { it.isOriginalAudio }.ifEmpty { adaptiveAudios } }
+            else -> adaptiveAudios.filter { it.isOriginalAudio }.ifEmpty { adaptiveAudios }
+        }
 
         // Select consistent container + single codec family so ExoPlayer AdaptiveTrackSelection can switch seamlessly
         val mp4AvcVideos = adaptiveVideos.filter {
             isMp4Container(it) && codecFamily(it) == "avc1"
         }
-        val mp4AacAudios = originalAudios.filter {
+        val mp4AacAudios = preferredPool.filter {
             isMp4Container(it) && (codecFamily(it) == "mp4a" || it.codecs.isEmpty())
         }
         val webmVp9Videos = adaptiveVideos.filter {
             it.container == MediaContainer.WEBM && codecFamily(it) == "vp9"
         }
-        val webmOpusAudios = originalAudios.filter {
+        val webmOpusAudios = preferredPool.filter {
             it.container == MediaContainer.WEBM && (codecFamily(it) == "opus" || it.codecs.isEmpty())
         }
 
@@ -652,6 +664,21 @@ object MediaSelection {
 
         if (audioReps.isEmpty()) return null
 
+        // Also gather matching-container alternate audio tracks so multi-track videos stay selectable in DASH
+        val mainTrackKey = AudioTrackSupport.trackKey(audioReps.first())
+        val extraAudioTracks = adaptiveAudios
+            .filter { src ->
+                val sameFamily = if (audioMimeType == "audio/mp4") {
+                    isMp4Container(src) && (codecFamily(src) == "mp4a" || src.codecs.isEmpty())
+                } else {
+                    src.container == MediaContainer.WEBM && (codecFamily(src) == "opus" || src.codecs.isEmpty())
+                }
+                sameFamily && AudioTrackSupport.trackKey(src) != mainTrackKey
+            }
+            .groupBy { AudioTrackSupport.trackKey(it) }
+            .values
+            .mapNotNull { list -> list.maxByOrNull { it.bitrate ?: 0L } }
+
         val durationIso = String.format(java.util.Locale.US, "PT%.3fS", durationMs / 1000.0)
         val xml = buildString {
             append("""<?xml version="1.0" encoding="UTF-8"?>""")
@@ -679,7 +706,15 @@ object MediaSelection {
                 append("      </Representation>\n")
             }
             append("    </AdaptationSet>\n")
-            append("""    <AdaptationSet id="1" contentType="audio" mimeType="$audioMimeType">""")
+            val mainLangAttr = audioReps.first().audioLanguage?.let { """ lang="${escapeXml(it)}"""" }.orEmpty()
+            val mainRole = when {
+                audioReps.first().isDescriptiveAudio -> "description"
+                audioReps.first().isOriginalAudio || !preferredAudioTrackKey.isNullOrBlank() -> "main"
+                else -> "dub"
+            }
+            append("""    <AdaptationSet id="1" contentType="audio" mimeType="$audioMimeType"$mainLangAttr>""")
+            append('\n')
+            append("""      <Role schemeIdUri="urn:mpeg:dash:role:2011" value="$mainRole"/>""")
             append('\n')
             audioReps.forEachIndexed { idx, a ->
                 val repId = escapeXml(a.formatId ?: "a$idx")
@@ -697,6 +732,33 @@ object MediaSelection {
                 append("      </Representation>\n")
             }
             append("    </AdaptationSet>\n")
+            extraAudioTracks.forEachIndexed { extraIdx, a ->
+                val setId = extraIdx + 2
+                val langAttr = a.audioLanguage?.let { """ lang="${escapeXml(it)}"""" }.orEmpty()
+                val roleValue = when {
+                    a.isDescriptiveAudio -> "description"
+                    a.isOriginalAudio -> "main"
+                    else -> "dub"
+                }
+                val repId = escapeXml(a.formatId ?: "ax$extraIdx")
+                val codecAttr = a.codecs.joinToString(",").ifBlank { if (audioMimeType == "audio/mp4") "mp4a.40.2" else "opus" }
+                val rateAttr = a.audioSampleRate?.let { """ audioSamplingRate="$it"""" }.orEmpty()
+                val bw = (a.bitrate ?: 128_000L).coerceAtLeast(16_000L)
+                append("""    <AdaptationSet id="$setId" contentType="audio" mimeType="$audioMimeType"$langAttr>""")
+                append('\n')
+                append("""      <Role schemeIdUri="urn:mpeg:dash:role:2011" value="$roleValue"/>""")
+                append('\n')
+                append("""      <Representation id="$repId" codecs="${escapeXml(codecAttr)}"$rateAttr bandwidth="$bw">""")
+                append('\n')
+                append("        <BaseURL>${escapeXml(a.uri)}</BaseURL>\n")
+                append("""        <SegmentBase indexRange="${a.indexRange}">""")
+                append('\n')
+                append("""          <Initialization range="${a.initRange}"/>""")
+                append('\n')
+                append("        </SegmentBase>\n")
+                append("      </Representation>\n")
+                append("    </AdaptationSet>\n")
+            }
             append("  </Period>\n")
             append("</MPD>")
         }
@@ -725,10 +787,16 @@ object MediaSelection {
     private fun pickAudioForVideo(
         video: PlaybackSource,
         audioTracks: List<PlaybackSource>,
-        maxAudioBitrateBps: Long?
+        maxAudioBitrateBps: Long?,
+        preferredAudioTrackKey: String? = null
     ): PlaybackSource? {
         if (audioTracks.isEmpty()) return null
-        val originalPool = audioTracks.filter { it.isOriginalAudio }.ifEmpty { audioTracks }
+        val originalPool = when {
+            !preferredAudioTrackKey.isNullOrBlank() ->
+                audioTracks.filter { AudioTrackSupport.trackKey(it) == preferredAudioTrackKey }
+                    .ifEmpty { audioTracks.filter { it.isOriginalAudio }.ifEmpty { audioTracks } }
+            else -> audioTracks.filter { it.isOriginalAudio }.ifEmpty { audioTracks }
+        }
         val containerMatching = originalPool.filter { audio ->
             when (video.container) {
                 MediaContainer.MP4 -> audio.container == MediaContainer.MP4
@@ -759,14 +827,16 @@ object MediaSelection {
         preferSafeAvc: Boolean = false,
         durationSeconds: Int = 0,
         networkMaxVideoHeight: Int? = null,
-        maxAudioBitrateBps: Long? = null
+        maxAudioBitrateBps: Long? = null,
+        preferredAudioTrackKey: String? = null
     ): List<PlaybackSource> {
         val fresh = sources.filter { isFreshRemoteSource(it, now) }
         val dashSource = buildDashAdaptiveSource(
             sources = fresh,
             durationSeconds = durationSeconds,
             now = now,
-            preferSafeAvc = preferSafeAvc
+            preferSafeAvc = preferSafeAvc,
+            preferredAudioTrackKey = preferredAudioTrackKey
         )
         val hlsStreams = fresh.filter { it.contentType == ContentType.HLS }
         val progressiveStreams = fresh.filter { it.contentType == ContentType.PROGRESSIVE }
@@ -777,7 +847,12 @@ object MediaSelection {
 
         val pairedAdaptive = if (audioTracks.isNotEmpty()) {
             adaptiveVideos.mapNotNull { video ->
-                val matchingAudio = pickAudioForVideo(video, audioTracks, maxAudioBitrateBps)
+                val matchingAudio = pickAudioForVideo(
+                    video = video,
+                    audioTracks = audioTracks,
+                    maxAudioBitrateBps = maxAudioBitrateBps,
+                    preferredAudioTrackKey = preferredAudioTrackKey
+                )
                 matchingAudio?.let { audio ->
                     video.copy(
                         audioUri = audio.uri,

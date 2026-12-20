@@ -156,6 +156,7 @@ internal data class VideoContainerProps(
     val onVideoBoundsChanged: (Rect) -> Unit = {},
     val onToggleFullscreen: () -> Unit,
     val onOpenCaptions: () -> Unit,
+    val onOpenAudioTracks: () -> Unit = {},
     val onOpenSpeed: () -> Unit,
     val onOpenQuality: () -> Unit,
     val onOpenQueue: () -> Unit = {},
@@ -306,6 +307,7 @@ fun PlayerScreen(
     var showDownloadedOptionsDialog by remember { mutableStateOf(false) }
     var showSpeedSheet by remember { mutableStateOf(false) }
     var showCaptionsSheet by remember { mutableStateOf(false) }
+    var showAudioTracksSheet by remember { mutableStateOf(false) }
     var showQualitySheet by remember { mutableStateOf(false) }
     var showPlaylistSheet by remember { mutableStateOf(false) }
     var showQueueSheet by remember { mutableStateOf(false) }
@@ -352,6 +354,7 @@ fun PlayerScreen(
                 descriptionExpanded = false
                 showQualitySheet = false
                 showCaptionsSheet = false
+                showAudioTracksSheet = false
                 autoAdvanceSecondsLeft = null
                 controlsInteractionToken++
             }
@@ -393,7 +396,7 @@ fun PlayerScreen(
         }
     }
 
-    BackHandler(enabled = state.isFullscreen && !isInPipMode) {
+    BackHandler(enabled = state.isFullscreen && !state.autoFullscreenEnabled && !isInPipMode) {
         viewModel.setFullscreen(false)
     }
 
@@ -412,19 +415,32 @@ fun PlayerScreen(
         }
     }
 
-    // Sync fullscreen orientation (preserving portrait/landscape lock across loading transitions) and system bars
-    DisposableEffect(activity, state.isFullscreen, isInPipMode, runtime.videoWidth, runtime.videoHeight) {
+    // Sync fullscreen & default screen orientation and system bars
+    DisposableEffect(
+        activity,
+        state.isFullscreen,
+        state.defaultOrientation,
+        isInPipMode,
+        runtime.videoWidth,
+        runtime.videoHeight
+    ) {
         if (isInPipMode) return@DisposableEffect onDispose {}
         val window = activity?.window
         val insetsController = window?.let { WindowCompat.getInsetsController(it, it.decorView) }
         if (state.isFullscreen && activity != null && insetsController != null) {
-            val hasKnownSize = runtime.videoWidth > 0 && runtime.videoHeight > 0
-            val lockPortrait = if (hasKnownSize) {
-                PlayerGestureMath.shouldLockPortraitForFullscreen(runtime.videoWidth, runtime.videoHeight).also {
-                    lastFullscreenPortraitLock = it
+            val lockPortrait = when (state.defaultOrientation) {
+                com.hamp.vid.data.DefaultScreenOrientation.PORTRAIT -> true
+                com.hamp.vid.data.DefaultScreenOrientation.LANDSCAPE -> false
+                com.hamp.vid.data.DefaultScreenOrientation.AUTO -> {
+                    val hasKnownSize = runtime.videoWidth > 0 && runtime.videoHeight > 0
+                    if (hasKnownSize) {
+                        PlayerGestureMath.shouldLockPortraitForFullscreen(runtime.videoWidth, runtime.videoHeight).also {
+                            lastFullscreenPortraitLock = it
+                        }
+                    } else {
+                        lastFullscreenPortraitLock ?: false
+                    }
                 }
-            } else {
-                lastFullscreenPortraitLock ?: false
             }
             activity.requestedOrientation = if (lockPortrait) {
                 ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
@@ -436,7 +452,11 @@ fun PlayerScreen(
             insetsController.hide(WindowInsetsCompat.Type.systemBars())
         } else if (activity != null && insetsController != null) {
             lastFullscreenPortraitLock = null
-            activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+            activity.requestedOrientation = when (state.defaultOrientation) {
+                com.hamp.vid.data.DefaultScreenOrientation.PORTRAIT -> ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
+                com.hamp.vid.data.DefaultScreenOrientation.LANDSCAPE -> ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+                com.hamp.vid.data.DefaultScreenOrientation.AUTO -> ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+            }
             insetsController.show(WindowInsetsCompat.Type.systemBars())
         }
         onDispose {}
@@ -446,6 +466,7 @@ fun PlayerScreen(
         showDownloadedOptionsDialog ||
         showSpeedSheet ||
         showCaptionsSheet ||
+        showAudioTracksSheet ||
         showQualitySheet ||
         showPlaylistSheet ||
         showQueueSheet
@@ -838,7 +859,7 @@ fun PlayerScreen(
         },
         onBackOrExitFullscreen = {
             controlsInteractionToken++
-            if (state.isFullscreen) viewModel.setFullscreen(false) else onBack()
+            if (state.isFullscreen && !state.autoFullscreenEnabled) viewModel.setFullscreen(false) else onBack()
         },
         onToggleAspectRatio = {
             controlsInteractionToken++
@@ -868,6 +889,10 @@ fun PlayerScreen(
         onOpenCaptions = {
             controlsInteractionToken++
             showCaptionsSheet = true
+        },
+        onOpenAudioTracks = {
+            controlsInteractionToken++
+            showAudioTracksSheet = true
         },
         onOpenSpeed = {
             controlsInteractionToken++
@@ -1332,6 +1357,21 @@ fun PlayerScreen(
         },
         showCaptionsSheet = showCaptionsSheet,
         onDismissCaptionsSheet = { showCaptionsSheet = false },
+        showAudioTracksSheet = showAudioTracksSheet,
+        onDismissAudioTracksSheet = { showAudioTracksSheet = false },
+        onSelectAudioTrack = { trackId ->
+            controlsInteractionToken++
+            val pos = if (exoPlayer?.playbackState == Player.STATE_ENDED) {
+                0L
+            } else {
+                exoPlayer?.currentPosition ?: -1L
+            }
+            if (pos >= 0L) {
+                HampVidPlaybackHost.pendingRestorePositionMs = pos
+                HampVidPlaybackHost.restorePending = true
+            }
+            viewModel.selectAudioTrack(trackId)
+        },
         showQualitySheet = showQualitySheet,
         onDismissQualitySheet = { showQualitySheet = false },
         onSelectQualityOption = { option ->

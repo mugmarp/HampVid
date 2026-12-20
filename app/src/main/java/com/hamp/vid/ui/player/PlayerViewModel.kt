@@ -2,8 +2,10 @@ package com.hamp.vid.ui.player
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.hamp.vid.data.DefaultScreenOrientation
 import com.hamp.vid.data.InMemoryPlaybackPreferences
 import com.hamp.vid.data.PlaybackPreferences
+import com.hamp.vid.data.SubscriptionBadgeTracker
 import com.hamp.vid.data.YouTubeRepository
 import com.hamp.vid.data.account.YouTubeAccountApi
 import com.hamp.vid.data.account.YouTubeSyncRepository
@@ -15,6 +17,8 @@ import com.hamp.vid.data.db.OfflineVideoExtrasEntity
 import com.hamp.vid.data.db.PlaylistModel
 import com.hamp.vid.data.download.DownloadRepository
 import com.hamp.vid.data.download.OfflineDownloadItem
+import com.hamp.vid.domain.AudioTrackOption
+import com.hamp.vid.domain.AudioTrackSupport
 import com.hamp.vid.domain.CaptionCue
 import com.hamp.vid.domain.CaptionTrack
 import com.hamp.vid.domain.ContentType
@@ -72,6 +76,8 @@ data class PlayerUiState(
     val maxAudioBitrateBps: Long = 192_000L,
     val initialBitrateEstimateBps: Long = 1_800_000L,
     val qualityOptions: List<QualityOption> = emptyList(),
+    val audioTracks: List<AudioTrackOption> = emptyList(),
+    val selectedAudioTrackId: String? = null,
     val captionTracks: List<CaptionTrack> = emptyList(),
     val selectedCaptionTrackId: String? = null,
     val captionCues: List<CaptionCue> = emptyList(),
@@ -103,6 +109,9 @@ data class PlayerUiState(
     val autoplayNextEnabled: Boolean = true,
     val backgroundPlaybackEnabled: Boolean = true,
     val autoEnterPipEnabled: Boolean = true,
+    val defaultOrientation: DefaultScreenOrientation = DefaultScreenOrientation.AUTO,
+    val autoFullscreenEnabled: Boolean = false,
+    val showRelatedContent: Boolean = true,
     val loopQueue: Boolean = false,
     val playedSessionVideoIds: Set<String> = emptySet(),
     val playbackSessionNonce: Int = 0,
@@ -128,7 +137,7 @@ data class PlayerUiState(
             if (loopQueue && queue.size > 1) {
                 return queue.firstOrNull()
             }
-            if (playlistId != null || offlineOnly) {
+            if (playlistId != null || offlineOnly || !showRelatedContent) {
                 return null
             }
             val candidate = relatedVideos.firstOrNull {
@@ -189,7 +198,8 @@ class PlayerViewModel(
     private val initialPlaylistId: String? = null,
     private val initialQueueIndex: Int = 0,
     private val queueOfflineDownloads: Boolean = false,
-    private val playbackPreferences: PlaybackPreferences = InMemoryPlaybackPreferences()
+    private val playbackPreferences: PlaybackPreferences = InMemoryPlaybackPreferences(),
+    private val subscriptionBadgeTracker: SubscriptionBadgeTracker? = null
 ) : ViewModel() {
 
     companion object {
@@ -268,8 +278,9 @@ class PlayerViewModel(
                 activeSource = initialOfflineCandidates.firstOrNull(),
                 preferSafeAvc = preferSafeAvc
             ),
-            relatedLoading = !initialOfflineOnly,
+            relatedLoading = !initialOfflineOnly && playbackPreferences.showRelatedContent.value,
             commentsLoading = !initialOfflineOnly,
+            isFullscreen = playbackPreferences.autoFullscreen.value,
             localUri = localUri,
             playlistId = initialPlaylistId,
             queue = listOf(initialQueueItem),
@@ -277,6 +288,9 @@ class PlayerViewModel(
             autoplayNextEnabled = playbackPreferences.autoplayNext.value,
             backgroundPlaybackEnabled = playbackPreferences.backgroundPlayback.value,
             autoEnterPipEnabled = playbackPreferences.autoEnterPip.value,
+            defaultOrientation = playbackPreferences.defaultOrientation.value,
+            autoFullscreenEnabled = playbackPreferences.autoFullscreen.value,
+            showRelatedContent = playbackPreferences.showRelatedContent.value,
             playedSessionVideoIds = setOf(videoId)
         )
     )
@@ -459,6 +473,31 @@ class PlayerViewModel(
                     } else {
                         cur.copy(autoMaxHeightCeiling = effectiveCap)
                     }
+                }
+            }
+        }
+        viewModelScope.launch {
+            playbackPreferences.defaultOrientation.collect { orientation ->
+                _uiState.update { cur ->
+                    if (cur.defaultOrientation == orientation) cur else cur.copy(defaultOrientation = orientation)
+                }
+            }
+        }
+        viewModelScope.launch {
+            playbackPreferences.autoFullscreen.collect { enabled ->
+                _uiState.update { cur ->
+                    if (cur.autoFullscreenEnabled == enabled) cur else cur.copy(autoFullscreenEnabled = enabled)
+                }
+            }
+        }
+        viewModelScope.launch {
+            playbackPreferences.showRelatedContent.collect { show ->
+                _uiState.update { cur ->
+                    if (cur.showRelatedContent == show) cur
+                    else cur.copy(
+                        showRelatedContent = show,
+                        relatedLoading = if (show) cur.relatedLoading else false
+                    )
                 }
             }
         }
@@ -1341,6 +1380,43 @@ class PlayerViewModel(
         }
     }
 
+    fun selectAudioTrack(trackId: String) {
+        val current = _uiState.value
+        val rawSources = current.details?.nativePlaybackCandidates ?: return
+        val matched = current.audioTracks.firstOrNull { it.id == trackId } ?: return
+        if (current.selectedAudioTrackId == matched.id) return
+        val rebuilt = MediaSelection.selectPlaybackCandidates(
+            sources = rawSources,
+            preferSafeAvc = preferSafeAvc,
+            durationSeconds = current.details.durationSeconds,
+            networkMaxVideoHeight = networkProfile.initialMaxVideoHeight,
+            maxAudioBitrateBps = networkProfile.maxAudioBitrateBps,
+            preferredAudioTrackKey = matched.id
+        )
+        if (rebuilt.isEmpty()) return
+        val combined = offlineCandidatesFor(activeLocalUri) + rebuilt
+        val preferredIdx = combined.indexOfFirst {
+            it.contentType == ContentType.DASH || it.contentType == ContentType.HLS
+        }.takeIf { it >= 0 } ?: 0
+        val active = combined.getOrNull(preferredIdx)
+        _uiState.update { cur ->
+            cur.copy(
+                allCandidates = combined,
+                candidateIndex = preferredIdx,
+                selectedAudioTrackId = matched.id,
+                feedbackMessage = "Audio: ${matched.label}",
+                qualityOptions = MediaSelection.buildQualityOptions(
+                    candidates = combined,
+                    rawSources = rawSources,
+                    activeSource = active,
+                    activeTrackHeight = cur.activeTrackHeight,
+                    preferSafeAvc = preferSafeAvc,
+                    availableTrackHeights = cur.availableAdaptiveHeights
+                )
+            )
+        }
+    }
+
     fun setPlaybackSpeed(speed: Float) {
         _uiState.update { it.copy(playbackSpeed = speed.coerceIn(0.25f, 2.0f)) }
     }
@@ -2213,10 +2289,16 @@ class PlayerViewModel(
                         activeTrackHeight = active?.height,
                         preferSafeAvc = preferSafeAvc
                     ),
+                    audioTracks = AudioTrackSupport.extractAudioTrackOptions(details.nativePlaybackCandidates),
+                    selectedAudioTrackId = AudioTrackSupport.extractAudioTrackOptions(details.nativePlaybackCandidates)
+                        .firstOrNull()?.id,
                     captionTracks = details.captionTracks,
                     playbackError = null,
                     queue = updatedQueue
                 )
+            }
+            if (details.channelId.isNotBlank()) {
+                subscriptionBadgeTracker?.markChannelSeen(details.channelId, targetVideoId)
             }
             libraryRepository.recordHistory(
                 targetVideoId,
@@ -2237,11 +2319,12 @@ class PlayerViewModel(
 
     private suspend fun loadWatchNextInternal(targetVideoId: String) {
         if (!Regex("^[\\w-]{6,20}$").matches(targetVideoId)) return
+        val showRelated = playbackPreferences.showRelatedContent.value
         _uiState.update { cur ->
             if (cur.videoId != targetVideoId) return@update cur
             cur.copy(
-                relatedLoading = cur.relatedVideos.isEmpty(),
-                relatedError = if (cur.relatedVideos.isEmpty()) null else cur.relatedError,
+                relatedLoading = showRelated && cur.relatedVideos.isEmpty(),
+                relatedError = if (showRelated && cur.relatedVideos.isEmpty()) null else if (!showRelated) null else cur.relatedError,
                 commentsLoading = cur.comments.isEmpty() && !cur.commentsDisabled,
                 commentsError = if (cur.comments.isEmpty() && !cur.commentsDisabled) null else cur.commentsError
             )
@@ -2252,8 +2335,12 @@ class PlayerViewModel(
                 _uiState.update { cur ->
                     val commentsResp = result.comments
                     val keepRelated = cur.relatedVideos.isNotEmpty() && result.relatedVideos.isEmpty()
-                    val resolvedRelated = if (keepRelated) cur.relatedVideos else result.relatedVideos
-                    val resolvedRelatedError = if (resolvedRelated.isEmpty()) "Related videos could not be loaded." else null
+                    val resolvedRelated = if (!cur.showRelatedContent) {
+                        cur.relatedVideos
+                    } else if (keepRelated) cur.relatedVideos else result.relatedVideos
+                    val resolvedRelatedError = if (!cur.showRelatedContent) {
+                        null
+                    } else if (resolvedRelated.isEmpty()) "Related videos could not be loaded." else null
 
                     val keepExistingComments = cur.comments.isNotEmpty()
                     val resolvedComments = if (keepExistingComments) cur.comments else (commentsResp?.items ?: cur.comments)
@@ -2280,7 +2367,7 @@ class PlayerViewModel(
                 _uiState.update { cur ->
                     cur.copy(
                         relatedLoading = false,
-                        relatedError = if (cur.relatedVideos.isEmpty()) msg else null,
+                        relatedError = if (cur.showRelatedContent && cur.relatedVideos.isEmpty()) msg else null,
                         commentsLoading = false,
                         commentsError = if (cur.comments.isEmpty() && !cur.commentsDisabled) msg else null
                     )
@@ -2290,6 +2377,10 @@ class PlayerViewModel(
 
     private fun loadRelated(targetVideoId: String) {
         relatedJob?.cancel()
+        if (!playbackPreferences.showRelatedContent.value) {
+            _uiState.update { it.copy(relatedLoading = false, relatedError = null) }
+            return
+        }
         if (!Regex("^[\\w-]{6,20}$").matches(targetVideoId)) return
         _uiState.update { cur ->
             if (cur.videoId != targetVideoId) cur else cur.copy(relatedLoading = true, relatedError = null)

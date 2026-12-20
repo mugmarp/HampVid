@@ -17,6 +17,17 @@ enum class AppThemeMode(val key: String, val label: String) {
     }
 }
 
+enum class DefaultScreenOrientation(val key: String, val label: String) {
+    AUTO("auto", "Auto"),
+    PORTRAIT("portrait", "Portrait"),
+    LANDSCAPE("landscape", "Landscape");
+
+    companion object {
+        fun fromKey(key: String?): DefaultScreenOrientation =
+            entries.firstOrNull { it.key.equals(key, ignoreCase = true) } ?: AUTO
+    }
+}
+
 interface PlaybackPreferences {
     val autoplayNext: StateFlow<Boolean>
     val backgroundPlayback: StateFlow<Boolean>
@@ -30,6 +41,11 @@ interface PlaybackPreferences {
     val downloadSpeedLimitKbps: StateFlow<Int>
     val dataSaverMode: StateFlow<Boolean>
     val themeMode: StateFlow<AppThemeMode>
+    val defaultOrientation: StateFlow<DefaultScreenOrientation>
+    val autoFullscreen: StateFlow<Boolean>
+    val showSearchSuggestions: StateFlow<Boolean>
+    val showRelatedContent: StateFlow<Boolean>
+    val showSubscriptionBadges: StateFlow<Boolean>
 
     fun setAutoplayNext(enabled: Boolean)
     fun setBackgroundPlayback(enabled: Boolean)
@@ -41,6 +57,11 @@ interface PlaybackPreferences {
     fun setDownloadSpeedLimitKbps(kbps: Int)
     fun setDataSaverMode(enabled: Boolean)
     fun setThemeMode(mode: AppThemeMode)
+    fun setDefaultOrientation(orientation: DefaultScreenOrientation)
+    fun setAutoFullscreen(enabled: Boolean)
+    fun setShowSearchSuggestions(enabled: Boolean)
+    fun setShowRelatedContent(enabled: Boolean)
+    fun setShowSubscriptionBadges(enabled: Boolean)
 
     companion object {
         val MAX_AUTO_QUALITY_OPTIONS = listOf(0, 1080, 720, 480, 360)
@@ -127,6 +148,31 @@ class SharedPrefsPlaybackPreferences(
     )
     override val themeMode: StateFlow<AppThemeMode> = _themeMode.asStateFlow()
 
+    private val _defaultOrientation = MutableStateFlow(
+        DefaultScreenOrientation.fromKey(prefs.getString(KEY_DEFAULT_ORIENTATION, DefaultScreenOrientation.AUTO.key))
+    )
+    override val defaultOrientation: StateFlow<DefaultScreenOrientation> = _defaultOrientation.asStateFlow()
+
+    private val _autoFullscreen = MutableStateFlow(
+        prefs.getBoolean(KEY_AUTO_FULLSCREEN, false)
+    )
+    override val autoFullscreen: StateFlow<Boolean> = _autoFullscreen.asStateFlow()
+
+    private val _showSearchSuggestions = MutableStateFlow(
+        prefs.getBoolean(KEY_SHOW_SEARCH_SUGGESTIONS, true)
+    )
+    override val showSearchSuggestions: StateFlow<Boolean> = _showSearchSuggestions.asStateFlow()
+
+    private val _showRelatedContent = MutableStateFlow(
+        prefs.getBoolean(KEY_SHOW_RELATED_CONTENT, true)
+    )
+    override val showRelatedContent: StateFlow<Boolean> = _showRelatedContent.asStateFlow()
+
+    private val _showSubscriptionBadges = MutableStateFlow(
+        prefs.getBoolean(KEY_SHOW_SUBSCRIPTION_BADGES, true)
+    )
+    override val showSubscriptionBadges: StateFlow<Boolean> = _showSubscriptionBadges.asStateFlow()
+
     override fun setAutoplayNext(enabled: Boolean) {
         _autoplayNext.value = enabled
         prefs.edit().putBoolean(KEY_AUTOPLAY_NEXT, enabled).apply()
@@ -181,6 +227,31 @@ class SharedPrefsPlaybackPreferences(
         prefs.edit().putString(KEY_THEME_MODE, mode.key).apply()
     }
 
+    override fun setDefaultOrientation(orientation: DefaultScreenOrientation) {
+        _defaultOrientation.value = orientation
+        prefs.edit().putString(KEY_DEFAULT_ORIENTATION, orientation.key).apply()
+    }
+
+    override fun setAutoFullscreen(enabled: Boolean) {
+        _autoFullscreen.value = enabled
+        prefs.edit().putBoolean(KEY_AUTO_FULLSCREEN, enabled).apply()
+    }
+
+    override fun setShowSearchSuggestions(enabled: Boolean) {
+        _showSearchSuggestions.value = enabled
+        prefs.edit().putBoolean(KEY_SHOW_SEARCH_SUGGESTIONS, enabled).apply()
+    }
+
+    override fun setShowRelatedContent(enabled: Boolean) {
+        _showRelatedContent.value = enabled
+        prefs.edit().putBoolean(KEY_SHOW_RELATED_CONTENT, enabled).apply()
+    }
+
+    override fun setShowSubscriptionBadges(enabled: Boolean) {
+        _showSubscriptionBadges.value = enabled
+        prefs.edit().putBoolean(KEY_SHOW_SUBSCRIPTION_BADGES, enabled).apply()
+    }
+
     companion object {
         private const val PREFS_NAME = "hampvid_playback_prefs"
         private const val KEY_AUTOPLAY_NEXT = "autoplay_next"
@@ -193,6 +264,11 @@ class SharedPrefsPlaybackPreferences(
         private const val KEY_DOWNLOAD_SPEED_LIMIT_KBPS = "download_speed_limit_kbps"
         private const val KEY_DATA_SAVER_MODE = "data_saver_mode"
         private const val KEY_THEME_MODE = "theme_mode"
+        private const val KEY_DEFAULT_ORIENTATION = "default_orientation"
+        private const val KEY_AUTO_FULLSCREEN = "auto_fullscreen"
+        private const val KEY_SHOW_SEARCH_SUGGESTIONS = "show_search_suggestions"
+        private const val KEY_SHOW_RELATED_CONTENT = "show_related_content"
+        private const val KEY_SHOW_SUBSCRIPTION_BADGES = "show_subscription_badges"
 
         fun create(context: Context): SharedPrefsPlaybackPreferences {
             val sp = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -211,7 +287,12 @@ class InMemoryPlaybackPreferences(
     initialMaxCellularDownloads: Int = 1,
     initialDownloadSpeedLimitKbps: Int = 0,
     initialDataSaverMode: Boolean = false,
-    initialThemeMode: AppThemeMode = AppThemeMode.SYSTEM
+    initialThemeMode: AppThemeMode = AppThemeMode.SYSTEM,
+    initialDefaultOrientation: DefaultScreenOrientation = DefaultScreenOrientation.AUTO,
+    initialAutoFullscreen: Boolean = false,
+    initialShowSearchSuggestions: Boolean = true,
+    initialShowRelatedContent: Boolean = true,
+    initialShowSubscriptionBadges: Boolean = true
 ) : PlaybackPreferences {
     private val _autoplayNext = MutableStateFlow(initialAutoplayNext)
     override val autoplayNext: StateFlow<Boolean> = _autoplayNext.asStateFlow()
@@ -251,6 +332,21 @@ class InMemoryPlaybackPreferences(
     private val _themeMode = MutableStateFlow(initialThemeMode)
     override val themeMode: StateFlow<AppThemeMode> = _themeMode.asStateFlow()
 
+    private val _defaultOrientation = MutableStateFlow(initialDefaultOrientation)
+    override val defaultOrientation: StateFlow<DefaultScreenOrientation> = _defaultOrientation.asStateFlow()
+
+    private val _autoFullscreen = MutableStateFlow(initialAutoFullscreen)
+    override val autoFullscreen: StateFlow<Boolean> = _autoFullscreen.asStateFlow()
+
+    private val _showSearchSuggestions = MutableStateFlow(initialShowSearchSuggestions)
+    override val showSearchSuggestions: StateFlow<Boolean> = _showSearchSuggestions.asStateFlow()
+
+    private val _showRelatedContent = MutableStateFlow(initialShowRelatedContent)
+    override val showRelatedContent: StateFlow<Boolean> = _showRelatedContent.asStateFlow()
+
+    private val _showSubscriptionBadges = MutableStateFlow(initialShowSubscriptionBadges)
+    override val showSubscriptionBadges: StateFlow<Boolean> = _showSubscriptionBadges.asStateFlow()
+
     override fun setAutoplayNext(enabled: Boolean) {
         _autoplayNext.value = enabled
     }
@@ -289,5 +385,25 @@ class InMemoryPlaybackPreferences(
 
     override fun setThemeMode(mode: AppThemeMode) {
         _themeMode.value = mode
+    }
+
+    override fun setDefaultOrientation(orientation: DefaultScreenOrientation) {
+        _defaultOrientation.value = orientation
+    }
+
+    override fun setAutoFullscreen(enabled: Boolean) {
+        _autoFullscreen.value = enabled
+    }
+
+    override fun setShowSearchSuggestions(enabled: Boolean) {
+        _showSearchSuggestions.value = enabled
+    }
+
+    override fun setShowRelatedContent(enabled: Boolean) {
+        _showRelatedContent.value = enabled
+    }
+
+    override fun setShowSubscriptionBadges(enabled: Boolean) {
+        _showSubscriptionBadges.value = enabled
     }
 }

@@ -1383,12 +1383,19 @@ object CipherDecipherer {
                 else -> responseExpiry ?: urlExpiry
             }
             val audioTrackObj = fmt?.optJSONObject("audioTrack")
+            val audioTrackId = audioTrackObj?.optString("id")?.takeIf { it.isNotBlank() }
+            val audioTrackDisplayName = audioTrackObj?.optString("displayName")?.takeIf { it.isNotBlank() }
+            val audioIsDefault = audioTrackObj?.optBoolean("audioIsDefault", false) ?: false
+            val isDescriptiveAudio = com.hamp.vid.domain.AudioTrackSupport.isDescriptiveTrack(audioTrackId, audioTrackDisplayName)
+            val audioLanguage = com.hamp.vid.domain.AudioTrackSupport.parseLanguageCode(audioTrackId, audioTrackDisplayName)
             val isOriginalAudio = if (audioTrackObj == null) {
                 true
             } else {
-                audioTrackObj.optBoolean("audioIsDefault", false) ||
-                    audioTrackObj.optString("id").contains("original", ignoreCase = true) ||
-                    audioTrackObj.optString("displayName").contains("original", ignoreCase = true)
+                !isDescriptiveAudio && (
+                    audioIsDefault ||
+                        audioTrackId?.contains("original", ignoreCase = true) == true ||
+                        audioTrackDisplayName?.contains("original", ignoreCase = true) == true
+                    )
             }
             return PlaybackSource(
                 uri = uri,
@@ -1409,7 +1416,12 @@ object CipherDecipherer {
                 initRange = parseRange(fmt?.optJSONObject("initRange")),
                 indexRange = parseRange(fmt?.optJSONObject("indexRange")),
                 approxDurationMs = fmt?.optString("approxDurationMs")?.toLongOrNull()?.takeIf { it > 0L },
-                isOriginalAudio = isOriginalAudio
+                isOriginalAudio = isOriginalAudio,
+                audioTrackId = audioTrackId,
+                audioTrackDisplayName = audioTrackDisplayName,
+                audioLanguage = audioLanguage,
+                audioIsDefault = audioIsDefault,
+                isDescriptiveAudio = isDescriptiveAudio
             )
         }
 

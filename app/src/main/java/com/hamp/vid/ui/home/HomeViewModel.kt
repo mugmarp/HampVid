@@ -2,6 +2,7 @@ package com.hamp.vid.ui.home
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.hamp.vid.data.SubscriptionBadgeTracker
 import com.hamp.vid.data.YouTubeRepository
 import com.hamp.vid.data.db.HistoryEntity
 import com.hamp.vid.data.db.LibraryRepository
@@ -12,6 +13,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -28,7 +30,8 @@ data class HomeUiState(
 
 class HomeViewModel(
     private val youTubeRepository: YouTubeRepository,
-    libraryRepository: LibraryRepository
+    private val libraryRepository: LibraryRepository,
+    private val subscriptionBadgeTracker: SubscriptionBadgeTracker? = null
 ) : ViewModel() {
 
     val categories = listOf("All", "Music", "Gaming", "Technology", "Science", "Sports", "News")
@@ -108,6 +111,20 @@ class HomeViewModel(
                         refreshError = null,
                         isDiscoveryMix = result.isDiscoveryMix
                     )
+                }
+                val tracker = subscriptionBadgeTracker
+                if (tracker != null && result.items.isNotEmpty()) {
+                    val subscribedIds = runCatching {
+                        libraryRepository.subscriptions.first().mapTo(HashSet()) { it.channelId }
+                    }.getOrDefault(emptySet())
+                    if (subscribedIds.isNotEmpty()) {
+                        result.items.forEach { video ->
+                            val cid = video.channelId.trim()
+                            if (cid.isNotEmpty() && cid in subscribedIds) {
+                                tracker.recordObservedVideo(cid, video.id, video.title)
+                            }
+                        }
+                    }
                 }
             } catch (e: CancellationException) {
                 throw e

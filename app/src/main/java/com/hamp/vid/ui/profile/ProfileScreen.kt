@@ -94,6 +94,11 @@ fun ProfileScreen(
     val savedIds by viewModel.savedVideoIds.collectAsStateWithLifecycle()
     val playlists by viewModel.playlists.collectAsStateWithLifecycle()
     val subscriptions by viewModel.subscriptions.collectAsStateWithLifecycle()
+    val showSubscriptionBadges by viewModel.showSubscriptionBadges.collectAsStateWithLifecycle()
+    val subscriptionStatuses by viewModel.subscriptionStatuses.collectAsStateWithLifecycle()
+    val unreadSubCount = if (showSubscriptionBadges) {
+        subscriptions.count { subscriptionStatuses[it.channelId]?.hasNewVideo == true }
+    } else 0
 
     val context = LocalContext.current
     val activity = remember(context) { context.findActivity() }
@@ -491,12 +496,33 @@ fun ProfileScreen(
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Text(
-                                text = "Subscriptions",
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.onBackground
-                            )
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Text(
+                                    text = "Subscriptions",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onBackground
+                                )
+                                if (unreadSubCount > 0) {
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(999.dp))
+                                            .background(MaterialTheme.colorScheme.primary)
+                                            .padding(horizontal = 7.dp, vertical = 2.dp)
+                                            .testTag("profile_subs_new_badge")
+                                    ) {
+                                        Text(
+                                            text = "$unreadSubCount new",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = MaterialTheme.colorScheme.onPrimary
+                                        )
+                                    }
+                                }
+                            }
                             Box(
                                 modifier = Modifier
                                     .minimumInteractiveComponentSize()
@@ -523,10 +549,13 @@ fun ProfileScreen(
                         ) {
                             val preview = subscriptions.take(4)
                             preview.forEachIndexed { idx, sub ->
+                                val hasNew = showSubscriptionBadges && subscriptionStatuses[sub.channelId]?.hasNewVideo == true
                                 SubscriptionRow(
                                     sub = sub,
                                     actionLabel = "Subscribed",
                                     isDestructiveStyle = false,
+                                    hasNewBadge = hasNew,
+                                    onRowClick = if (hasNew) ({ viewModel.markChannelSeen(sub.channelId) }) else null,
                                     onAction = { unsubscribeTarget = sub }
                                 )
                                 if (idx < preview.lastIndex) {
@@ -692,11 +721,14 @@ fun SubscriptionRow(
     sub: SubscriptionEntity,
     actionLabel: String,
     isDestructiveStyle: Boolean,
+    hasNewBadge: Boolean = false,
+    onRowClick: (() -> Unit)? = null,
     onAction: () -> Unit
 ) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .then(if (onRowClick != null) Modifier.clickable(role = Role.Button, onClick = onRowClick) else Modifier)
             .padding(horizontal = 14.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp)
@@ -727,13 +759,35 @@ fun SubscriptionRow(
             }
         }
         Column(modifier = Modifier.weight(1f)) {
-            Text(
-                text = sub.name,
-                style = MaterialTheme.typography.titleSmall,
-                color = MaterialTheme.colorScheme.onBackground,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Text(
+                    text = sub.name,
+                    style = MaterialTheme.typography.titleSmall,
+                    color = MaterialTheme.colorScheme.onBackground,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false)
+                )
+                if (hasNewBadge) {
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(MaterialTheme.colorScheme.primary)
+                            .padding(horizontal = 6.dp, vertical = 1.dp)
+                            .testTag("subscription_new_badge_${sub.channelId}")
+                    ) {
+                        Text(
+                            text = "New",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onPrimary
+                        )
+                    }
+                }
+            }
             Text(
                 text = if (sub.isSyncedWithYouTube) "Synced with YouTube" else "Local subscription",
                 style = MaterialTheme.typography.labelMedium,
