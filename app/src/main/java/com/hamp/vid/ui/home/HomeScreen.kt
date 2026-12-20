@@ -55,7 +55,7 @@ import com.hamp.vid.R
 import com.hamp.vid.domain.LiveVideo
 import com.hamp.vid.ui.components.HampVidCategoryChip
 import com.hamp.vid.ui.components.VideoCard
-import com.hamp.vid.ui.theme.HampVidColors
+import com.hamp.vid.ui.theme.HampVidSemantic
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -233,7 +233,7 @@ fun HomeScreen(
                                         Icon(
                                             imageVector = Icons.Outlined.CloudOff,
                                             contentDescription = null,
-                                            tint = HampVidColors.ForegroundMuted,
+                                            tint = HampVidSemantic.colors.foregroundMuted,
                                             modifier = Modifier.size(36.dp)
                                         )
                                         Text(
@@ -272,7 +272,7 @@ fun HomeScreen(
                                         Icon(
                                             imageVector = Icons.Outlined.VideocamOff,
                                             contentDescription = null,
-                                            tint = HampVidColors.ForegroundMuted,
+                                            tint = HampVidSemantic.colors.foregroundMuted,
                                             modifier = Modifier.size(36.dp)
                                         )
                                         Text(

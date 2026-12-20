@@ -114,6 +114,7 @@ import com.hamp.vid.ui.navigation.ProfileRoute
 import com.hamp.vid.ui.navigation.SearchRoute
 import com.hamp.vid.ui.navigation.SettingsAboutRoute
 import com.hamp.vid.ui.navigation.SettingsAccountRoute
+import com.hamp.vid.ui.navigation.SettingsAppearanceRoute
 import com.hamp.vid.ui.navigation.SettingsGraph
 import com.hamp.vid.ui.navigation.SettingsPlaybackRoute
 import com.hamp.vid.ui.navigation.SettingsRoute
@@ -128,12 +129,16 @@ import com.hamp.vid.ui.search.SearchScreen
 import com.hamp.vid.ui.search.SearchViewModel
 import com.hamp.vid.ui.settings.SettingsAboutScreen
 import com.hamp.vid.ui.settings.SettingsAccountScreen
+import com.hamp.vid.ui.settings.SettingsAppearanceScreen
 import com.hamp.vid.ui.settings.SettingsPlaybackScreen
 import com.hamp.vid.ui.settings.SettingsScreen
 import com.hamp.vid.ui.settings.SettingsStorageScreen
 import com.hamp.vid.ui.settings.SettingsSubscriptionsScreen
 import com.hamp.vid.ui.theme.HampVidColors
+import com.hamp.vid.ui.theme.HampVidLightColors
+import com.hamp.vid.ui.theme.HampVidSemantic
 import com.hamp.vid.ui.theme.HampVidTheme
+import com.hamp.vid.ui.theme.resolveDarkTheme
 
 class MainActivity : ComponentActivity() {
     @OptIn(ExperimentalMaterial3WindowSizeClassApi::class)
@@ -144,8 +149,22 @@ class MainActivity : ComponentActivity() {
             navigationBarStyle = SystemBarStyle.dark(HampVidColors.Background.toArgb())
         )
         setContent {
+            val app = remember { applicationContext as HampVidApplication }
+            val themeMode by app.playbackPreferences.themeMode.collectAsStateWithLifecycle()
+            val darkTheme = resolveDarkTheme(
+                themeMode = themeMode,
+                systemInDarkTheme = androidx.compose.foundation.isSystemInDarkTheme()
+            )
+            androidx.compose.runtime.DisposableEffect(darkTheme) {
+                val barColor = if (darkTheme) HampVidColors.Background.toArgb() else HampVidLightColors.Background.toArgb()
+                enableEdgeToEdge(
+                    statusBarStyle = if (darkTheme) SystemBarStyle.dark(barColor) else SystemBarStyle.light(barColor, barColor),
+                    navigationBarStyle = if (darkTheme) SystemBarStyle.dark(barColor) else SystemBarStyle.light(barColor, barColor)
+                )
+                onDispose {}
+            }
             val windowSizeClass = calculateWindowSizeClass(this)
-            HampVidTheme {
+            HampVidTheme(themeMode = themeMode, darkTheme = darkTheme) {
                 HampVidAppShell(widthSizeClass = windowSizeClass.widthSizeClass)
             }
         }
@@ -533,8 +552,8 @@ private fun HampVidAppShell(widthSizeClass: WindowWidthSizeClass) {
                                     colors = NavigationBarItemDefaults.colors(
                                         selectedIconColor = MaterialTheme.colorScheme.primary,
                                         selectedTextColor = MaterialTheme.colorScheme.primary,
-                                        unselectedIconColor = HampVidColors.ForegroundMuted,
-                                        unselectedTextColor = HampVidColors.ForegroundMuted,
+                                        unselectedIconColor = HampVidSemantic.colors.foregroundMuted,
+                                        unselectedTextColor = HampVidSemantic.colors.foregroundMuted,
                                         indicatorColor = Color.Transparent
                                     ),
                                     modifier = Modifier.testTag(tab.testTag)
@@ -576,8 +595,8 @@ private fun HampVidAppShell(widthSizeClass: WindowWidthSizeClass) {
                             colors = NavigationRailItemDefaults.colors(
                                 selectedIconColor = MaterialTheme.colorScheme.primary,
                                 selectedTextColor = MaterialTheme.colorScheme.primary,
-                                unselectedIconColor = HampVidColors.ForegroundMuted,
-                                unselectedTextColor = HampVidColors.ForegroundMuted,
+                                unselectedIconColor = HampVidSemantic.colors.foregroundMuted,
+                                unselectedTextColor = HampVidSemantic.colors.foregroundMuted,
                                 indicatorColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
                             ),
                             modifier = Modifier.testTag("${tab.testTag}_rail")
@@ -783,6 +802,7 @@ private fun HampVidAppShell(widthSizeClass: WindowWidthSizeClass) {
                                 onOpenPlayback = { navController.navigate(SettingsPlaybackRoute) },
                                 onOpenStorage = { navController.navigate(SettingsStorageRoute) },
                                 onOpenSubscriptions = { navController.navigate(SettingsSubscriptionsRoute) },
+                                onOpenAppearance = { navController.navigate(SettingsAppearanceRoute) },
                                 onOpenAbout = { navController.navigate(SettingsAboutRoute) }
                             )
                         }
@@ -806,6 +826,12 @@ private fun HampVidAppShell(widthSizeClass: WindowWidthSizeClass) {
                         }
                         composable<SettingsSubscriptionsRoute> { entry ->
                             SettingsSubscriptionsScreen(
+                                viewModel = sharedSettingsViewModel(entry),
+                                onBack = { navController.popBackStack() }
+                            )
+                        }
+                        composable<SettingsAppearanceRoute> { entry ->
+                            SettingsAppearanceScreen(
                                 viewModel = sharedSettingsViewModel(entry),
                                 onBack = { navController.popBackStack() }
                             )

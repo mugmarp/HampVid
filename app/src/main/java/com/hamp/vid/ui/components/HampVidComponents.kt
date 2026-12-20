@@ -43,6 +43,7 @@ import coil.request.ImageRequest
 import com.hamp.vid.domain.LiveVideo
 import com.hamp.vid.domain.MediaSelection
 import com.hamp.vid.ui.theme.HampVidColors
+import com.hamp.vid.ui.theme.HampVidSemantic
 import kotlin.math.abs
 
 internal fun mutedAvatarColor(channelName: String): Color {
@@ -100,7 +101,7 @@ fun VideoCard(
                     Icon(
                         imageVector = Icons.Outlined.BrokenImage,
                         contentDescription = null,
-                        tint = HampVidColors.ForegroundMuted
+                        tint = HampVidSemantic.colors.foregroundMuted
                     )
                 }
             }
@@ -161,7 +162,7 @@ fun VideoCard(
                 if (!avatarLoaded) {
                     Text(
                         text = channelInitials,
-                        color = HampVidColors.Foreground,
+                        color = HampVidColors.PlayerOverlayForeground,
                         style = MaterialTheme.typography.labelMedium,
                         fontWeight = FontWeight.SemiBold
                     )
@@ -209,7 +210,7 @@ fun VideoCard(
                 Spacer(modifier = Modifier.height(1.dp))
                 Text(
                     text = statsText,
-                    color = HampVidColors.ForegroundMuted,
+                    color = HampVidSemantic.colors.foregroundMuted,
                     style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis

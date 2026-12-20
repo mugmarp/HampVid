@@ -66,6 +66,7 @@ import com.hamp.vid.domain.LiveVideo
 import com.hamp.vid.domain.MediaSelection
 import com.hamp.vid.ui.components.mutedAvatarColor
 import com.hamp.vid.ui.theme.HampVidColors
+import com.hamp.vid.ui.theme.HampVidSemantic
 
 @Composable
 internal fun VideoInfoBlock(
@@ -95,7 +96,7 @@ internal fun VideoInfoBlock(
             ) {
                 Text(
                     text = initials,
-                    color = HampVidColors.Foreground,
+                    color = HampVidColors.PlayerOverlayForeground,
                     style = MaterialTheme.typography.labelLarge,
                     fontWeight = FontWeight.SemiBold
                 )
@@ -122,7 +123,7 @@ internal fun VideoInfoBlock(
                 Text(
                     text = subtitle,
                     style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
-                    color = HampVidColors.ForegroundMuted,
+                    color = HampVidSemantic.colors.foregroundMuted,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
@@ -299,7 +300,7 @@ internal fun LazyListScope.playerFeedDetailsItems(
                     Text(
                         text = nextItem?.let { "Next: ${it.title}" } ?: "End of queue",
                         style = MaterialTheme.typography.labelMedium,
-                        color = HampVidColors.ForegroundMuted,
+                        color = HampVidSemantic.colors.foregroundMuted,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
@@ -312,7 +313,7 @@ internal fun LazyListScope.playerFeedDetailsItems(
                     Icon(
                         imageVector = Icons.Filled.SkipPrevious,
                         contentDescription = "Previous track",
-                        tint = if (state.hasPrevious) MaterialTheme.colorScheme.onBackground else HampVidColors.ForegroundMuted.copy(alpha = 0.4f)
+                        tint = if (state.hasPrevious) MaterialTheme.colorScheme.onBackground else HampVidSemantic.colors.foregroundMuted.copy(alpha = 0.4f)
                     )
                 }
                 IconButton(
@@ -323,7 +324,7 @@ internal fun LazyListScope.playerFeedDetailsItems(
                     Icon(
                         imageVector = Icons.Filled.SkipNext,
                         contentDescription = "Next track",
-                        tint = if (nextItem != null) MaterialTheme.colorScheme.onBackground else HampVidColors.ForegroundMuted.copy(alpha = 0.4f)
+                        tint = if (nextItem != null) MaterialTheme.colorScheme.onBackground else HampVidSemantic.colors.foregroundMuted.copy(alpha = 0.4f)
                     )
                 }
             }
@@ -373,14 +374,14 @@ internal fun LazyListScope.playerFeedDetailsItems(
                             Text(
                                 text = if (showNativeDiagnostics) "Hide technical details" else "Show technical details",
                                 style = MaterialTheme.typography.labelMedium,
-                                color = HampVidColors.ForegroundMuted
+                                color = HampVidSemantic.colors.foregroundMuted
                             )
                         }
                         if (showNativeDiagnostics) {
                             Text(
                                 text = msg,
                                 style = MaterialTheme.typography.labelSmall,
-                                color = HampVidColors.ForegroundMuted
+                                color = HampVidSemantic.colors.foregroundMuted
                             )
                         }
                     }
@@ -539,7 +540,7 @@ internal fun LazyListScope.playerFeedDetailsItems(
                     Text(
                         text = "Saved offline for this video",
                         style = MaterialTheme.typography.labelMedium,
-                        color = HampVidColors.ForegroundMuted
+                        color = HampVidSemantic.colors.foregroundMuted
                     )
                 }
                 state.offlineOnly && state.commentsDisabled -> {
@@ -652,7 +653,7 @@ internal fun LazyListScope.playerFeedDetailsItems(
                             Text(
                                 text = comment.published,
                                 style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
-                                color = HampVidColors.ForegroundMuted
+                                color = HampVidSemantic.colors.foregroundMuted
                             )
                         }
                     }
@@ -691,7 +692,7 @@ internal fun LazyListScope.playerFeedDetailsItems(
                         Text(
                             text = if (comment.likes == 1L) "1 like" else "${comment.likes} likes",
                             style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
-                            color = HampVidColors.ForegroundMuted
+                            color = HampVidSemantic.colors.foregroundMuted
                         )
                     }
                 }
@@ -830,7 +831,7 @@ internal fun LazyListScope.playerFeedDetailsItems(
                     Text(
                         text = relStats.ifEmpty { "YouTube video" },
                         style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
-                        color = HampVidColors.ForegroundMuted,
+                        color = HampVidSemantic.colors.foregroundMuted,
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis
                     )

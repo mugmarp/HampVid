@@ -37,3 +37,27 @@ object HampVidColors {
     val DestructiveSoftBorder = Color(0xFF4E2125)
     val DestructiveText = Color(0xFFFF6B6B)
 }
+
+object HampVidLightColors {
+    val Background = Color(0xFFF6F6F9)
+    val BackgroundElevated = Color(0xFFFFFFFF)
+    val BackgroundHover = Color(0xFFECECF2)
+    val CardBackground = Color(0xFFFFFFFF)
+
+    val Foreground = Color(0xFF121218)
+    val ForegroundSecondary = Color(0xFF454555)
+    val ForegroundMuted = Color(0xFF636373)
+
+    val Primary = Color(0xFFD93F1E)
+    val PrimaryForeground = Color(0xFFFFFFFF)
+
+    val Border = Color(0xFFE0E0EA)
+    val BorderLight = Color(0xFFCECEDD)
+
+    val Success = Color(0xFF16A34A)
+    val SuccessAlt = Color(0xFF15803D)
+    val Destructive = Color(0xFFDC2626)
+    val DestructiveSoftBg = Color(0xFFFEE2E2)
+    val DestructiveSoftBorder = Color(0xFFFCA5A5)
+    val DestructiveText = Color(0xFFB91C1C)
+}

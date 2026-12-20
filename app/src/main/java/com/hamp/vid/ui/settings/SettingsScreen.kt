@@ -26,6 +26,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.outlined.AccountCircle
 import androidx.compose.material.icons.outlined.Info
+import androidx.compose.material.icons.outlined.Palette
 import androidx.compose.material.icons.outlined.PeopleOutline
 import androidx.compose.material.icons.outlined.PlayCircle
 import androidx.compose.material.icons.outlined.Storage
@@ -52,7 +53,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.hamp.vid.R
 import com.hamp.vid.ui.profile.ProfileSettingsViewModel
-import com.hamp.vid.ui.theme.HampVidColors
+import com.hamp.vid.ui.theme.HampVidSemantic
 import java.util.Locale
 
 @Composable
@@ -64,6 +65,7 @@ fun SettingsScreen(
     onOpenStorage: () -> Unit,
     onOpenSubscriptions: () -> Unit,
     onOpenAbout: () -> Unit,
+    onOpenAppearance: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val authState by viewModel.authState.collectAsStateWithLifecycle()
@@ -90,6 +92,7 @@ fun SettingsScreen(
     }.ifEmpty { listOf("All off") }.joinToString(" · ")
 
     val dataSaverMode by viewModel.dataSaverMode.collectAsStateWithLifecycle()
+    val themeMode by viewModel.themeMode.collectAsStateWithLifecycle()
 
     val storageSummary = buildList {
         storageUsedMB?.let { mb ->
@@ -143,6 +146,14 @@ fun SettingsScreen(
                     detail = subscriptionsSummary,
                     onClick = onOpenSubscriptions,
                     testTag = "settings_category_subscriptions"
+                )
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant, thickness = 0.5.dp)
+                SettingsRow(
+                    icon = Icons.Outlined.Palette,
+                    label = stringResource(R.string.settings_appearance_title),
+                    detail = themeMode.label,
+                    onClick = onOpenAppearance,
+                    testTag = "settings_category_appearance"
                 )
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant, thickness = 0.5.dp)
                 SettingsRow(
@@ -229,7 +240,7 @@ internal fun SettingsSection(
             Text(
                 text = title,
                 style = MaterialTheme.typography.labelMedium,
-                color = HampVidColors.ForegroundMuted
+                color = HampVidSemantic.colors.foregroundMuted
             )
             Spacer(modifier = Modifier.height(10.dp))
         }
@@ -280,7 +291,7 @@ internal fun SettingsRow(
             Icon(
                 imageVector = icon,
                 contentDescription = null,
-                tint = if (destructive) HampVidColors.Destructive else MaterialTheme.colorScheme.primary,
+                tint = if (destructive) HampVidSemantic.colors.destructive else MaterialTheme.colorScheme.primary,
                 modifier = Modifier.size(18.dp)
             )
         }
@@ -288,7 +299,7 @@ internal fun SettingsRow(
             Text(
                 text = label,
                 style = MaterialTheme.typography.bodyLarge,
-                color = if (destructive) HampVidColors.Destructive else MaterialTheme.colorScheme.onBackground,
+                color = if (destructive) HampVidSemantic.colors.destructive else MaterialTheme.colorScheme.onBackground,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
@@ -297,7 +308,7 @@ internal fun SettingsRow(
                 Text(
                     text = detail,
                     style = MaterialTheme.typography.labelMedium,
-                    color = HampVidColors.ForegroundMuted,
+                    color = HampVidSemantic.colors.foregroundMuted,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
@@ -321,7 +332,7 @@ internal fun SettingsRow(
             Icon(
                 imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
                 contentDescription = null,
-                tint = HampVidColors.ForegroundMuted
+                tint = HampVidSemantic.colors.foregroundMuted
             )
         }
     }
@@ -369,7 +380,7 @@ internal fun SettingsToggleRow(
             Text(
                 text = detail,
                 style = MaterialTheme.typography.labelMedium,
-                color = HampVidColors.ForegroundMuted,
+                color = HampVidSemantic.colors.foregroundMuted,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )

@@ -108,6 +108,7 @@ import com.hamp.vid.data.download.OfflineDownloadItem
 import com.hamp.vid.domain.MediaSelection
 import com.hamp.vid.ui.components.HampVidCategoryChip
 import com.hamp.vid.ui.theme.HampVidColors
+import com.hamp.vid.ui.theme.HampVidSemantic
 import java.util.Locale
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -398,7 +399,7 @@ fun LibraryScreen(
                                         Text(
                                             text = "Upload to sync with your YouTube account.",
                                             style = MaterialTheme.typography.labelMedium,
-                                            color = HampVidColors.ForegroundMuted
+                                            color = HampVidSemantic.colors.foregroundMuted
                                         )
                                     }
                                     TextButton(
@@ -818,7 +819,7 @@ fun LibraryScreen(
                     OutlinedTextField(
                         value = state.playlistNameInput,
                         onValueChange = { if (it.length <= 60) viewModel.updatePlaylistNameInput(it) },
-                        placeholder = { Text("Playlist name", color = HampVidColors.ForegroundMuted) },
+                        placeholder = { Text("Playlist name", color = HampVidSemantic.colors.foregroundMuted) },
                         singleLine = true,
                         colors = OutlinedTextFieldDefaults.colors(
                             focusedContainerColor = MaterialTheme.colorScheme.background,
@@ -889,7 +890,7 @@ fun LibraryScreen(
                         playlistToDelete = null
                     }
                 ) {
-                    Text("Delete", color = HampVidColors.Destructive)
+                    Text("Delete", color = HampVidSemantic.colors.destructive)
                 }
             },
             dismissButton = {
@@ -913,7 +914,7 @@ fun LibraryScreen(
                         downloadToDelete = null
                     }
                 ) {
-                    Text("Delete", color = HampVidColors.Destructive)
+                    Text("Delete", color = HampVidSemantic.colors.destructive)
                 }
             },
             dismissButton = {
@@ -937,7 +938,7 @@ fun LibraryScreen(
                         confirmClearOffline = false
                     }
                 ) {
-                    Text("Delete all", color = HampVidColors.Destructive)
+                    Text("Delete all", color = HampVidSemantic.colors.destructive)
                 }
             },
             dismissButton = {
@@ -1002,7 +1003,7 @@ private fun LocalVideoRow(
                 Icon(
                     imageVector = Icons.Outlined.Movie,
                     contentDescription = null,
-                    tint = HampVidColors.ForegroundMuted
+                    tint = HampVidSemantic.colors.foregroundMuted
                 )
             }
             if (badgeLabel != null) {
@@ -1053,7 +1054,7 @@ private fun LocalVideoRow(
                 Text(
                     text = subtitle,
                     style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
-                    color = HampVidColors.ForegroundMuted,
+                    color = HampVidSemantic.colors.foregroundMuted,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
@@ -1130,7 +1131,7 @@ private fun OfflineStorageCard(
             Text(
                 text = if (completedCount == 1) "1 file ready offline" else "$completedCount files ready offline",
                 style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
-                color = HampVidColors.ForegroundMuted
+                color = HampVidSemantic.colors.foregroundMuted
             )
             Row(
                 horizontalArrangement = Arrangement.spacedBy(4.dp),
@@ -1220,7 +1221,7 @@ private fun OfflineDownloadRow(
                 Icon(
                     imageVector = Icons.Outlined.Movie,
                     contentDescription = null,
-                    tint = HampVidColors.ForegroundMuted
+                    tint = HampVidSemantic.colors.foregroundMuted
                 )
             }
         }
@@ -1242,7 +1243,7 @@ private fun OfflineDownloadRow(
                     if (ext.isNotBlank()) append(" · $ext")
                 },
                 style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
-                color = HampVidColors.ForegroundMuted,
+                color = HampVidSemantic.colors.foregroundMuted,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
@@ -1273,9 +1274,9 @@ private fun OfflineDownloadRow(
                 text = item.error?.takeIf { !isComplete && it.isNotBlank() } ?: statusLabel,
                 style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
                 color = when {
-                    isComplete -> HampVidColors.SuccessAlt
+                    isComplete -> HampVidSemantic.colors.successAlt
                     isFailed -> MaterialTheme.colorScheme.primary
-                    else -> HampVidColors.ForegroundMuted
+                    else -> HampVidSemantic.colors.foregroundMuted
                 },
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis
@@ -1393,7 +1394,7 @@ private fun PlaylistListRow(
                 Text(
                     text = "$countLabel · $badgeText",
                     style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
-                    color = HampVidColors.ForegroundMuted,
+                    color = HampVidSemantic.colors.foregroundMuted,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
@@ -1401,7 +1402,7 @@ private fun PlaylistListRow(
             Icon(
                 imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
                 contentDescription = null,
-                tint = HampVidColors.ForegroundMuted
+                tint = HampVidSemantic.colors.foregroundMuted
             )
         }
         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant, thickness = 0.5.dp)
@@ -1424,7 +1425,7 @@ private fun LibraryEmptyState(
         Icon(
             imageVector = icon,
             contentDescription = null,
-            tint = HampVidColors.ForegroundMuted,
+            tint = HampVidSemantic.colors.foregroundMuted,
             modifier = Modifier.size(44.dp)
         )
         Text(

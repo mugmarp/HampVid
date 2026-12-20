@@ -7,6 +7,7 @@ import android.net.Uri
 import androidx.activity.result.IntentSenderRequest
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.hamp.vid.data.AppThemeMode
 import com.hamp.vid.data.InMemoryPlaybackPreferences
 import com.hamp.vid.data.PlaybackPreferences
 import com.hamp.vid.data.account.GoogleAuthState
@@ -50,6 +51,7 @@ class ProfileSettingsViewModel(
     val maxCellularDownloads: StateFlow<Int> = playbackPreferences.maxCellularDownloads
     val downloadSpeedLimitKbps: StateFlow<Int> = playbackPreferences.downloadSpeedLimitKbps
     val dataSaverMode: StateFlow<Boolean> = playbackPreferences.dataSaverMode
+    val themeMode: StateFlow<AppThemeMode> = playbackPreferences.themeMode
 
     private val _backupBusy = MutableStateFlow(false)
     val backupBusy: StateFlow<Boolean> = _backupBusy.asStateFlow()
@@ -112,6 +114,10 @@ class ProfileSettingsViewModel(
 
     fun setDataSaverMode(enabled: Boolean) {
         playbackPreferences.setDataSaverMode(enabled)
+    }
+
+    fun setThemeMode(mode: AppThemeMode) {
+        playbackPreferences.setThemeMode(mode)
     }
 
     fun exportBackupToUri(context: Context, targetUri: Uri) {

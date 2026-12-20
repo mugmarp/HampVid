@@ -221,6 +221,8 @@ class CloudSyncAndUiTest {
             composeRule.onNodeWithTag("settings_category_storage").assertIsDisplayed()
             composeRule.onNode(hasScrollAction()).performScrollToNode(hasTestTag("settings_category_subscriptions"))
             composeRule.onNodeWithTag("settings_category_subscriptions").assertIsDisplayed()
+            composeRule.onNode(hasScrollAction()).performScrollToNode(hasTestTag("settings_category_appearance"))
+            composeRule.onNodeWithTag("settings_category_appearance").assertIsDisplayed()
             composeRule.onNode(hasScrollAction()).performScrollToNode(hasTestTag("settings_category_about"))
             composeRule.onNodeWithTag("settings_category_about").assertIsDisplayed()
         } finally {

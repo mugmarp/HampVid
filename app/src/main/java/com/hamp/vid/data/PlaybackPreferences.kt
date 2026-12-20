@@ -6,6 +6,17 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
+enum class AppThemeMode(val key: String, val label: String) {
+    SYSTEM("system", "Use system setting"),
+    LIGHT("light", "Light"),
+    DARK("dark", "Dark");
+
+    companion object {
+        fun fromKey(key: String?): AppThemeMode =
+            entries.firstOrNull { it.key.equals(key, ignoreCase = true) } ?: SYSTEM
+    }
+}
+
 interface PlaybackPreferences {
     val autoplayNext: StateFlow<Boolean>
     val backgroundPlayback: StateFlow<Boolean>
@@ -18,6 +29,7 @@ interface PlaybackPreferences {
     /** Download speed cap in KB/s (0 = unlimited). */
     val downloadSpeedLimitKbps: StateFlow<Int>
     val dataSaverMode: StateFlow<Boolean>
+    val themeMode: StateFlow<AppThemeMode>
 
     fun setAutoplayNext(enabled: Boolean)
     fun setBackgroundPlayback(enabled: Boolean)
@@ -28,6 +40,7 @@ interface PlaybackPreferences {
     fun setMaxCellularDownloads(count: Int)
     fun setDownloadSpeedLimitKbps(kbps: Int)
     fun setDataSaverMode(enabled: Boolean)
+    fun setThemeMode(mode: AppThemeMode)
 
     companion object {
         val MAX_AUTO_QUALITY_OPTIONS = listOf(0, 1080, 720, 480, 360)
@@ -109,6 +122,11 @@ class SharedPrefsPlaybackPreferences(
     )
     override val dataSaverMode: StateFlow<Boolean> = _dataSaverMode.asStateFlow()
 
+    private val _themeMode = MutableStateFlow(
+        AppThemeMode.fromKey(prefs.getString(KEY_THEME_MODE, AppThemeMode.SYSTEM.key))
+    )
+    override val themeMode: StateFlow<AppThemeMode> = _themeMode.asStateFlow()
+
     override fun setAutoplayNext(enabled: Boolean) {
         _autoplayNext.value = enabled
         prefs.edit().putBoolean(KEY_AUTOPLAY_NEXT, enabled).apply()
@@ -158,6 +176,11 @@ class SharedPrefsPlaybackPreferences(
         prefs.edit().putBoolean(KEY_DATA_SAVER_MODE, enabled).apply()
     }
 
+    override fun setThemeMode(mode: AppThemeMode) {
+        _themeMode.value = mode
+        prefs.edit().putString(KEY_THEME_MODE, mode.key).apply()
+    }
+
     companion object {
         private const val PREFS_NAME = "hampvid_playback_prefs"
         private const val KEY_AUTOPLAY_NEXT = "autoplay_next"
@@ -169,6 +192,7 @@ class SharedPrefsPlaybackPreferences(
         private const val KEY_MAX_CELLULAR_DOWNLOADS = "max_cellular_downloads"
         private const val KEY_DOWNLOAD_SPEED_LIMIT_KBPS = "download_speed_limit_kbps"
         private const val KEY_DATA_SAVER_MODE = "data_saver_mode"
+        private const val KEY_THEME_MODE = "theme_mode"
 
         fun create(context: Context): SharedPrefsPlaybackPreferences {
             val sp = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -186,7 +210,8 @@ class InMemoryPlaybackPreferences(
     initialMaxWifiDownloads: Int = 2,
     initialMaxCellularDownloads: Int = 1,
     initialDownloadSpeedLimitKbps: Int = 0,
-    initialDataSaverMode: Boolean = false
+    initialDataSaverMode: Boolean = false,
+    initialThemeMode: AppThemeMode = AppThemeMode.SYSTEM
 ) : PlaybackPreferences {
     private val _autoplayNext = MutableStateFlow(initialAutoplayNext)
     override val autoplayNext: StateFlow<Boolean> = _autoplayNext.asStateFlow()
@@ -223,6 +248,9 @@ class InMemoryPlaybackPreferences(
     private val _dataSaverMode = MutableStateFlow(initialDataSaverMode)
     override val dataSaverMode: StateFlow<Boolean> = _dataSaverMode.asStateFlow()
 
+    private val _themeMode = MutableStateFlow(initialThemeMode)
+    override val themeMode: StateFlow<AppThemeMode> = _themeMode.asStateFlow()
+
     override fun setAutoplayNext(enabled: Boolean) {
         _autoplayNext.value = enabled
     }
@@ -257,5 +285,9 @@ class InMemoryPlaybackPreferences(
 
     override fun setDataSaverMode(enabled: Boolean) {
         _dataSaverMode.value = enabled
+    }
+
+    override fun setThemeMode(mode: AppThemeMode) {
+        _themeMode.value = mode
     }
 }

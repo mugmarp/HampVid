@@ -65,7 +65,7 @@ import com.hamp.vid.R
 import com.hamp.vid.domain.LiveVideo
 import com.hamp.vid.ui.components.HampVidCategoryChip
 import com.hamp.vid.ui.components.VideoCard
-import com.hamp.vid.ui.theme.HampVidColors
+import com.hamp.vid.ui.theme.HampVidSemantic
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
@@ -135,7 +135,7 @@ fun SearchScreen(
                     placeholder = {
                         Text(
                             text = stringResource(R.string.search_placeholder),
-                            color = HampVidColors.ForegroundMuted
+                            color = HampVidSemantic.colors.foregroundMuted
                         )
                     },
                     leadingIcon = {
@@ -154,7 +154,7 @@ fun SearchScreen(
                                 Icon(
                                     imageVector = Icons.Filled.Close,
                                     contentDescription = stringResource(R.string.cd_clear_search),
-                                    tint = HampVidColors.ForegroundMuted
+                                    tint = HampVidSemantic.colors.foregroundMuted
                                 )
                             }
                         }
@@ -285,7 +285,7 @@ fun SearchScreen(
                                             Icon(
                                                 imageVector = Icons.Outlined.CloudOff,
                                                 contentDescription = null,
-                                                tint = HampVidColors.ForegroundMuted,
+                                                tint = HampVidSemantic.colors.foregroundMuted,
                                                 modifier = Modifier.size(34.dp)
                                             )
                                             Text(
@@ -318,7 +318,7 @@ fun SearchScreen(
                                             Icon(
                                                 imageVector = Icons.Outlined.Search,
                                                 contentDescription = null,
-                                                tint = HampVidColors.ForegroundMuted,
+                                                tint = HampVidSemantic.colors.foregroundMuted,
                                                 modifier = Modifier.size(38.dp)
                                             )
                                             Text(

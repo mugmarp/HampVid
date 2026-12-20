@@ -75,7 +75,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
 import com.hamp.vid.R
 import com.hamp.vid.data.db.SubscriptionEntity
-import com.hamp.vid.ui.theme.HampVidColors
+import com.hamp.vid.ui.theme.HampVidSemantic
 import java.text.DateFormat
 import java.util.Date
 
@@ -251,7 +251,7 @@ fun ProfileScreen(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(14.dp))
-                            .background(HampVidColors.CardBackground)
+                            .background(HampVidSemantic.colors.cardBackground)
                             .border(0.5.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(14.dp))
                             .padding(14.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp)
@@ -299,13 +299,13 @@ fun ProfileScreen(
                                 Text(
                                     text = subtitleText,
                                     style = MaterialTheme.typography.labelMedium,
-                                    color = HampVidColors.ForegroundMuted
+                                    color = HampVidSemantic.colors.foregroundMuted
                                 )
                             }
                             Box(
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(6.dp))
-                                    .background(HampVidColors.Success.copy(alpha = 0.15f))
+                                    .background(HampVidSemantic.colors.success.copy(alpha = 0.15f))
                                     .padding(horizontal = 8.dp, vertical = 4.dp)
                             ) {
                                 Text(
@@ -315,7 +315,7 @@ fun ProfileScreen(
                                     },
                                     style = MaterialTheme.typography.labelMedium,
                                     fontWeight = FontWeight.SemiBold,
-                                    color = HampVidColors.Success
+                                    color = HampVidSemantic.colors.success
                                 )
                             }
                         }
@@ -329,7 +329,7 @@ fun ProfileScreen(
                                 color = if (isNeutralStatus) {
                                     MaterialTheme.colorScheme.onSurfaceVariant
                                 } else {
-                                    HampVidColors.Success
+                                    HampVidSemantic.colors.success
                                 }
                             )
                         }
@@ -376,7 +376,7 @@ fun ProfileScreen(
                             Text(
                                 text = err,
                                 style = MaterialTheme.typography.bodySmall,
-                                color = HampVidColors.Destructive
+                                color = HampVidSemantic.colors.destructive
                             )
                         }
 
@@ -576,12 +576,12 @@ fun ProfileScreen(
                     Text(
                         text = playlists.size.toString(),
                         style = MaterialTheme.typography.bodyMedium.copy(fontFeatureSettings = "tnum"),
-                        color = HampVidColors.ForegroundMuted
+                        color = HampVidSemantic.colors.foregroundMuted
                     )
                     Icon(
                         imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
                         contentDescription = null,
-                        tint = HampVidColors.ForegroundMuted
+                        tint = HampVidSemantic.colors.foregroundMuted
                     )
                 }
             }
@@ -609,7 +609,7 @@ fun ProfileScreen(
                         unsubscribeTarget = null
                     }
                 ) {
-                    Text("Unsubscribe", color = HampVidColors.Destructive)
+                    Text("Unsubscribe", color = HampVidSemantic.colors.destructive)
                 }
             },
             dismissButton = {
@@ -635,7 +635,7 @@ fun ProfileScreen(
                         confirmSignOut = false
                     }
                 ) {
-                    Text("Sign out", color = HampVidColors.Destructive)
+                    Text("Sign out", color = HampVidSemantic.colors.destructive)
                 }
             },
             dismissButton = {
@@ -681,7 +681,7 @@ private fun StatPill(
         Text(
             text = label,
             style = MaterialTheme.typography.labelMedium,
-            color = HampVidColors.ForegroundMuted,
+            color = HampVidSemantic.colors.foregroundMuted,
             maxLines = 1
         )
     }
@@ -737,7 +737,7 @@ fun SubscriptionRow(
             Text(
                 text = if (sub.isSyncedWithYouTube) "Synced with YouTube" else "Local subscription",
                 style = MaterialTheme.typography.labelMedium,
-                color = HampVidColors.ForegroundMuted
+                color = HampVidSemantic.colors.foregroundMuted
             )
         }
         Box(
@@ -752,12 +752,12 @@ fun SubscriptionRow(
                 modifier = Modifier
                     .clip(RoundedCornerShape(14.dp))
                     .background(
-                        if (isDestructiveStyle) HampVidColors.DestructiveSoftBg
+                        if (isDestructiveStyle) HampVidSemantic.colors.destructiveSoftBg
                         else MaterialTheme.colorScheme.surfaceVariant
                     )
                     .border(
                         0.5.dp,
-                        if (isDestructiveStyle) HampVidColors.DestructiveSoftBorder
+                        if (isDestructiveStyle) HampVidSemantic.colors.destructiveSoftBorder
                         else MaterialTheme.colorScheme.outlineVariant,
                         RoundedCornerShape(14.dp)
                     )
@@ -768,7 +768,7 @@ fun SubscriptionRow(
                     text = actionLabel,
                     style = MaterialTheme.typography.labelMedium,
                     fontWeight = FontWeight.SemiBold,
-                    color = if (isDestructiveStyle) HampVidColors.DestructiveText
+                    color = if (isDestructiveStyle) HampVidSemantic.colors.destructiveText
                     else MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
@@ -826,7 +826,7 @@ fun SubscriptionsModalSheet(
                     Icon(
                         imageVector = Icons.Outlined.PeopleOutline,
                         contentDescription = null,
-                        tint = HampVidColors.ForegroundMuted,
+                        tint = HampVidSemantic.colors.foregroundMuted,
                         modifier = Modifier.size(40.dp)
                     )
                     Text(
@@ -837,7 +837,7 @@ fun SubscriptionsModalSheet(
                     Text(
                         text = "Channels you subscribe to in the video player will be listed here.",
                         style = MaterialTheme.typography.bodySmall,
-                        color = HampVidColors.ForegroundMuted,
+                        color = HampVidSemantic.colors.foregroundMuted,
                         textAlign = TextAlign.Center
                     )
                 }

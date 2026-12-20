@@ -83,7 +83,7 @@ import com.hamp.vid.data.db.PlaylistModel
 import com.hamp.vid.domain.ContentType
 import com.hamp.vid.domain.DownloadFormat
 import com.hamp.vid.domain.QualityOption
-import com.hamp.vid.ui.theme.HampVidColors
+import com.hamp.vid.ui.theme.HampVidSemantic
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -169,7 +169,7 @@ internal fun PlayerModalSheets(
                 )
                 DownloadOptionCard(
                     icon = Icons.Filled.MusicNote,
-                    iconTint = HampVidColors.SuccessAlt,
+                    iconTint = HampVidSemantic.colors.successAlt,
                     title = "Audio Only",
                     subtitle = "Direct audio first. Extracts AAC into an M4A file when needed.",
                     onClick = {
@@ -197,7 +197,7 @@ internal fun PlayerModalSheets(
                         },
                         modifier = Modifier.testTag("offline_options_delete_button")
                     ) {
-                        Text("Delete saved formats", color = HampVidColors.Destructive)
+                        Text("Delete saved formats", color = HampVidSemantic.colors.destructive)
                     }
                 }
             },
@@ -416,7 +416,7 @@ internal fun PlayerModalSheets(
                                 Text(
                                     text = option.subtitle,
                                     style = MaterialTheme.typography.labelMedium,
-                                    color = HampVidColors.ForegroundMuted
+                                    color = HampVidSemantic.colors.foregroundMuted
                                 )
                             }
                             if (selected) {
@@ -498,7 +498,7 @@ internal fun PlayerModalSheets(
                                 Text(
                                     "${playlist.videoIds.size} videos · $syncLabel",
                                     style = MaterialTheme.typography.labelMedium,
-                                    color = HampVidColors.ForegroundMuted
+                                    color = HampVidSemantic.colors.foregroundMuted
                                 )
                             }
                             Icon(
@@ -543,7 +543,7 @@ internal fun PlayerModalSheets(
                             "Single item"
                         },
                         style = MaterialTheme.typography.labelLarge,
-                        color = HampVidColors.ForegroundMuted
+                        color = HampVidSemantic.colors.foregroundMuted
                     )
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
@@ -648,7 +648,7 @@ internal fun PlayerModalSheets(
                                 Text(
                                     text = "${index + 1}",
                                     style = MaterialTheme.typography.labelMedium,
-                                    color = HampVidColors.ForegroundMuted,
+                                    color = HampVidSemantic.colors.foregroundMuted,
                                     modifier = Modifier.width(18.dp)
                                 )
                             }
@@ -671,7 +671,7 @@ internal fun PlayerModalSheets(
                                     Icon(
                                         imageVector = Icons.AutoMirrored.Outlined.PlaylistPlay,
                                         contentDescription = null,
-                                        tint = HampVidColors.ForegroundMuted,
+                                        tint = HampVidSemantic.colors.foregroundMuted,
                                         modifier = Modifier.size(18.dp)
                                     )
                                 }
@@ -689,7 +689,7 @@ internal fun PlayerModalSheets(
                                     Text(
                                         text = item.channel,
                                         style = MaterialTheme.typography.labelSmall,
-                                        color = HampVidColors.ForegroundMuted,
+                                        color = HampVidSemantic.colors.foregroundMuted,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
                                     )
@@ -703,7 +703,7 @@ internal fun PlayerModalSheets(
                                     Icon(
                                         imageVector = Icons.Filled.DeleteOutline,
                                         contentDescription = "Remove from queue",
-                                        tint = HampVidColors.ForegroundMuted,
+                                        tint = HampVidSemantic.colors.foregroundMuted,
                                         modifier = Modifier.size(18.dp)
                                     )
                                 }
@@ -826,7 +826,7 @@ internal fun DownloadOptionCard(
         }
         Column(modifier = Modifier.weight(1f)) {
             Text(title, style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onBackground)
-            Text(subtitle, style = MaterialTheme.typography.bodySmall, color = HampVidColors.ForegroundMuted)
+            Text(subtitle, style = MaterialTheme.typography.bodySmall, color = HampVidSemantic.colors.foregroundMuted)
         }
         Icon(Icons.Outlined.CloudDownload, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
     }
