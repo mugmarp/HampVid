@@ -144,12 +144,16 @@ class MainActivity : ComponentActivity() {
     @OptIn(ExperimentalMaterial3WindowSizeClassApi::class)
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        val app = applicationContext as HampVidApplication
+        val systemInDark = (resources.configuration.uiMode and android.content.res.Configuration.UI_MODE_NIGHT_MASK) ==
+            android.content.res.Configuration.UI_MODE_NIGHT_YES
+        val initialDark = resolveDarkTheme(app.playbackPreferences.themeMode.value, systemInDark)
+        val initialBarColor = if (initialDark) HampVidColors.Background.toArgb() else HampVidLightColors.Background.toArgb()
         enableEdgeToEdge(
-            statusBarStyle = SystemBarStyle.dark(HampVidColors.Background.toArgb()),
-            navigationBarStyle = SystemBarStyle.dark(HampVidColors.Background.toArgb())
+            statusBarStyle = if (initialDark) SystemBarStyle.dark(initialBarColor) else SystemBarStyle.light(initialBarColor, initialBarColor),
+            navigationBarStyle = if (initialDark) SystemBarStyle.dark(initialBarColor) else SystemBarStyle.light(initialBarColor, initialBarColor)
         )
         setContent {
-            val app = remember { applicationContext as HampVidApplication }
             val themeMode by app.playbackPreferences.themeMode.collectAsStateWithLifecycle()
             val darkTheme = resolveDarkTheme(
                 themeMode = themeMode,
