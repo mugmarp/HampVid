@@ -86,7 +86,7 @@ private val HampVidLightColorScheme = lightColorScheme(
     primary = HampVidLightColors.Primary,
     onPrimary = HampVidLightColors.PrimaryForeground,
     primaryContainer = HampVidLightColors.Primary.copy(alpha = 0.12f),
-    onPrimaryContainer = HampVidLightColors.Primary,
+    onPrimaryContainer = HampVidLightColors.OnPrimaryContainer,
     secondary = HampVidLightColors.BackgroundHover,
     onSecondary = HampVidLightColors.Foreground,
     secondaryContainer = HampVidLightColors.BackgroundElevated,

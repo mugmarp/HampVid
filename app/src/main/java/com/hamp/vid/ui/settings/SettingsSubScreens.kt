@@ -371,10 +371,14 @@ fun SettingsPlaybackScreen(
                                 .fillMaxWidth()
                                 .heightIn(min = 48.dp)
                                 .clip(RoundedCornerShape(8.dp))
-                                .clickable(role = Role.RadioButton) {
-                                    viewModel.setMaxAutoQualityHeight(optionHeight)
-                                    showQualityDialog = false
-                                }
+                                .selectable(
+                                    selected = selected,
+                                    role = Role.RadioButton,
+                                    onClick = {
+                                        viewModel.setMaxAutoQualityHeight(optionHeight)
+                                        showQualityDialog = false
+                                    }
+                                )
                                 .testTag("max_auto_quality_option_$optionHeight")
                                 .padding(horizontal = 4.dp),
                             verticalAlignment = Alignment.CenterVertically,
@@ -382,10 +386,7 @@ fun SettingsPlaybackScreen(
                         ) {
                             RadioButton(
                                 selected = selected,
-                                onClick = {
-                                    viewModel.setMaxAutoQualityHeight(optionHeight)
-                                    showQualityDialog = false
-                                }
+                                onClick = null
                             )
                             Text(
                                 text = PlaybackPreferences.maxAutoHeightLabel(optionHeight),

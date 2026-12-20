@@ -48,13 +48,14 @@ object HampVidLightColors {
     val ForegroundSecondary = Color(0xFF454555)
     val ForegroundMuted = Color(0xFF636373)
 
-    val Primary = Color(0xFFD93F1E)
+    val Primary = Color(0xFFC43416)
+    val OnPrimaryContainer = Color(0xFF9F270E)
     val PrimaryForeground = Color(0xFFFFFFFF)
 
     val Border = Color(0xFFE0E0EA)
     val BorderLight = Color(0xFFCECEDD)
 
-    val Success = Color(0xFF16A34A)
+    val Success = Color(0xFF15803D)
     val SuccessAlt = Color(0xFF15803D)
     val Destructive = Color(0xFFDC2626)
     val DestructiveSoftBg = Color(0xFFFEE2E2)
