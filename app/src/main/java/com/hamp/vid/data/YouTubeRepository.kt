@@ -219,13 +219,26 @@ class YouTubeRepository(
         )
         if (purpose == ResolutionPurpose.PLAYBACK &&
             !details.livestream &&
-            details.nativePlaybackCandidates.any { com.hamp.vid.domain.MediaSelection.isFreshRemoteSource(it) }
+            details.nativePlaybackCandidates.any { com.hamp.vid.domain.MediaSelection.isFreshRemoteSource(it) } &&
+            !isDegradedLowResOnly(details.nativePlaybackCandidates)
         ) {
             cacheMutex.withLock {
                 detailsCache[id] = CachedVideoDetails(System.currentTimeMillis(), details)
             }
         }
         return details
+    }
+
+    internal fun isDegradedLowResOnly(sources: List<com.hamp.vid.domain.PlaybackSource>): Boolean {
+        if (sources.isEmpty()) return true
+        val hasRichSource = sources.any {
+            it.contentType == com.hamp.vid.domain.ContentType.HLS ||
+                it.contentType == com.hamp.vid.domain.ContentType.DASH ||
+                it.contentType == com.hamp.vid.domain.ContentType.ADAPTIVE_VIDEO ||
+                it.contentType == com.hamp.vid.domain.ContentType.AUDIO ||
+                (it.contentType == com.hamp.vid.domain.ContentType.PROGRESSIVE && (it.height ?: 0) > 360)
+        }
+        return !hasRichSource
     }
 
     suspend fun prefetchYouTubeVideo(id: String) {

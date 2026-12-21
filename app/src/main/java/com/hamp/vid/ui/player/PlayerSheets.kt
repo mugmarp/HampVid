@@ -21,7 +21,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -41,6 +43,7 @@ import androidx.compose.material.icons.filled.FastForward
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material.icons.filled.Repeat
 import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material.icons.outlined.AddCircleOutline
@@ -54,11 +57,16 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.runtime.mutableFloatStateOf
+import kotlin.math.abs
+import kotlin.math.roundToInt
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -230,6 +238,19 @@ internal fun PlayerModalSheets(
     }
 
     if (showSpeedSheet) {
+        val speedPresets = remember {
+            listOf(0.25f, 0.5f, 0.75f, 1.0f, 1.25f, 1.5f, 1.75f, 2.0f, 2.25f, 2.5f, 2.75f, 3.0f)
+        }
+        var draftSpeed by remember(showSpeedSheet, state.playbackSpeed) {
+            mutableFloatStateOf(state.playbackSpeed.coerceIn(0.25f, 3.0f))
+        }
+        val speedRowState = rememberLazyListState()
+        LaunchedEffect(showSpeedSheet) {
+            val idx = speedPresets.indexOfFirst { abs(it - draftSpeed) < 0.02f }
+            if (idx >= 0) {
+                speedRowState.scrollToItem((idx - 1).coerceAtLeast(0))
+            }
+        }
         ModalBottomSheet(
             onDismissRequest = onDismissSpeedSheet,
             sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
@@ -238,38 +259,141 @@ internal fun PlayerModalSheets(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 18.dp, vertical = 8.dp)
-                    .padding(bottom = 24.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp)
+                    .navigationBarsPadding()
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 18.dp, vertical = 6.dp)
+                    .padding(bottom = 20.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 SheetHeader("Playback Speed", onDismissSpeedSheet)
-                listOf(0.25f, 0.5f, 0.75f, 1.0f, 1.25f, 1.5f, 1.75f, 2.0f).forEach { s ->
-                    val selected = state.playbackSpeed == s
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .minimumInteractiveComponentSize()
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(
-                                if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
-                                else Color.Transparent
-                            )
-                            .clickable(role = Role.Button) {
-                                onSelectSpeed(s)
-                                onDismissSpeedSheet()
-                            }
-                            .padding(horizontal = 12.dp, vertical = 12.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = formatSpeedLabel(draftSpeed),
+                        color = MaterialTheme.colorScheme.primary,
+                        style = MaterialTheme.typography.headlineSmall,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.testTag("speed_current_label")
+                    )
+                    TextButton(
+                        onClick = {
+                            draftSpeed = 1.0f
+                            onSelectSpeed(1.0f)
+                        },
+                        enabled = abs(draftSpeed - 1.0f) >= 0.01f,
+                        modifier = Modifier.testTag("speed_reset_button")
                     ) {
-                        Text(
-                            text = if (s == 1.0f) "Normal (1×)" else "${s}×",
-                            color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onBackground,
-                            style = MaterialTheme.typography.titleSmall
-                        )
-                        if (selected) {
-                            Icon(Icons.Filled.CheckCircle, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                        Text("Reset (1×)")
+                    }
+                }
+
+                // Compact horizontal pill strip so every preset (0.25x–3.0x) fits comfortably in landscape
+                LazyRow(
+                    state = speedRowState,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("speed_horizontal_picker"),
+                    contentPadding = PaddingValues(horizontal = 2.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    items(speedPresets, key = { it }) { preset ->
+                        val selected = abs(draftSpeed - preset) < 0.01f
+                        val label = formatSpeedLabel(preset)
+                        Box(
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(
+                                    if (selected) MaterialTheme.colorScheme.primary
+                                    else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
+                                )
+                                .border(
+                                    width = 1.dp,
+                                    color = if (selected) MaterialTheme.colorScheme.primary
+                                    else MaterialTheme.colorScheme.outlineVariant,
+                                    shape = RoundedCornerShape(12.dp)
+                                )
+                                .selectable(
+                                    selected = selected,
+                                    role = Role.RadioButton,
+                                    onClick = {
+                                        draftSpeed = preset
+                                        onSelectSpeed(preset)
+                                        onDismissSpeedSheet()
+                                    }
+                                )
+                                .padding(horizontal = 14.dp, vertical = 10.dp)
+                                .testTag("speed_chip_${(preset * 100).roundToInt()}"),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = label,
+                                color = if (selected) MaterialTheme.colorScheme.onPrimary
+                                else MaterialTheme.colorScheme.onSurface,
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                maxLines = 1
+                            )
                         }
+                    }
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    IconButton(
+                        onClick = {
+                            val next = ((draftSpeed - 0.25f) * 20f).roundToInt() / 20f
+                            val clamped = next.coerceIn(0.25f, 3.0f)
+                            draftSpeed = clamped
+                            onSelectSpeed(clamped)
+                        },
+                        enabled = draftSpeed > 0.25f,
+                        modifier = Modifier.testTag("speed_decrease_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Remove,
+                            contentDescription = "Decrease speed by 0.25x"
+                        )
+                    }
+                    Slider(
+                        value = draftSpeed,
+                        onValueChange = { raw ->
+                            val snapped = (raw * 20f).roundToInt() / 20f
+                            draftSpeed = snapped.coerceIn(0.25f, 3.0f)
+                        },
+                        onValueChangeFinished = {
+                            onSelectSpeed(draftSpeed)
+                        },
+                        valueRange = 0.25f..3.0f,
+                        colors = SliderDefaults.colors(
+                            thumbColor = MaterialTheme.colorScheme.primary,
+                            activeTrackColor = MaterialTheme.colorScheme.primary
+                        ),
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("speed_slider")
+                    )
+                    IconButton(
+                        onClick = {
+                            val next = ((draftSpeed + 0.25f) * 20f).roundToInt() / 20f
+                            val clamped = next.coerceIn(0.25f, 3.0f)
+                            draftSpeed = clamped
+                            onSelectSpeed(clamped)
+                        },
+                        enabled = draftSpeed < 3.0f,
+                        modifier = Modifier.testTag("speed_increase_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Add,
+                            contentDescription = "Increase speed by 0.25x"
+                        )
                     }
                 }
             }
@@ -285,6 +409,8 @@ internal fun PlayerModalSheets(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .verticalScroll(rememberScrollState())
                     .padding(horizontal = 18.dp, vertical = 8.dp)
                     .padding(bottom = 24.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
@@ -913,6 +1039,18 @@ internal fun DownloadOptionCard(
             Text(subtitle, style = MaterialTheme.typography.bodySmall, color = HampVidSemantic.colors.foregroundMuted)
         }
         Icon(Icons.Outlined.CloudDownload, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+}
+
+internal fun formatSpeedLabel(speed: Float): String {
+    val rounded = (speed * 100f).roundToInt() / 100f
+    return if (rounded == rounded.toInt().toFloat()) {
+        "${rounded.toInt()}×"
+    } else {
+        val text = String.format(java.util.Locale.US, "%.2f", rounded)
+            .trimEnd('0')
+            .trimEnd('.')
+        "$text×"
     }
 }
 

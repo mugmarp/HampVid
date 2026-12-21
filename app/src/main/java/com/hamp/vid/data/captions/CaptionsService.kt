@@ -14,12 +14,15 @@ import java.io.IOException
 object CaptionsService {
     private const val MAX_TEXT = 2_000_000
     private const val MAX_CUES = 20_000
+    internal const val HEADER_PO_TOKEN = "X-HampVid-PoToken"
 
     private fun validateCaptionUrl(uri: String): HttpUrl {
         val url = uri.toHttpUrlOrNull()
             ?: throw IllegalArgumentException("The caption URL is unsupported. Refresh caption tracks.")
+        val validHost = url.host in listOf("www.youtube.com", "youtube.com", "m.youtube.com") ||
+            url.host.endsWith(".youtube.com")
         if (!url.isHttps || url.username.isNotEmpty() || url.password.isNotEmpty() ||
-            url.host !in listOf("www.youtube.com", "youtube.com", "m.youtube.com") ||
+            !validHost ||
             url.encodedPath != "/api/timedtext"
         ) {
             throw IllegalArgumentException("The caption URL is unsupported. Refresh caption tracks.")
@@ -196,6 +199,88 @@ object CaptionsService {
         return activeReversed.asReversed().distinct().joinToString("\n")
     }
 
+    internal fun parseSrv3Xml(body: String): List<CaptionCue> {
+        if (body.length > MAX_TEXT) throw IllegalStateException("The caption response is too large.")
+        val cues = mutableListOf<CaptionCue>()
+
+        // Format A: YouTube timedtext srv3 (<p t="startMs" d="durMs">...</p>)
+        val pRegex = Regex("""<p\b([^>]*)>([\s\S]*?)</p>""", RegexOption.IGNORE_CASE)
+        val tAttr = Regex("""\bt="(\d+)"""")
+        val dAttr = Regex("""\bd="(\d+)"""")
+        for (match in pRegex.findAll(body)) {
+            if (cues.size >= MAX_CUES) break
+            val attrs = match.groupValues[1]
+            val startMs = tAttr.find(attrs)?.groupValues?.get(1)?.toDoubleOrNull() ?: continue
+            val durMs = dAttr.find(attrs)?.groupValues?.get(1)?.toDoubleOrNull() ?: 2_000.0
+            val text = cleanCueText(match.groupValues[2])
+            if (text.isEmpty() || durMs <= 0.0 || text.length > 12_000) continue
+            cues.add(CaptionCue(startMs / 1000.0, (startMs + durMs) / 1000.0, text))
+        }
+        if (cues.isNotEmpty()) return cues.sortedBy { it.startSeconds }
+
+        // Format B: Classic timedtext XML (<text start="sec" dur="sec">...</text>)
+        val textRegex = Regex("""<text\b([^>]*)>([\s\S]*?)</text>""", RegexOption.IGNORE_CASE)
+        val startAttr = Regex("""\bstart="([\d.]+)"""")
+        val durAttr = Regex("""\bdur="([\d.]+)"""")
+        for (match in textRegex.findAll(body)) {
+            if (cues.size >= MAX_CUES) break
+            val attrs = match.groupValues[1]
+            val startSec = startAttr.find(attrs)?.groupValues?.get(1)?.toDoubleOrNull() ?: continue
+            val durSec = durAttr.find(attrs)?.groupValues?.get(1)?.toDoubleOrNull() ?: 2.0
+            val text = cleanCueText(match.groupValues[2])
+            if (text.isEmpty() || durSec <= 0.0 || text.length > 12_000) continue
+            cues.add(CaptionCue(startSec, startSec + durSec, text))
+        }
+        if (cues.isEmpty()) {
+            throw IllegalStateException("No caption cues were returned. Refresh caption tracks or try another language.")
+        }
+        return cues.sortedBy { it.startSeconds }
+    }
+
+    internal fun parseJson3(body: String): List<CaptionCue> {
+        if (body.length > MAX_TEXT) throw IllegalStateException("The caption response is too large.")
+        val root = org.json.JSONObject(body)
+        val events = root.optJSONArray("events")
+            ?: throw IllegalStateException("The caption response contains no events.")
+        val cues = mutableListOf<CaptionCue>()
+        for (i in 0 until events.length()) {
+            if (cues.size >= MAX_CUES) break
+            val ev = events.optJSONObject(i) ?: continue
+            val segs = ev.optJSONArray("segs") ?: continue
+            val startMs = ev.optDouble("tStartMs", Double.NaN)
+            val durMs = ev.optDouble("dDurationMs", 2_000.0)
+            if (!startMs.isFinite() || !durMs.isFinite() || durMs <= 0.0) continue
+            val text = buildString {
+                for (j in 0 until segs.length()) {
+                    append(segs.optJSONObject(j)?.optString("utf8").orEmpty())
+                }
+            }.replace('\n', ' ').trim()
+            if (text.isEmpty() || text.length > 12_000) continue
+            cues.add(CaptionCue(startMs / 1000.0, (startMs + durMs) / 1000.0, text))
+        }
+        if (cues.isEmpty()) {
+            throw IllegalStateException("No caption cues were returned. Refresh caption tracks or try another language.")
+        }
+        return cues.sortedBy { it.startSeconds }
+    }
+
+    internal fun parseAnyCaptionBody(body: String): List<CaptionCue> {
+        val trimmed = body.removePrefix("\uFEFF").trim()
+        if (trimmed.isEmpty()) {
+            throw IllegalStateException("YouTube returned empty captions for this track.")
+        }
+        if (trimmed.startsWith("WEBVTT")) {
+            return parseWebVtt(trimmed)
+        }
+        if (trimmed.startsWith("{")) {
+            return parseJson3(trimmed)
+        }
+        if (trimmed.startsWith("<")) {
+            return parseSrv3Xml(trimmed)
+        }
+        return parseWebVtt(trimmed)
+    }
+
     suspend fun loadCaptionTrack(
         httpClient: OkHttpClient,
         track: CaptionTrack
@@ -208,21 +293,54 @@ object CaptionsService {
                 throw IllegalStateException("This caption link has expired. Refresh caption tracks.")
             }
         }
-        val finalUrl = url.newBuilder()
-            .setQueryParameter("fmt", "vtt")
-            .removeAllQueryParameters("xosf")
-            .build()
-        val reqBuilder = Request.Builder().url(finalUrl)
-        track.headers.forEach { (k, v) -> reqBuilder.header(k, v) }
-        httpClient.newCall(reqBuilder.build()).execute().use { resp ->
-            if (!resp.isSuccessful) {
-                throw IOException("Captions could not be loaded (HTTP ${resp.code}). Refresh caption tracks or retry.")
+        val poToken = track.headers[HEADER_PO_TOKEN]?.takeIf { it.isNotBlank() }
+        val requestHeaders = track.headers.filterKeys { !it.equals(HEADER_PO_TOKEN, ignoreCase = true) }
+
+        fun buildVariantUrl(fmt: String?): HttpUrl {
+            val builder = url.newBuilder().removeAllQueryParameters("xosf")
+            if (fmt != null) {
+                builder.setQueryParameter("fmt", fmt)
             }
-            val length = resp.header("Content-Length")?.toLongOrNull()
-            if (length != null && length > MAX_TEXT * 2L) {
-                throw IOException("The caption response is too large.")
+            if (poToken != null && url.queryParameter("pot") == null) {
+                builder.setQueryParameter("pot", poToken)
             }
-            parseWebVtt(resp.body?.string().orEmpty())
+            return builder.build()
         }
+
+        val variants = buildList {
+            add(buildVariantUrl("vtt"))
+            val rawFmt = url.queryParameter("fmt")
+            if (rawFmt != "vtt") {
+                add(buildVariantUrl(rawFmt))
+            }
+            add(buildVariantUrl("json3"))
+            add(buildVariantUrl("srv3"))
+        }.distinct()
+
+        var lastError: Throwable? = null
+        for (variantUrl in variants) {
+            val reqBuilder = Request.Builder().url(variantUrl)
+            requestHeaders.forEach { (k, v) -> reqBuilder.header(k, v) }
+            try {
+                httpClient.newCall(reqBuilder.build()).execute().use { resp ->
+                    if (!resp.isSuccessful) {
+                        lastError = IOException("Captions could not be loaded (HTTP ${resp.code}). Refresh caption tracks or retry.")
+                        return@use
+                    }
+                    val length = resp.header("Content-Length")?.toLongOrNull()
+                    if (length != null && length > MAX_TEXT * 2L) {
+                        lastError = IOException("The caption response is too large.")
+                        return@use
+                    }
+                    val cues = parseAnyCaptionBody(resp.body?.string().orEmpty())
+                    return@withContext cues
+                }
+            } catch (ce: kotlinx.coroutines.CancellationException) {
+                throw ce
+            } catch (err: Throwable) {
+                lastError = err
+            }
+        }
+        throw (lastError ?: IOException("Captions could not be loaded. Refresh caption tracks or retry."))
     }
 }

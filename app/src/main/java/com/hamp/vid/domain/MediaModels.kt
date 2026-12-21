@@ -469,6 +469,19 @@ object MediaSelection {
         computeIsRiskyVideoDecoder()
     }
 
+    private val ARC_WORD_REGEX = Regex("""\barc\b""")
+
+    internal fun matchesVirtualFingerprint(
+        fingerprint: String,
+        virtualMarkers: List<String> = listOf(
+            "fydeos", "vmware", "vbox", "virtualbox", "qemu", "ranchu", "goldfish",
+            "generic", "emulator", "chromium", "sdk_gphone"
+        )
+    ): Boolean {
+        val lower = fingerprint.lowercase()
+        return virtualMarkers.any { it in lower } || ARC_WORD_REGEX.containsMatchIn(lower)
+    }
+
     fun isRiskyVideoDecoder(): Boolean = cachedRiskyVideoDecoder
 
     private fun computeIsRiskyVideoDecoder(): Boolean {
@@ -483,9 +496,9 @@ object MediaSelection {
         ).joinToString(" ").lowercase()
         val virtualMarkers = listOf(
             "fydeos", "vmware", "vbox", "virtualbox", "qemu", "ranchu", "goldfish",
-            "generic", "emulator", "chromium", "arc", "sdk_gphone"
+            "generic", "emulator", "chromium", "sdk_gphone"
         )
-        if (virtualMarkers.any { it in fingerprint }) return true
+        if (matchesVirtualFingerprint(fingerprint, virtualMarkers)) return true
 
         val hasHardwareAvc = runCatching {
             val list = android.media.MediaCodecList(android.media.MediaCodecList.REGULAR_CODECS)

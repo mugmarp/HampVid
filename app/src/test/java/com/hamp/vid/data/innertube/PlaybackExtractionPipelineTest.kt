@@ -341,12 +341,12 @@ class PlaybackExtractionPipelineTest {
                             put("streamingData", JSONObject().apply {
                                 put("expiresInSeconds", "21540")
                                 put("formats", JSONArray().put(JSONObject().apply {
-                                    put("itag", 18)
+                                    put("itag", 22)
                                     put("url", "https://rr1---sn.googlevideo.com/videoplayback?expire=4102444800")
-                                    put("mimeType", """video/mp4; codecs="avc1.42001E, mp4a.40.2"""")
-                                    put("width", 640)
-                                    put("height", 360)
-                                    put("qualityLabel", "360p")
+                                    put("mimeType", """video/mp4; codecs="avc1.64001F, mp4a.40.2"""")
+                                    put("width", 1280)
+                                    put("height", 720)
+                                    put("qualityLabel", "720p")
                                 }))
                             })
                         }
@@ -466,12 +466,12 @@ class PlaybackExtractionPipelineTest {
                                 put("streamingData", JSONObject().apply {
                                     put("expiresInSeconds", "21540")
                                     put("formats", JSONArray().put(JSONObject().apply {
-                                        put("itag", 18)
+                                        put("itag", 22)
                                         put("url", "https://rr2---sn.googlevideo.com/videoplayback?expire=4102444800")
-                                        put("mimeType", """video/mp4; codecs="avc1.42001E, mp4a.40.2"""")
-                                        put("width", 640)
-                                        put("height", 360)
-                                        put("qualityLabel", "360p")
+                                        put("mimeType", """video/mp4; codecs="avc1.64001F, mp4a.40.2"""")
+                                        put("width", 1280)
+                                        put("height", 720)
+                                        put("qualityLabel", "720p")
                                     }))
                                 })
                             }
@@ -513,7 +513,7 @@ class PlaybackExtractionPipelineTest {
         )
 
         assertEquals("MWEB Fallback Video", details.title)
-        assertEquals(listOf("ANDROID_VR", "MWEB"), attemptedClients)
+        assertEquals(listOf("ANDROID_VR", "VISIONOS", "MWEB"), attemptedClients)
         assertEquals(1, baseJsFetches.get())
         assertTrue(details.nativePlaybackCandidates.first().uri.contains("pot=mock_stream_pot"))
     }

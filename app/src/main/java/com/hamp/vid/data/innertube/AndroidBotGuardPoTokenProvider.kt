@@ -333,6 +333,12 @@ class AndroidBotGuardPoTokenProvider(
 
     override fun lastErrorMessage(): String? = lastError
 
+    override fun invalidateSession() {
+        cachedSession = null
+        lastFailureAt = 0L
+        lastError = null
+    }
+
     override suspend fun getTokens(
         visitorData: String?,
         videoId: String?,
@@ -575,7 +581,7 @@ class AndroidBotGuardPoTokenProvider(
               };
               global.navigator = {
                 userAgent: $ua,
-                appVersion: '5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Safari/537.36',
+                appVersion: '5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.0.0 Safari/537.36',
                 platform: 'Win32',
                 language: $langTagJs,
                 languages: [$langTagJs, $baseLangJs, 'en-US', 'en'],

@@ -118,10 +118,12 @@ object PlayerExtractor {
 
     internal val defaultPlayerClientOrder: List<InnerTubeClientConfig> = listOf(
         InnerTubeConstants.ANDROID_VR,
+        InnerTubeConstants.VISIONOS,
         InnerTubeConstants.MWEB,
         InnerTubeConstants.TVHTML5,
         InnerTubeConstants.IOS,
         InnerTubeConstants.ANDROID,
+        InnerTubeConstants.WEB_SAFARI,
         InnerTubeConstants.WEB
     )
 
@@ -150,6 +152,7 @@ object PlayerExtractor {
         var partialScore = 0
         var partialHeaders: Map<String, String> = emptyMap()
         var captionHeaders: Map<String, String> = emptyMap()
+        var fallbackCaptionTracks: List<com.hamp.vid.domain.CaptionTrack> = emptyList()
 
         var bootstrap = client.cachedBootstrapSnapshot()
         if (!bootstrap.playerId.isNullOrBlank()) {
@@ -196,130 +199,152 @@ object PlayerExtractor {
             return bundle
         }
 
-        val response: JSONObject = try {
-            client.postWithVisitorCascade(
-                endpoint = "player",
-                bodyBuilder = { config, attemptVisitor ->
-                    val (sts, tokens) = if (config.isWebLike) {
-                        val webBoot = ensureWebBootstrap()
-                        coroutineScope {
-                            val stsDeferred = async {
-                                webBoot.sts ?: CipherDecipherer.getSignatureTimestamp(client.httpClient, webBoot.playerId)
-                            }
-                            val tokensDeferred = async {
-                                resolvePoTokensForVisitor(attemptVisitor)
-                            }
-                            stsDeferred.await() to tokensDeferred.await()
+        suspend fun runCascadeAttempt(): JSONObject = client.postWithVisitorCascade(
+            endpoint = "player",
+            bodyBuilder = { config, attemptVisitor ->
+                val (sts, tokens) = if (config.isWebLike) {
+                    val webBoot = ensureWebBootstrap()
+                    coroutineScope {
+                        val stsDeferred = async {
+                            webBoot.sts ?: CipherDecipherer.getSignatureTimestamp(client.httpClient, webBoot.playerId)
                         }
-                    } else {
-                        null to null
-                    }
-                    JSONObject().apply {
-                        put("videoId", videoId)
-                        put("cpn", cpn)
-                        put("contentCheckOk", true)
-                        put("racyCheckOk", true)
-                        if (config.isWebLike || sts != null) {
-                            val cpc = JSONObject().apply {
-                                if (config.isWebLike) put("html5Preference", "HTML5_PREF_WANTS")
-                                if (sts != null) put("signatureTimestamp", sts)
-                            }
-                            put("playbackContext", JSONObject().put("contentPlaybackContext", cpc))
+                        val tokensDeferred = async {
+                            resolvePoTokensForVisitor(attemptVisitor)
                         }
-                        val playerPot = tokens?.playerPoToken?.takeIf { it.isNotBlank() }
-                        if (config.isWebLike && playerPot != null) {
-                            put(
-                                "serviceIntegrityDimensions",
-                                JSONObject().put("poToken", playerPot)
-                            )
-                        }
+                        stsDeferred.await() to tokensDeferred.await()
                     }
-                },
-                clientOrder = selectClientOrder(excludeClients),
-                region = region,
-                awaitVisitorBootstrap = false,
-                awaitVisitorForClient = { it.isWebLike },
-                language = language
-            ) { res, clientConfig, attemptVisitor ->
-                val status = res.optJSONObject("playabilityStatus")?.optString("status")
-                val streaming = res.optJSONObject("streamingData")
-                val hasStreams = streaming != null && (
-                    streaming.optString("hlsManifestUrl").isNotBlank() ||
-                        (streaming.optJSONArray("formats")?.length() ?: 0) > 0 ||
-                        (streaming.optJSONArray("adaptiveFormats")?.length() ?: 0) > 0
-                    )
-                if (!hasStreams && isSabrOnlyStreamingData(streaming)) {
-                    recordSabrOnlyDetection(
-                        clientName = clientConfig.clientName,
-                        hasUstreamerConfig = hasUstreamerConfig(res, streaming)
-                    )
-                }
-                if (status != "OK" || !hasStreams) return@postWithVisitorCascade false
-
-                val streamHeaders = buildMap {
-                    put("User-Agent", clientConfig.userAgent)
-                    if (clientConfig.isWebLike) {
-                        clientConfig.originUrl?.let { put("Origin", it) }
-                        clientConfig.refererUrl?.let { put("Referer", it) }
-                    }
-                }
-                val activePoToken = if (clientConfig.isWebLike) {
-                    val bundle = poTokensByVisitor[attemptVisitor.orEmpty()]
-                        ?: poTokensByVisitor[bootstrap.visitorData.orEmpty()]
-                    bundle?.streamingPoToken ?: bundle?.playerPoToken
                 } else {
-                    null
+                    null to null
                 }
-                val resolved = CipherDecipherer.extractPlaybackCandidates(
-                    httpClient = client.httpClient,
-                    streamingData = streaming,
-                    playerResponse = res,
-                    playerIdHint = bootstrap.playerId,
-                    poToken = activePoToken
+                JSONObject().apply {
+                    put("videoId", videoId)
+                    put("cpn", cpn)
+                    put("contentCheckOk", true)
+                    put("racyCheckOk", true)
+                    if (config.isWebLike || sts != null) {
+                        val cpc = JSONObject().apply {
+                            if (config.isWebLike) put("html5Preference", "HTML5_PREF_WANTS")
+                            if (sts != null) put("signatureTimestamp", sts)
+                        }
+                        put("playbackContext", JSONObject().put("contentPlaybackContext", cpc))
+                    }
+                    val playerPot = tokens?.playerPoToken?.takeIf { it.isNotBlank() }
+                    if (config.isWebLike && playerPot != null) {
+                        put(
+                            "serviceIntegrityDimensions",
+                            JSONObject().put("poToken", playerPot)
+                        )
+                    }
+                }
+            },
+            clientOrder = selectClientOrder(excludeClients),
+            region = region,
+            awaitVisitorBootstrap = false,
+            awaitVisitorForClient = { it.isWebLike },
+            language = language
+        ) { res, clientConfig, attemptVisitor ->
+            val status = res.optJSONObject("playabilityStatus")?.optString("status")
+            val activePoToken = if (clientConfig.isWebLike) {
+                val bundle = poTokensByVisitor[attemptVisitor.orEmpty()]
+                    ?: poTokensByVisitor[bootstrap.visitorData.orEmpty()]
+                bundle?.streamingPoToken ?: bundle?.playerPoToken
+            } else {
+                null
+            }
+            val streamHeaders = buildMap {
+                put("User-Agent", clientConfig.userAgent)
+                put("Accept-Language", InnerTubeConstants.buildAcceptLanguage(language, region))
+                val resolvedVis = attemptVisitor?.takeIf { it.isNotBlank() }
+                    ?: if (clientConfig.isWebLike) client.currentWebVisitorData() else null
+                if (!resolvedVis.isNullOrBlank()) {
+                    put("X-Goog-Visitor-Id", resolvedVis)
+                }
+                if (clientConfig.isWebLike) {
+                    clientConfig.originUrl?.let { put("Origin", it) }
+                    clientConfig.refererUrl?.let { put("Referer", it) }
+                }
+            }
+            val localCaptionHeaders = if (!activePoToken.isNullOrBlank()) {
+                streamHeaders + (CaptionsService.HEADER_PO_TOKEN to activePoToken)
+            } else {
+                streamHeaders
+            }
+            if (status == "OK" && fallbackCaptionTracks.isEmpty()) {
+                val attemptCaptions = res.optJSONObject("captions")
+                    ?.optJSONObject("playerCaptionsTracklistRenderer")
+                    ?.optJSONArray("captionTracks")
+                val normalizedAttemptCaptions = CaptionsService.normalizeCaptionTracks(attemptCaptions, localCaptionHeaders)
+                if (normalizedAttemptCaptions.isNotEmpty()) {
+                    fallbackCaptionTracks = normalizedAttemptCaptions
+                }
+            }
+
+            val streaming = res.optJSONObject("streamingData")
+            val hasStreams = streaming != null && (
+                streaming.optString("hlsManifestUrl").isNotBlank() ||
+                    (streaming.optJSONArray("formats")?.length() ?: 0) > 0 ||
+                    (streaming.optJSONArray("adaptiveFormats")?.length() ?: 0) > 0
                 )
-                val sources = resolved.map { src ->
-                    src.copy(headers = streamHeaders + src.headers)
-                }.filter { MediaSelection.isFreshRemoteSource(it) }
+            if (!hasStreams && isSabrOnlyStreamingData(streaming)) {
+                recordSabrOnlyDetection(
+                    clientName = clientConfig.clientName,
+                    hasUstreamerConfig = hasUstreamerConfig(res, streaming)
+                )
+            }
+            if (status != "OK" || !hasStreams) return@postWithVisitorCascade false
 
-                val hasPairedAdaptive = sources.any { it.contentType == ContentType.ADAPTIVE_VIDEO } &&
-                    sources.any { it.contentType == ContentType.AUDIO }
-                val satisfiesPurpose = when (purpose) {
-                    ResolutionPurpose.PLAYBACK -> sources.any {
-                        it.contentType == ContentType.HLS ||
-                            it.contentType == ContentType.PROGRESSIVE
-                    } || hasPairedAdaptive
-                    ResolutionPurpose.DOWNLOAD_AUDIO -> MediaSelection.selectDownloadSource(
-                        sources,
-                        DownloadFormat.AUDIO
-                    ) != null
-                    ResolutionPurpose.DOWNLOAD_VIDEO -> MediaSelection.selectDownloadSource(
-                        sources,
-                        DownloadFormat.MP4
-                    ) != null
-                }
+            val resolved = CipherDecipherer.extractPlaybackCandidates(
+                httpClient = client.httpClient,
+                streamingData = streaming,
+                playerResponse = res,
+                playerIdHint = bootstrap.playerId,
+                poToken = activePoToken
+            )
+            val sources = resolved.map { src ->
+                src.copy(headers = streamHeaders + src.headers)
+            }.filter { MediaSelection.isFreshRemoteSource(it) }
 
-                if (satisfiesPurpose) {
-                    captionHeaders = streamHeaders
-                    candidates = sources
-                    true
-                } else {
-                    val score =
-                        (if (sources.any {
-                                it.contentType == ContentType.HLS ||
-                                    it.contentType == ContentType.PROGRESSIVE
-                            } || hasPairedAdaptive
-                        ) 4 else 0) +
-                            (if (sources.any { it.contentType == ContentType.ADAPTIVE_VIDEO }) 2 else 0) +
-                            (if (sources.any { it.contentType == ContentType.AUDIO }) 1 else 0)
-                    if (score > partialScore) {
-                        partialResponse = res
-                        partialCandidates = sources
-                        partialScore = score
-                        partialHeaders = streamHeaders
-                    }
-                    false
+            val hasPairedAdaptive = sources.any { it.contentType == ContentType.ADAPTIVE_VIDEO } &&
+                sources.any { it.contentType == ContentType.AUDIO }
+            val hasHls = sources.any { it.contentType == ContentType.HLS }
+            val hasHdProgressive = sources.any {
+                it.contentType == ContentType.PROGRESSIVE && (it.height ?: 0) > 360
+            }
+            val satisfiesPurpose = when (purpose) {
+                // Keep searching past degraded <=360p progressive-only (e.g. itag=18) so other clients can supply HD/DASH/captions.
+                ResolutionPurpose.PLAYBACK -> hasHls || hasPairedAdaptive || hasHdProgressive
+                ResolutionPurpose.DOWNLOAD_AUDIO -> MediaSelection.selectDownloadSource(
+                    sources,
+                    DownloadFormat.AUDIO
+                ) != null
+                ResolutionPurpose.DOWNLOAD_VIDEO -> MediaSelection.selectDownloadSource(
+                    sources,
+                    DownloadFormat.MP4
+                ) != null
+            }
+
+            if (satisfiesPurpose) {
+                captionHeaders = localCaptionHeaders
+                candidates = sources
+                true
+            } else {
+                val score =
+                    (if (hasHls || hasPairedAdaptive || hasHdProgressive) 6 else 0) +
+                        (if (sources.any { it.contentType == ContentType.PROGRESSIVE }) 4 else 0) +
+                        (if (sources.any { it.contentType == ContentType.ADAPTIVE_VIDEO }) 2 else 0) +
+                        (if (sources.any { it.contentType == ContentType.AUDIO }) 1 else 0)
+                if (score > partialScore) {
+                    partialResponse = res
+                    partialCandidates = sources
+                    partialScore = score
+                    partialHeaders = localCaptionHeaders
                 }
-            }.data
+                false
+            }
+        }.data
+
+        val response: JSONObject = try {
+            runCascadeAttempt()
         } catch (error: InnerTubeCascadeException) {
             val saved = partialResponse
             if (saved != null) {
@@ -330,18 +355,43 @@ object PlayerExtractor {
                 val hadLoginRequired = error.attempts.any { it.playabilityStatus == "LOGIN_REQUIRED" }
                 if (hadLoginRequired) {
                     client.invalidateWebSession(region)
-                }
-                val bgErr = poTokenProvider?.lastErrorMessage()
-                if (!bgErr.isNullOrBlank()) {
-                    throw InnerTubeCascadeException(
-                        endpoint = error.endpoint,
-                        attempts = error.attempts + InnerTubeAttemptFailure(
-                            client = "BOTGUARD",
-                            message = bgErr
+                    poTokenProvider?.invalidateSession()
+                    poTokensByVisitor.clear()
+                    try {
+                        runCascadeAttempt()
+                    } catch (retryError: InnerTubeCascadeException) {
+                        val retrySaved = partialResponse
+                        if (retrySaved != null) {
+                            candidates = partialCandidates
+                            captionHeaders = partialHeaders
+                            retrySaved
+                        } else {
+                            val bgErr = poTokenProvider?.lastErrorMessage()
+                            if (!bgErr.isNullOrBlank()) {
+                                throw InnerTubeCascadeException(
+                                    endpoint = retryError.endpoint,
+                                    attempts = retryError.attempts + InnerTubeAttemptFailure(
+                                        client = "BOTGUARD",
+                                        message = bgErr
+                                    )
+                                )
+                            }
+                            throw retryError
+                        }
+                    }
+                } else {
+                    val bgErr = poTokenProvider?.lastErrorMessage()
+                    if (!bgErr.isNullOrBlank()) {
+                        throw InnerTubeCascadeException(
+                            endpoint = error.endpoint,
+                            attempts = error.attempts + InnerTubeAttemptFailure(
+                                client = "BOTGUARD",
+                                message = bgErr
+                            )
                         )
-                    )
+                    }
+                    throw error
                 }
-                throw error
             }
         }
 
@@ -422,7 +472,8 @@ object PlayerExtractor {
             duration = if (lengthSec > 0) CipherDecipherer.formatDuration(lengthSec) else null,
             durationSeconds = lengthSec,
             nativePlaybackCandidates = candidates,
-            captionTracks = CaptionsService.normalizeCaptionTracks(rawCaptions, captionHeaders),
+            captionTracks = CaptionsService.normalizeCaptionTracks(rawCaptions, captionHeaders)
+                .ifEmpty { fallbackCaptionTracks },
             livestream = liveState == LiveState.LIVE,
             liveState = liveState,
             provider = "innertube-direct",

@@ -24,21 +24,21 @@ data class InnerTubeClientConfig(
 object InnerTubeConstants {
     const val INNERTUBE_BASE_URL = "https://www.youtube.com/youtubei/v1"
     const val WATCH_WEB_USER_AGENT =
-        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/133.0.0.0 Safari/537.36"
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.0.0 Safari/537.36"
 
     private const val CPN_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
     private val secureRandom = SecureRandom()
 
     val ANDROID_VR = InnerTubeClientConfig(
         clientName = "ANDROID_VR",
-        clientVersion = "1.62.27",
+        clientVersion = "1.71.26",
         androidSdkVersion = 32,
         deviceMake = "Oculus",
         deviceModel = "Quest 3",
         osName = "Android",
         osVersion = "12L",
         platform = "MOBILE",
-        userAgent = "com.google.android.apps.youtube.vr.oculus/1.62.27 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip"
+        userAgent = "com.google.android.apps.youtube.vr.oculus/1.71.26 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip"
     )
 
     val MWEB = InnerTubeClientConfig(

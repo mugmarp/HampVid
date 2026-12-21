@@ -16,4 +16,6 @@ interface PoTokenProvider {
     ): PoTokenBundle?
 
     fun lastErrorMessage(): String? = null
+
+    fun invalidateSession() {}
 }

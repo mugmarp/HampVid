@@ -1524,7 +1524,7 @@ class PlayerViewModel(
     }
 
     fun setPlaybackSpeed(speed: Float) {
-        _uiState.update { it.copy(playbackSpeed = speed.coerceIn(0.25f, 2.0f)) }
+        _uiState.update { it.copy(playbackSpeed = speed.coerceIn(0.25f, 3.0f)) }
     }
 
     fun setFullscreen(fullscreen: Boolean) {
@@ -1910,11 +1910,13 @@ class PlayerViewModel(
                     }
                 }
                 .onFailure { err ->
+                    val errMsg = err.message ?: "Captions could not be loaded."
                     _uiState.update {
                         if (it.selectedCaptionTrackId == trackId) {
                             it.copy(
                                 captionLoading = false,
-                                captionError = err.message ?: "Captions could not be loaded."
+                                captionError = errMsg,
+                                feedbackMessage = errMsg
                             )
                         } else it
                     }
