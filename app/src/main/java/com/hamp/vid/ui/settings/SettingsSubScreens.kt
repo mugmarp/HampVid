@@ -1029,50 +1029,6 @@ fun SettingsSubscriptionsScreen(
 }
 
 @Composable
-fun SettingsAboutScreen(
-    viewModel: ProfileSettingsViewModel,
-    onBack: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    val authState by viewModel.authState.collectAsStateWithLifecycle()
-
-    SettingsSubScreenScaffold(
-        title = stringResource(R.string.settings_about_title),
-        onBack = onBack,
-        backButtonTestTag = "settings_about_back_button",
-        modifier = modifier
-    ) {
-        item(key = "privacy_about_section") {
-            SettingsSection {
-                SettingsRow(
-                    icon = Icons.Outlined.Security,
-                    label = "Privacy",
-                    value = when {
-                        authState.hasYouTubeScope -> "Cloud & YouTube"
-                        authState.isCloudSynced -> "Private cloud"
-                        authState.isSignedIn -> "Signed in"
-                        else -> "On-device"
-                    },
-                    detail = "No account required. Sync runs only if you sign in."
-                )
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant, thickness = 0.5.dp)
-                SettingsRow(
-                    icon = Icons.Outlined.PhoneAndroid,
-                    label = "Local storage",
-                    detail = "Likes, saves, playlists, downloads & history stay on this device."
-                )
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant, thickness = 0.5.dp)
-                SettingsRow(
-                    icon = Icons.Outlined.Info,
-                    label = "Version",
-                    value = BuildConfig.VERSION_NAME
-                )
-            }
-        }
-    }
-}
-
-@Composable
 fun SettingsAppearanceScreen(
     viewModel: ProfileSettingsViewModel,
     onBack: () -> Unit,

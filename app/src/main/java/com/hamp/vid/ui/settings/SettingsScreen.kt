@@ -55,6 +55,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.hamp.vid.R
 import com.hamp.vid.data.DefaultScreenOrientation
+import com.hamp.vid.domain.AppUpdateState
 import com.hamp.vid.ui.profile.ProfileSettingsViewModel
 import com.hamp.vid.ui.theme.HampVidSemantic
 import java.util.Locale
@@ -90,6 +91,7 @@ fun SettingsScreen(
     val sponsorBlockEnabled by viewModel.sponsorBlockEnabled.collectAsStateWithLifecycle()
     val sponsorBlockBehavior by viewModel.sponsorBlockBehavior.collectAsStateWithLifecycle()
     val sponsorBlockCategories by viewModel.sponsorBlockCategories.collectAsStateWithLifecycle()
+    val updateState by viewModel.updateState.collectAsStateWithLifecycle()
     val unreadSubCount = if (showSubscriptionBadges) {
         subscriptions.count { subscriptionStatuses[it.channelId]?.hasNewVideo == true }
     } else 0
@@ -97,6 +99,10 @@ fun SettingsScreen(
         !sponsorBlockEnabled -> "Off"
         sponsorBlockCategories.isEmpty() -> "${sponsorBlockBehavior.label} · No categories selected"
         else -> "${sponsorBlockBehavior.label} · ${sponsorBlockCategories.size} ${if (sponsorBlockCategories.size == 1) "category" else "categories"}"
+    }
+    val aboutSummary = when (val state = updateState) {
+        is AppUpdateState.UpdateAvailable -> "v${state.release.versionName} available · GitHub Releases"
+        else -> "v${viewModel.currentAppVersion} · Privacy & updates"
     }
 
     val accountSummary = when {
@@ -193,7 +199,7 @@ fun SettingsScreen(
                 SettingsRow(
                     icon = Icons.Outlined.Info,
                     label = stringResource(R.string.settings_about_title),
-                    detail = "Local-first privacy & version",
+                    detail = aboutSummary,
                     onClick = onOpenAbout,
                     testTag = "settings_category_about"
                 )

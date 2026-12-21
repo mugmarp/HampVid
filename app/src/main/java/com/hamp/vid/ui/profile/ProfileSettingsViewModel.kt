@@ -7,8 +7,12 @@ import android.net.Uri
 import androidx.activity.result.IntentSenderRequest
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.hamp.vid.BuildConfig
 import com.hamp.vid.data.AppThemeMode
 import com.hamp.vid.data.DefaultScreenOrientation
+import com.hamp.vid.data.GitHubReleaseApi
+import com.hamp.vid.data.GitHubReleaseClient
+import com.hamp.vid.data.GitHubReleaseFetchResult
 import com.hamp.vid.data.InMemoryPlaybackPreferences
 import com.hamp.vid.data.InMemorySubscriptionBadgeTracker
 import com.hamp.vid.data.PlaybackPreferences
@@ -24,10 +28,13 @@ import com.hamp.vid.data.db.LocalBackupCodec
 import com.hamp.vid.data.db.PlaylistModel
 import com.hamp.vid.data.db.SubscriptionEntity
 import com.hamp.vid.data.download.DownloadRepository
+import com.hamp.vid.domain.AppUpdateLogic
+import com.hamp.vid.domain.AppUpdateState
 import com.hamp.vid.domain.SponsorCategory
 import com.hamp.vid.domain.SponsorSkipBehavior
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
@@ -54,7 +61,10 @@ class ProfileSettingsViewModel(
     private val youTubeSyncRepository: YouTubeSyncRepository,
     private val playbackPreferences: PlaybackPreferences = InMemoryPlaybackPreferences(),
     private val subscriptionBadgeTracker: SubscriptionBadgeTracker = InMemorySubscriptionBadgeTracker(),
-    private val youTubeRepository: YouTubeRepository? = null
+    private val youTubeRepository: YouTubeRepository? = null,
+    private val releaseApi: GitHubReleaseApi = GitHubReleaseClient.shared,
+    private val currentVersionProvider: () -> String = { BuildConfig.VERSION_NAME },
+    private val clockMs: () -> Long = { System.currentTimeMillis() }
 ) : ViewModel() {
 
     val authState: StateFlow<GoogleAuthState> = youTubeSyncRepository.authManager.state
@@ -76,7 +86,14 @@ class ProfileSettingsViewModel(
     val sponsorBlockEnabled: StateFlow<Boolean> = playbackPreferences.sponsorBlockEnabled
     val sponsorBlockBehavior: StateFlow<SponsorSkipBehavior> = playbackPreferences.sponsorBlockBehavior
     val sponsorBlockCategories: StateFlow<Set<SponsorCategory>> = playbackPreferences.sponsorBlockCategories
+    val autoCheckUpdates: StateFlow<Boolean> = playbackPreferences.autoCheckUpdates
+    val lastUpdateCheckAtMs: StateFlow<Long> = playbackPreferences.lastUpdateCheckAtMs
+    val currentAppVersion: String get() = currentVersionProvider()
     val subscriptionStatuses: StateFlow<Map<String, SubscriptionChannelStatus>> = subscriptionBadgeTracker.statuses
+
+    private val _updateState = MutableStateFlow<AppUpdateState>(AppUpdateState.Idle)
+    val updateState: StateFlow<AppUpdateState> = _updateState.asStateFlow()
+    private var updateCheckJob: Job? = null
 
     private val _checkingSubscriptionUpdates = MutableStateFlow(false)
     val checkingSubscriptionUpdates: StateFlow<Boolean> = _checkingSubscriptionUpdates.asStateFlow()
@@ -181,6 +198,53 @@ class ProfileSettingsViewModel(
 
     fun setSponsorBlockCategoryEnabled(category: SponsorCategory, enabled: Boolean) {
         playbackPreferences.setSponsorBlockCategoryEnabled(category, enabled)
+    }
+
+    fun setAutoCheckUpdates(enabled: Boolean) {
+        playbackPreferences.setAutoCheckUpdates(enabled)
+    }
+
+    fun checkForUpdates(force: Boolean = true) {
+        if (!force && updateCheckJob?.isActive == true) return
+        val now = clockMs()
+        if (!force) {
+            if (!playbackPreferences.autoCheckUpdates.value) return
+            if (!AppUpdateLogic.canCheckAutomatically(playbackPreferences.lastUpdateCheckAtMs.value, now)) {
+                return
+            }
+        }
+        updateCheckJob?.cancel()
+        _updateState.value = AppUpdateState.Checking
+        updateCheckJob = viewModelScope.launch {
+            val currentVer = currentVersionProvider()
+            try {
+                when (val result = releaseApi.fetchLatestRelease()) {
+                    is GitHubReleaseFetchResult.Found -> {
+                        val checkedAt = clockMs()
+                        val rel = result.release
+                        playbackPreferences.setLastUpdateCheck(checkedAt, rel.versionName)
+                        _updateState.value = if (AppUpdateLogic.isNewerVersion(rel.versionName, currentVer)) {
+                            AppUpdateState.UpdateAvailable(currentVer, rel, checkedAt)
+                        } else {
+                            AppUpdateState.UpToDate(currentVer, checkedAt)
+                        }
+                    }
+                    is GitHubReleaseFetchResult.NoReleases -> {
+                        val checkedAt = clockMs()
+                        playbackPreferences.setLastUpdateCheck(checkedAt, currentVer)
+                        _updateState.value = AppUpdateState.UpToDate(currentVer, checkedAt)
+                    }
+                    is GitHubReleaseFetchResult.Failed -> {
+                        // Do not advance the 24h cooldown on transient errors so the user can retry.
+                        _updateState.value = AppUpdateState.Error(result.message)
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Throwable) {
+                _updateState.value = AppUpdateState.Error("Couldn't check for updates right now.")
+            }
+        }
     }
 
     fun markChannelSeen(channelId: String) {

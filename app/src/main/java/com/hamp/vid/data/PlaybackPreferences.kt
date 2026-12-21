@@ -51,6 +51,9 @@ interface PlaybackPreferences {
     val sponsorBlockEnabled: StateFlow<Boolean>
     val sponsorBlockBehavior: StateFlow<SponsorSkipBehavior>
     val sponsorBlockCategories: StateFlow<Set<SponsorCategory>>
+    val autoCheckUpdates: StateFlow<Boolean>
+    val lastUpdateCheckAtMs: StateFlow<Long>
+    val lastKnownLatestVersion: StateFlow<String?>
 
     fun setAutoplayNext(enabled: Boolean)
     fun setBackgroundPlayback(enabled: Boolean)
@@ -70,6 +73,8 @@ interface PlaybackPreferences {
     fun setSponsorBlockEnabled(enabled: Boolean)
     fun setSponsorBlockBehavior(behavior: SponsorSkipBehavior)
     fun setSponsorBlockCategoryEnabled(category: SponsorCategory, enabled: Boolean)
+    fun setAutoCheckUpdates(enabled: Boolean)
+    fun setLastUpdateCheck(timestampMs: Long, latestVersion: String?)
 
     companion object {
         val MAX_AUTO_QUALITY_OPTIONS = listOf(0, 1080, 720, 480, 360)
@@ -196,6 +201,21 @@ class SharedPrefsPlaybackPreferences(
     )
     override val sponsorBlockCategories: StateFlow<Set<SponsorCategory>> = _sponsorBlockCategories.asStateFlow()
 
+    private val _autoCheckUpdates = MutableStateFlow(
+        prefs.getBoolean(KEY_AUTO_CHECK_UPDATES, true)
+    )
+    override val autoCheckUpdates: StateFlow<Boolean> = _autoCheckUpdates.asStateFlow()
+
+    private val _lastUpdateCheckAtMs = MutableStateFlow(
+        prefs.getLong(KEY_LAST_UPDATE_CHECK_AT_MS, 0L)
+    )
+    override val lastUpdateCheckAtMs: StateFlow<Long> = _lastUpdateCheckAtMs.asStateFlow()
+
+    private val _lastKnownLatestVersion = MutableStateFlow(
+        prefs.getString(KEY_LAST_KNOWN_LATEST_VERSION, null)?.takeIf { it.isNotBlank() }
+    )
+    override val lastKnownLatestVersion: StateFlow<String?> = _lastKnownLatestVersion.asStateFlow()
+
     override fun setAutoplayNext(enabled: Boolean) {
         _autoplayNext.value = enabled
         prefs.edit().putBoolean(KEY_AUTOPLAY_NEXT, enabled).apply()
@@ -293,6 +313,23 @@ class SharedPrefsPlaybackPreferences(
         prefs.edit().putString(KEY_SPONSOR_BLOCK_CATEGORIES, SponsorCategory.serializeKeySet(immutable)).apply()
     }
 
+    override fun setAutoCheckUpdates(enabled: Boolean) {
+        _autoCheckUpdates.value = enabled
+        prefs.edit().putBoolean(KEY_AUTO_CHECK_UPDATES, enabled).apply()
+    }
+
+    override fun setLastUpdateCheck(timestampMs: Long, latestVersion: String?) {
+        val safeTs = timestampMs.coerceAtLeast(0L)
+        val cleanVer = latestVersion?.trim()?.takeIf { it.isNotEmpty() }
+        _lastUpdateCheckAtMs.value = safeTs
+        _lastKnownLatestVersion.value = cleanVer
+        prefs.edit().apply {
+            putLong(KEY_LAST_UPDATE_CHECK_AT_MS, safeTs)
+            if (cleanVer != null) putString(KEY_LAST_KNOWN_LATEST_VERSION, cleanVer)
+            else remove(KEY_LAST_KNOWN_LATEST_VERSION)
+        }.apply()
+    }
+
     companion object {
         private const val PREFS_NAME = "hampvid_playback_prefs"
         private const val KEY_AUTOPLAY_NEXT = "autoplay_next"
@@ -313,6 +350,9 @@ class SharedPrefsPlaybackPreferences(
         private const val KEY_SPONSOR_BLOCK_ENABLED = "sponsor_block_enabled"
         private const val KEY_SPONSOR_BLOCK_BEHAVIOR = "sponsor_block_behavior"
         private const val KEY_SPONSOR_BLOCK_CATEGORIES = "sponsor_block_categories"
+        private const val KEY_AUTO_CHECK_UPDATES = "auto_check_updates"
+        private const val KEY_LAST_UPDATE_CHECK_AT_MS = "last_update_check_at_ms"
+        private const val KEY_LAST_KNOWN_LATEST_VERSION = "last_known_latest_version"
 
         fun create(context: Context): SharedPrefsPlaybackPreferences {
             val sp = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -339,7 +379,10 @@ class InMemoryPlaybackPreferences(
     initialShowSubscriptionBadges: Boolean = true,
     initialSponsorBlockEnabled: Boolean = false,
     initialSponsorBlockBehavior: SponsorSkipBehavior = SponsorSkipBehavior.AUTO_SKIP,
-    initialSponsorBlockCategories: Set<SponsorCategory> = SponsorCategory.defaultCategories
+    initialSponsorBlockCategories: Set<SponsorCategory> = SponsorCategory.defaultCategories,
+    initialAutoCheckUpdates: Boolean = true,
+    initialLastUpdateCheckAtMs: Long = 0L,
+    initialLastKnownLatestVersion: String? = null
 ) : PlaybackPreferences {
     private val _autoplayNext = MutableStateFlow(initialAutoplayNext)
     override val autoplayNext: StateFlow<Boolean> = _autoplayNext.asStateFlow()
@@ -402,6 +445,15 @@ class InMemoryPlaybackPreferences(
 
     private val _sponsorBlockCategories = MutableStateFlow(initialSponsorBlockCategories)
     override val sponsorBlockCategories: StateFlow<Set<SponsorCategory>> = _sponsorBlockCategories.asStateFlow()
+
+    private val _autoCheckUpdates = MutableStateFlow(initialAutoCheckUpdates)
+    override val autoCheckUpdates: StateFlow<Boolean> = _autoCheckUpdates.asStateFlow()
+
+    private val _lastUpdateCheckAtMs = MutableStateFlow(initialLastUpdateCheckAtMs)
+    override val lastUpdateCheckAtMs: StateFlow<Long> = _lastUpdateCheckAtMs.asStateFlow()
+
+    private val _lastKnownLatestVersion = MutableStateFlow(initialLastKnownLatestVersion)
+    override val lastKnownLatestVersion: StateFlow<String?> = _lastKnownLatestVersion.asStateFlow()
 
     override fun setAutoplayNext(enabled: Boolean) {
         _autoplayNext.value = enabled
@@ -475,5 +527,14 @@ class InMemoryPlaybackPreferences(
         val next = _sponsorBlockCategories.value.toMutableSet()
         if (enabled) next.add(category) else next.remove(category)
         _sponsorBlockCategories.value = next.toSet()
+    }
+
+    override fun setAutoCheckUpdates(enabled: Boolean) {
+        _autoCheckUpdates.value = enabled
+    }
+
+    override fun setLastUpdateCheck(timestampMs: Long, latestVersion: String?) {
+        _lastUpdateCheckAtMs.value = timestampMs.coerceAtLeast(0L)
+        _lastKnownLatestVersion.value = latestVersion?.trim()?.takeIf { it.isNotEmpty() }
     }
 }
