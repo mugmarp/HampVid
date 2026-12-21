@@ -472,6 +472,25 @@ class LibraryRepository(
         }
     }
 
+    suspend fun updatePlaylistMetadata(
+        playlistId: String,
+        name: String,
+        isPrivate: Boolean,
+        source: String,
+        remoteId: String?,
+        syncedAt: Long?
+    ) {
+        dao.updatePlaylistMetadata(
+            playlistId = playlistId,
+            name = name,
+            isPrivate = isPrivate,
+            source = source,
+            remoteId = remoteId,
+            syncedAt = syncedAt
+        )
+        syncPlaylistToCloud(playlistId)
+    }
+
     suspend fun getSubscription(channelId: String): SubscriptionEntity? =
         dao.getSubscriptionByChannelId(channelId)
 

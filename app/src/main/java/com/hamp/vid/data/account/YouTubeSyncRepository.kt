@@ -69,8 +69,28 @@ class YouTubeSyncRepository(
                 allowRefreshRetry = tokenOverride == null
             ) { activeToken ->
                 val subs = api.fetchSubscriptions(activeToken)
-                val playlists = api.fetchPlaylistsWithItems(activeToken)
-                subs to playlists
+                val playlists = api.fetchPlaylistsWithItems(activeToken).toMutableList()
+                val likedItems = try {
+                    api.fetchLikedVideos(activeToken)
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (expired: YouTubeAuthExpiredException) {
+                    throw expired
+                } catch (apiErr: YouTubeApiException) {
+                    if (apiErr.code == 403 || apiErr.code == 404) emptyList() else throw apiErr
+                }
+                if (likedItems.isNotEmpty() && playlists.none { it.playlistId == YouTubeAccountApi.LIKED_VIDEOS_PLAYLIST_ID }) {
+                    playlists.add(
+                        RemotePlaylist(
+                            playlistId = YouTubeAccountApi.LIKED_VIDEOS_PLAYLIST_ID,
+                            title = "Liked Videos",
+                            isPrivate = true,
+                            itemCount = likedItems.size,
+                            items = likedItems
+                        )
+                    )
+                }
+                subs to playlists.toList()
             }
             val now = System.currentTimeMillis()
 
@@ -516,6 +536,85 @@ class YouTubeSyncRepository(
             if (remoteId != null && !token.isNullOrBlank()) "Deleted from YouTube & device"
             else "Deleted local playlist"
         )
+    }
+
+    suspend fun updatePlaylistWithSync(
+        playlistId: String,
+        newName: String,
+        isPrivate: Boolean
+    ): Result<String> {
+        val cleanName = newName.trim()
+        if (cleanName.isEmpty()) {
+            return Result.failure(IllegalArgumentException("Playlist name cannot be empty."))
+        }
+        val startGen = authManager.currentSessionGeneration()
+        val playlist = libraryRepository.getPlaylist(playlistId)
+            ?: return Result.failure(IllegalStateException("Playlist no longer exists."))
+        val remoteId = playlist.remoteId
+        val token = activeTokenOrNull()
+
+        val syncedAt = if (remoteId != null && !token.isNullOrBlank()) {
+            try {
+                executeWithAuthRetry(token, startGen) { activeToken ->
+                    api.updatePlaylist(activeToken, remoteId, cleanName, isPrivate)
+                }
+                System.currentTimeMillis()
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (expired: YouTubeAuthExpiredException) {
+                authManager.markSyncError(
+                    expired.message ?: "Session expired.",
+                    expired = true,
+                    expectedGeneration = startGen
+                )
+                return Result.failure(expired)
+            } catch (err: Exception) {
+                return Result.failure(err)
+            }
+        } else {
+            playlist.syncedAt
+        }
+
+        libraryRepository.updatePlaylistMetadata(
+            playlistId = playlistId,
+            name = cleanName,
+            isPrivate = isPrivate,
+            source = playlist.source,
+            remoteId = remoteId,
+            syncedAt = syncedAt
+        )
+        return Result.success(
+            if (remoteId != null && !token.isNullOrBlank()) "Updated playlist on YouTube & device"
+            else "Updated local playlist"
+        )
+    }
+
+    suspend fun rateVideoWithSync(videoId: String, rating: String): Result<String> {
+        val startGen = authManager.currentSessionGeneration()
+        val token = activeTokenOrNull()
+            ?: return Result.failure(IllegalStateException("Sign in and authorize YouTube access to rate videos."))
+        return try {
+            executeWithAuthRetry(token, startGen) { activeToken ->
+                api.rateVideo(activeToken, videoId, rating)
+            }
+            val msg = when (rating.lowercase(java.util.Locale.US)) {
+                "like" -> "Liked on YouTube"
+                "dislike" -> "Disliked on YouTube"
+                else -> "Rating removed on YouTube"
+            }
+            Result.success(msg)
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (expired: YouTubeAuthExpiredException) {
+            authManager.markSyncError(
+                expired.message ?: "Session expired.",
+                expired = true,
+                expectedGeneration = startGen
+            )
+            Result.failure(expired)
+        } catch (err: Exception) {
+            Result.failure(err)
+        }
     }
 
     suspend fun addVideoToPlaylistWithSync(

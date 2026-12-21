@@ -18,4 +18,6 @@ interface PoTokenProvider {
     fun lastErrorMessage(): String? = null
 
     fun invalidateSession() {}
+
+    fun updatePlayerIdHint(playerId: String?) {}
 }

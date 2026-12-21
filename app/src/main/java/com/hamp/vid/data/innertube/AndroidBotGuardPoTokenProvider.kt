@@ -97,7 +97,7 @@ class AndroidBotGuardPoTokenProvider(
     @Volatile
     private var playerIdHint: String? = null
 
-    fun updatePlayerIdHint(playerId: String?) {
+    override fun updatePlayerIdHint(playerId: String?) {
         if (!playerId.isNullOrBlank()) {
             playerIdHint = playerId
         }

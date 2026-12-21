@@ -86,7 +86,7 @@ class YouTubeAccountApi(
 
     suspend fun fetchSubscriptions(
         accessToken: String,
-        maxPages: Int = 10
+        maxPages: Int = 40
     ): List<RemoteSubscription> = withContext(Dispatchers.IO) {
         requireToken(accessToken)
         val collected = mutableListOf<RemoteSubscription>()
@@ -256,7 +256,7 @@ class YouTubeAccountApi(
 
     suspend fun fetchPlaylistsWithItems(
         accessToken: String,
-        maxPlaylistPages: Int = 5
+        maxPlaylistPages: Int = 20
     ): List<RemotePlaylist> = withContext(Dispatchers.IO) {
         requireToken(accessToken)
         val headers = mutableListOf<RemotePlaylistHeader>()
@@ -335,7 +335,7 @@ class YouTubeAccountApi(
     suspend fun fetchPlaylistItems(
         accessToken: String,
         playlistId: String,
-        maxPages: Int = 10
+        maxPages: Int = 20
     ): List<RemotePlaylistItem> = withContext(Dispatchers.IO) {
         requireToken(accessToken)
         val collected = mutableListOf<RemotePlaylistItem>()
@@ -446,6 +446,76 @@ class YouTubeAccountApi(
                 .url(url)
                 .header("Authorization", "Bearer $accessToken")
                 .delete()
+                .build()
+        )
+    }
+
+    suspend fun updatePlaylist(
+        accessToken: String,
+        playlistId: String,
+        title: String,
+        isPrivate: Boolean
+    ): RemotePlaylist = withContext(Dispatchers.IO) {
+        requireToken(accessToken)
+        require(playlistId.isNotBlank()) { "Playlist ID is required." }
+        val cleanTitle = title.trim()
+        require(cleanTitle.isNotEmpty()) { "Playlist name cannot be empty." }
+        val payload = JSONObject()
+            .put("id", playlistId)
+            .put("snippet", JSONObject().put("title", cleanTitle))
+            .put(
+                "status",
+                JSONObject().put("privacyStatus", if (isPrivate) "private" else "unlisted")
+            )
+        val url = "$youtubeBaseUrl/playlists".toHttpUrl().newBuilder()
+            .addQueryParameter("part", "snippet,status")
+            .build()
+        val json = executeJson(
+            Request.Builder()
+                .url(url)
+                .header("Authorization", "Bearer $accessToken")
+                .put(payload.toString().toRequestBody(JSON_MEDIA_TYPE))
+                .build()
+        )
+        val snippet = json.optJSONObject("snippet")
+        val privacy = json.optJSONObject("status")?.optString("privacyStatus")
+            ?: if (isPrivate) "private" else "unlisted"
+        RemotePlaylist(
+            playlistId = json.optString("id").ifBlank { playlistId },
+            title = snippet?.optString("title")?.takeIf { it.isNotBlank() } ?: cleanTitle,
+            isPrivate = privacy == "private",
+            itemCount = json.optJSONObject("contentDetails")?.optInt("itemCount", 0) ?: 0,
+            items = emptyList()
+        )
+    }
+
+    suspend fun fetchLikedVideos(
+        accessToken: String,
+        maxPages: Int = 10
+    ): List<RemotePlaylistItem> = withContext(Dispatchers.IO) {
+        fetchPlaylistItems(accessToken, LIKED_VIDEOS_PLAYLIST_ID, maxPages = maxPages)
+    }
+
+    suspend fun rateVideo(
+        accessToken: String,
+        videoId: String,
+        rating: String
+    ) = withContext(Dispatchers.IO) {
+        requireToken(accessToken)
+        require(VALID_VIDEO_ID.matches(videoId)) { "Invalid video identifier." }
+        val normalizedRating = rating.lowercase(java.util.Locale.US)
+        require(normalizedRating in setOf("like", "dislike", "none")) {
+            "Rating must be 'like', 'dislike', or 'none'."
+        }
+        val url = "$youtubeBaseUrl/videos/rate".toHttpUrl().newBuilder()
+            .addQueryParameter("id", videoId)
+            .addQueryParameter("rating", normalizedRating)
+            .build()
+        executeEmpty(
+            Request.Builder()
+                .url(url)
+                .header("Authorization", "Bearer $accessToken")
+                .post("".toRequestBody(JSON_MEDIA_TYPE))
                 .build()
         )
     }
@@ -620,6 +690,7 @@ class YouTubeAccountApi(
     companion object {
         const val DEFAULT_YOUTUBE_BASE_URL = "https://www.googleapis.com/youtube/v3"
         const val DEFAULT_USER_INFO_URL = "https://www.googleapis.com/oauth2/v3/userinfo"
+        const val LIKED_VIDEOS_PLAYLIST_ID = "LL"
 
         private val CANONICAL_CHANNEL_ID = Regex("""^UC[\w-]{10,}$""")
         private val VALID_VIDEO_ID = Regex("""^[\w-]{6,20}$""")

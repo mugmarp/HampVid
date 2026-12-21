@@ -17,7 +17,9 @@ import com.hamp.vid.data.db.LibraryRepository
 import com.hamp.vid.data.download.DownloadRepository
 import com.hamp.vid.data.innertube.AndroidBotGuardPoTokenProvider
 import com.hamp.vid.data.innertube.CipherDecipherer
+import com.hamp.vid.data.innertube.HybridPoTokenProvider
 import com.hamp.vid.data.innertube.InnerTubeClient
+import com.hamp.vid.data.innertube.WebViewBotGuardPoTokenProvider
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -67,7 +69,10 @@ class HampVidApplication : Application(), ImageLoaderFactory {
     val youTubeRepository: YouTubeRepository by lazy {
         YouTubeRepository(
             innerTube = innerTubeClient,
-            poTokenProvider = AndroidBotGuardPoTokenProvider(this, innerTubeClient.httpClient)
+            poTokenProvider = HybridPoTokenProvider(
+                primary = WebViewBotGuardPoTokenProvider(this, innerTubeClient.httpClient),
+                fallback = AndroidBotGuardPoTokenProvider(this, innerTubeClient.httpClient)
+            )
         )
     }
     val database: HampVidDatabase by lazy { HampVidDatabase.getInstance(this) }

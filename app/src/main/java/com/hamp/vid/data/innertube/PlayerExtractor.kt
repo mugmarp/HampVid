@@ -156,7 +156,7 @@ object PlayerExtractor {
 
         var bootstrap = client.cachedBootstrapSnapshot()
         if (!bootstrap.playerId.isNullOrBlank()) {
-            (poTokenProvider as? AndroidBotGuardPoTokenProvider)?.updatePlayerIdHint(bootstrap.playerId)
+            poTokenProvider?.updatePlayerIdHint(bootstrap.playerId)
         }
         val cpn = InnerTubeConstants.generateCpn()
         val poTokensByVisitor = mutableMapOf<String, PoTokenBundle?>()
@@ -174,7 +174,7 @@ object PlayerExtractor {
             }
             bootstrap = resolved
             if (!resolved.playerId.isNullOrBlank()) {
-                (poTokenProvider as? AndroidBotGuardPoTokenProvider)?.updatePlayerIdHint(resolved.playerId)
+                poTokenProvider?.updatePlayerIdHint(resolved.playerId)
             }
             return resolved
         }
