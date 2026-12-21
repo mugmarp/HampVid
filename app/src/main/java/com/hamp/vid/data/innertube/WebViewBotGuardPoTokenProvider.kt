@@ -24,6 +24,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import okhttp3.OkHttpClient
 import org.json.JSONObject
+import com.hamp.vid.domain.MediaSelection
 import java.io.ByteArrayInputStream
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
@@ -114,6 +115,10 @@ class WebViewBotGuardPoTokenProvider(
         apiKey: String?,
         region: String
     ): PoTokenBundle? {
+        if (shouldSkipForEnvironment(currentDeviceFingerprint())) {
+            lastError = "Skipped headless WebView on virtual/emulator environment."
+            return null
+        }
         return sessionMutex.withLock {
             val now = System.currentTimeMillis()
             val existing = cachedSession?.takeIf { it.isValid(visitorData, now) }
@@ -254,11 +259,8 @@ class WebViewBotGuardPoTokenProvider(
             wv.settings.apply {
                 javaScriptEnabled = true
                 domStorageEnabled = false
-                databaseEnabled = false
                 allowFileAccess = false
                 allowContentAccess = false
-                allowFileAccessFromFileURLs = false
-                allowUniversalAccessFromFileURLs = false
                 mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
                 setSupportMultipleWindows(false)
                 blockNetworkImage = true
@@ -575,6 +577,20 @@ class WebViewBotGuardPoTokenProvider(
         private const val SNAPSHOT_TIMEOUT_MS = 20_000L
         private const val MINTER_INIT_TIMEOUT_MS = 8_000L
         private const val MINT_TIMEOUT_MS = 5_000L
+
+        internal fun shouldSkipForEnvironment(fingerprint: String): Boolean {
+            return MediaSelection.matchesVirtualFingerprint(fingerprint)
+        }
+
+        private fun currentDeviceFingerprint(): String = listOf(
+            Build.FINGERPRINT,
+            Build.MODEL,
+            Build.MANUFACTURER,
+            Build.BRAND,
+            Build.BOARD,
+            Build.HARDWARE,
+            Build.DEVICE
+        ).joinToString(" ")
 
         internal fun shouldSkipForCooldown(
             nowMs: Long,

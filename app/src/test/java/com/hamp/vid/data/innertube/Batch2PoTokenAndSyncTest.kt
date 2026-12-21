@@ -144,6 +144,9 @@ class Batch2PoTokenAndSyncTest {
                 now - 1L
             )
         )
+        assertTrue(WebViewBotGuardPoTokenProvider.shouldSkipForEnvironment("google/sdk_gphone64_arm64/ranchu"))
+        assertTrue(WebViewBotGuardPoTokenProvider.shouldSkipForEnvironment("android emulator goldfish"))
+        assertFalse(WebViewBotGuardPoTokenProvider.shouldSkipForEnvironment("google/husky/pixel 8 pro march"))
     }
 
     @Test
