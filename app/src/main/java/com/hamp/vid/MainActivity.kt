@@ -118,6 +118,7 @@ import com.hamp.vid.ui.navigation.SettingsAppearanceRoute
 import com.hamp.vid.ui.navigation.SettingsGraph
 import com.hamp.vid.ui.navigation.SettingsPlaybackRoute
 import com.hamp.vid.ui.navigation.SettingsRoute
+import com.hamp.vid.ui.navigation.SettingsSponsorBlockRoute
 import com.hamp.vid.ui.navigation.SettingsStorageRoute
 import com.hamp.vid.ui.navigation.SettingsSubscriptionsRoute
 import com.hamp.vid.ui.player.MiniPlayerBar
@@ -819,6 +820,7 @@ private fun HampVidAppShell(widthSizeClass: WindowWidthSizeClass) {
                                 onOpenStorage = { navController.navigate(SettingsStorageRoute) },
                                 onOpenSubscriptions = { navController.navigate(SettingsSubscriptionsRoute) },
                                 onOpenAppearance = { navController.navigate(SettingsAppearanceRoute) },
+                                onOpenSponsorBlock = { navController.navigate(SettingsSponsorBlockRoute) },
                                 onOpenAbout = { navController.navigate(SettingsAboutRoute) }
                             )
                         }
@@ -848,6 +850,12 @@ private fun HampVidAppShell(widthSizeClass: WindowWidthSizeClass) {
                         }
                         composable<SettingsAppearanceRoute> { entry ->
                             SettingsAppearanceScreen(
+                                viewModel = sharedSettingsViewModel(entry),
+                                onBack = { navController.popBackStack() }
+                            )
+                        }
+                        composable<SettingsSponsorBlockRoute> { entry ->
+                            com.hamp.vid.ui.settings.SettingsSponsorBlockScreen(
                                 viewModel = sharedSettingsViewModel(entry),
                                 onBack = { navController.popBackStack() }
                             )

@@ -124,6 +124,8 @@ import coil.request.SuccessResult
 import com.hamp.vid.R
 import com.hamp.vid.domain.LiveState
 import com.hamp.vid.domain.MediaSelection
+import com.hamp.vid.domain.SponsorCategory
+import com.hamp.vid.domain.SponsorSegment
 import com.hamp.vid.domain.StoryboardFrame
 import com.hamp.vid.domain.VideoChapter
 import kotlinx.coroutines.CancellationException
@@ -1181,6 +1183,8 @@ internal fun BoxScope.PlayerControlsLayer(
                         isBuffering = props.isBuffering,
                         durationMs = props.durationMs,
                         chapters = chapters,
+                        sponsorSegments = if (state.sponsorBlockEnabled && !isLive) state.sponsorSegments else emptyList(),
+                        sponsorCategories = state.sponsorBlockCategories,
                         isScrubbing = props.isScrubbing,
                         isCompactHeight = isCompactHeight,
                         enabled = props.durationMs > 0L,
@@ -1448,6 +1452,132 @@ internal fun BoxScope.PlayerControlsLayer(
             }
         }
     }
+
+    // Floating SponsorBlock Skip pill (MANUAL mode) anchored cleanly above the bottom bar
+    val activeSponsor = state.activeSponsorSegment
+    AnimatedVisibility(
+        visible = activeSponsor != null && showNativeVideo && !showingAutoAdvance && !isScrubActive && !isLive,
+        enter = fadeIn(tween(150)),
+        exit = fadeOut(tween(180)),
+        modifier = Modifier
+            .align(Alignment.BottomEnd)
+            .then(controlsCutoutPadding)
+            .padding(
+                end = 12.dp,
+                bottom = if (props.showControls) {
+                    measuredBottomBarDp.coerceAtLeast(72.dp) + 10.dp
+                } else {
+                    16.dp
+                }
+            )
+    ) {
+        activeSponsor?.let { segment ->
+            val segColor = Color(segment.category.colorHex)
+            Box(
+                modifier = Modifier
+                    .minimumInteractiveComponentSize()
+                    .clip(RoundedCornerShape(22.dp))
+                    .clickable(role = Role.Button, onClick = props.onSkipSponsor)
+                    .testTag("player_skip_sponsor_button"),
+                contentAlignment = Alignment.CenterEnd
+            ) {
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(22.dp))
+                        .background(Color.Black.copy(alpha = 0.88f))
+                        .border(1.5.dp, segColor.copy(alpha = 0.85f), RoundedCornerShape(22.dp))
+                        .padding(horizontal = 14.dp, vertical = 9.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(8.dp)
+                            .clip(CircleShape)
+                            .background(segColor)
+                    )
+                    Text(
+                        text = "Skip ${segment.category.shortLabel}",
+                        color = Color.White,
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1
+                    )
+                    Icon(
+                        imageVector = Icons.Filled.SkipNext,
+                        contentDescription = null,
+                        tint = Color.White,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+            }
+        }
+    }
+
+    // Floating SponsorBlock Undo toast after auto/manual skip
+    val skipUndo = state.sponsorSkipUndo
+    AnimatedVisibility(
+        visible = skipUndo != null && showNativeVideo && !showingAutoAdvance && !isScrubActive,
+        enter = fadeIn(tween(150)),
+        exit = fadeOut(tween(220)),
+        modifier = Modifier
+            .align(Alignment.BottomEnd)
+            .then(controlsCutoutPadding)
+            .padding(
+                start = 12.dp,
+                end = 12.dp,
+                bottom = if (props.showControls) {
+                    measuredBottomBarDp.coerceAtLeast(72.dp) + 10.dp
+                } else {
+                    16.dp
+                }
+            )
+    ) {
+        skipUndo?.let { undo ->
+            val segColor = Color(undo.segment.category.colorHex)
+            Row(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(22.dp))
+                    .background(Color.Black.copy(alpha = 0.88f))
+                    .border(1.dp, Color.White.copy(alpha = 0.24f), RoundedCornerShape(22.dp))
+                    .padding(start = 12.dp, end = 4.dp)
+                    .testTag("player_sponsor_undo_toast"),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(8.dp)
+                        .clip(CircleShape)
+                        .background(segColor)
+                )
+                Text(
+                    text = "Skipped ${undo.segment.category.shortLabel}",
+                    color = Color.White,
+                    style = MaterialTheme.typography.labelMedium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Box(
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .clip(RoundedCornerShape(18.dp))
+                        .clickable(role = Role.Button, onClick = props.onUndoSponsorSkip)
+                        .padding(horizontal = 10.dp, vertical = 6.dp)
+                        .testTag("player_sponsor_undo_button"),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = "Undo",
+                        color = MaterialTheme.colorScheme.primary,
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1
+                    )
+                }
+            }
+        }
+    }
 }
 
 @Composable
@@ -1458,6 +1588,8 @@ private fun PlayerSeekBar(
     isBuffering: Boolean,
     durationMs: Long,
     chapters: List<VideoChapter>,
+    sponsorSegments: List<SponsorSegment>,
+    sponsorCategories: Set<SponsorCategory>,
     isScrubbing: Boolean,
     isCompactHeight: Boolean,
     enabled: Boolean,
@@ -1674,6 +1806,27 @@ private fun PlayerSeekBar(
                     size = Size(trackWidth * progressFraction, trackHeight),
                     cornerRadius = corner
                 )
+            }
+
+            // SponsorBlock segment markers along the seek bar
+            if (durationMs > 0L && sponsorSegments.isNotEmpty() && sponsorCategories.isNotEmpty()) {
+                val safeDur = durationMs.toFloat()
+                sponsorSegments.forEach { seg ->
+                    if (seg.category in sponsorCategories && seg.endMs > seg.startMs) {
+                        val s = (seg.startMs.toFloat() / safeDur).coerceIn(0f, 1f)
+                        val e = (seg.endMs.toFloat() / safeDur).coerceIn(s, 1f)
+                        val segW = ((e - s) * trackWidth).coerceAtLeast(2.dp.toPx())
+                        val maxW = (trackStart + trackWidth) - (trackStart + s * trackWidth)
+                        if (maxW > 0f) {
+                            drawRoundRect(
+                                color = Color(seg.category.colorHex).copy(alpha = 0.85f),
+                                topLeft = Offset(trackStart + s * trackWidth, topY - 0.5f),
+                                size = Size(segW.coerceAtMost(maxW), trackHeight + 1f),
+                                cornerRadius = corner
+                            )
+                        }
+                    }
+                }
             }
 
             // Chapter boundary notches along the timeline

@@ -2,6 +2,8 @@ package com.hamp.vid.data
 
 import android.content.Context
 import android.content.SharedPreferences
+import com.hamp.vid.domain.SponsorCategory
+import com.hamp.vid.domain.SponsorSkipBehavior
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -46,6 +48,9 @@ interface PlaybackPreferences {
     val showSearchSuggestions: StateFlow<Boolean>
     val showRelatedContent: StateFlow<Boolean>
     val showSubscriptionBadges: StateFlow<Boolean>
+    val sponsorBlockEnabled: StateFlow<Boolean>
+    val sponsorBlockBehavior: StateFlow<SponsorSkipBehavior>
+    val sponsorBlockCategories: StateFlow<Set<SponsorCategory>>
 
     fun setAutoplayNext(enabled: Boolean)
     fun setBackgroundPlayback(enabled: Boolean)
@@ -62,6 +67,9 @@ interface PlaybackPreferences {
     fun setShowSearchSuggestions(enabled: Boolean)
     fun setShowRelatedContent(enabled: Boolean)
     fun setShowSubscriptionBadges(enabled: Boolean)
+    fun setSponsorBlockEnabled(enabled: Boolean)
+    fun setSponsorBlockBehavior(behavior: SponsorSkipBehavior)
+    fun setSponsorBlockCategoryEnabled(category: SponsorCategory, enabled: Boolean)
 
     companion object {
         val MAX_AUTO_QUALITY_OPTIONS = listOf(0, 1080, 720, 480, 360)
@@ -173,6 +181,21 @@ class SharedPrefsPlaybackPreferences(
     )
     override val showSubscriptionBadges: StateFlow<Boolean> = _showSubscriptionBadges.asStateFlow()
 
+    private val _sponsorBlockEnabled = MutableStateFlow(
+        prefs.getBoolean(KEY_SPONSOR_BLOCK_ENABLED, false)
+    )
+    override val sponsorBlockEnabled: StateFlow<Boolean> = _sponsorBlockEnabled.asStateFlow()
+
+    private val _sponsorBlockBehavior = MutableStateFlow(
+        SponsorSkipBehavior.fromKey(prefs.getString(KEY_SPONSOR_BLOCK_BEHAVIOR, SponsorSkipBehavior.AUTO_SKIP.key))
+    )
+    override val sponsorBlockBehavior: StateFlow<SponsorSkipBehavior> = _sponsorBlockBehavior.asStateFlow()
+
+    private val _sponsorBlockCategories = MutableStateFlow(
+        SponsorCategory.parseKeySet(prefs.getString(KEY_SPONSOR_BLOCK_CATEGORIES, null))
+    )
+    override val sponsorBlockCategories: StateFlow<Set<SponsorCategory>> = _sponsorBlockCategories.asStateFlow()
+
     override fun setAutoplayNext(enabled: Boolean) {
         _autoplayNext.value = enabled
         prefs.edit().putBoolean(KEY_AUTOPLAY_NEXT, enabled).apply()
@@ -252,6 +275,24 @@ class SharedPrefsPlaybackPreferences(
         prefs.edit().putBoolean(KEY_SHOW_SUBSCRIPTION_BADGES, enabled).apply()
     }
 
+    override fun setSponsorBlockEnabled(enabled: Boolean) {
+        _sponsorBlockEnabled.value = enabled
+        prefs.edit().putBoolean(KEY_SPONSOR_BLOCK_ENABLED, enabled).apply()
+    }
+
+    override fun setSponsorBlockBehavior(behavior: SponsorSkipBehavior) {
+        _sponsorBlockBehavior.value = behavior
+        prefs.edit().putString(KEY_SPONSOR_BLOCK_BEHAVIOR, behavior.key).apply()
+    }
+
+    override fun setSponsorBlockCategoryEnabled(category: SponsorCategory, enabled: Boolean) {
+        val next = _sponsorBlockCategories.value.toMutableSet()
+        if (enabled) next.add(category) else next.remove(category)
+        val immutable = next.toSet()
+        _sponsorBlockCategories.value = immutable
+        prefs.edit().putString(KEY_SPONSOR_BLOCK_CATEGORIES, SponsorCategory.serializeKeySet(immutable)).apply()
+    }
+
     companion object {
         private const val PREFS_NAME = "hampvid_playback_prefs"
         private const val KEY_AUTOPLAY_NEXT = "autoplay_next"
@@ -269,6 +310,9 @@ class SharedPrefsPlaybackPreferences(
         private const val KEY_SHOW_SEARCH_SUGGESTIONS = "show_search_suggestions"
         private const val KEY_SHOW_RELATED_CONTENT = "show_related_content"
         private const val KEY_SHOW_SUBSCRIPTION_BADGES = "show_subscription_badges"
+        private const val KEY_SPONSOR_BLOCK_ENABLED = "sponsor_block_enabled"
+        private const val KEY_SPONSOR_BLOCK_BEHAVIOR = "sponsor_block_behavior"
+        private const val KEY_SPONSOR_BLOCK_CATEGORIES = "sponsor_block_categories"
 
         fun create(context: Context): SharedPrefsPlaybackPreferences {
             val sp = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -292,7 +336,10 @@ class InMemoryPlaybackPreferences(
     initialAutoFullscreen: Boolean = false,
     initialShowSearchSuggestions: Boolean = true,
     initialShowRelatedContent: Boolean = true,
-    initialShowSubscriptionBadges: Boolean = true
+    initialShowSubscriptionBadges: Boolean = true,
+    initialSponsorBlockEnabled: Boolean = false,
+    initialSponsorBlockBehavior: SponsorSkipBehavior = SponsorSkipBehavior.AUTO_SKIP,
+    initialSponsorBlockCategories: Set<SponsorCategory> = SponsorCategory.defaultCategories
 ) : PlaybackPreferences {
     private val _autoplayNext = MutableStateFlow(initialAutoplayNext)
     override val autoplayNext: StateFlow<Boolean> = _autoplayNext.asStateFlow()
@@ -346,6 +393,15 @@ class InMemoryPlaybackPreferences(
 
     private val _showSubscriptionBadges = MutableStateFlow(initialShowSubscriptionBadges)
     override val showSubscriptionBadges: StateFlow<Boolean> = _showSubscriptionBadges.asStateFlow()
+
+    private val _sponsorBlockEnabled = MutableStateFlow(initialSponsorBlockEnabled)
+    override val sponsorBlockEnabled: StateFlow<Boolean> = _sponsorBlockEnabled.asStateFlow()
+
+    private val _sponsorBlockBehavior = MutableStateFlow(initialSponsorBlockBehavior)
+    override val sponsorBlockBehavior: StateFlow<SponsorSkipBehavior> = _sponsorBlockBehavior.asStateFlow()
+
+    private val _sponsorBlockCategories = MutableStateFlow(initialSponsorBlockCategories)
+    override val sponsorBlockCategories: StateFlow<Set<SponsorCategory>> = _sponsorBlockCategories.asStateFlow()
 
     override fun setAutoplayNext(enabled: Boolean) {
         _autoplayNext.value = enabled
@@ -405,5 +461,19 @@ class InMemoryPlaybackPreferences(
 
     override fun setShowSubscriptionBadges(enabled: Boolean) {
         _showSubscriptionBadges.value = enabled
+    }
+
+    override fun setSponsorBlockEnabled(enabled: Boolean) {
+        _sponsorBlockEnabled.value = enabled
+    }
+
+    override fun setSponsorBlockBehavior(behavior: SponsorSkipBehavior) {
+        _sponsorBlockBehavior.value = behavior
+    }
+
+    override fun setSponsorBlockCategoryEnabled(category: SponsorCategory, enabled: Boolean) {
+        val next = _sponsorBlockCategories.value.toMutableSet()
+        if (enabled) next.add(category) else next.remove(category)
+        _sponsorBlockCategories.value = next.toSet()
     }
 }

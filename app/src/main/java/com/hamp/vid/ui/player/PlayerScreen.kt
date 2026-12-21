@@ -177,6 +177,8 @@ internal data class VideoContainerProps(
     val onHorizontalScrubFinish: () -> Unit = {},
     val onHorizontalScrubCancel: () -> Unit = {},
     val onRestartFromBeginning: () -> Unit = {},
+    val onSkipSponsor: () -> Unit = {},
+    val onUndoSponsorSkip: () -> Unit = {},
     val onDragStartBrightness: () -> Unit,
     val onAdjustBrightness: (Float) -> Unit,
     val onSyncVolumeStart: () -> Unit,
@@ -638,6 +640,34 @@ fun PlayerScreen(
         onForward = { performSeekBy(PlayerGestureMath.DEFAULT_SEEK_STEP_MS) }
     )
 
+    LaunchedEffect(
+        runtime.positionMs,
+        runtime.durationMs,
+        state.sponsorSegments,
+        state.sponsorBlockEnabled,
+        state.sponsorBlockBehavior,
+        state.sponsorBlockCategories,
+        isScrubbing,
+        isHorizontalGestureScrubbing
+    ) {
+        if (isLiveStream || runtime.durationMs <= 0L) return@LaunchedEffect
+        val targetMs = viewModel.onPlaybackPositionForSponsorBlock(
+            positionMs = runtime.positionMs,
+            durationMs = runtime.durationMs,
+            isScrubbing = isScrubbing || isHorizontalGestureScrubbing
+        )
+        if (targetMs != null) {
+            HampVidPlaybackHost.performUserSeek(targetMs, fastKeyFrame = false)
+        }
+    }
+
+    LaunchedEffect(state.sponsorSkipUndo?.token) {
+        if (state.sponsorSkipUndo != null) {
+            delay(5_000L)
+            viewModel.dismissSponsorSkipUndo()
+        }
+    }
+
     // Lifecycle observer coordinating Foreground, PiP, and Media3 Background Audio Playback
     // (Skipped when MainActivity coordinates playback lifecycle globally for mini-player support.)
     DisposableEffect(lifecycleOwner, viewModel, manageLifecycleInternally) {
@@ -935,6 +965,21 @@ fun PlayerScreen(
             controlsInteractionToken++
             autoAdvanceDismissedForVideo = true
             autoAdvanceSecondsLeft = null
+        },
+        onSkipSponsor = {
+            controlsInteractionToken++
+            val currentPos = exoPlayer?.currentPosition?.coerceAtLeast(0L) ?: runtime.positionMs
+            val targetMs = viewModel.skipActiveSponsorSegment(currentPos, runtime.durationMs)
+            if (targetMs != null) {
+                HampVidPlaybackHost.performUserSeek(targetMs, fastKeyFrame = false)
+            }
+        },
+        onUndoSponsorSkip = {
+            controlsInteractionToken++
+            val resumeMs = viewModel.undoLastSponsorSkip()
+            if (resumeMs != null) {
+                HampVidPlaybackHost.performUserSeek(resumeMs, fastKeyFrame = false)
+            }
         },
         onSeekBy = { deltaMs -> performSeekBy(deltaMs) },
         onScrubChange = { target, precisionScale ->

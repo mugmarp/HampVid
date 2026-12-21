@@ -5,6 +5,8 @@ import androidx.lifecycle.viewModelScope
 import com.hamp.vid.data.DefaultScreenOrientation
 import com.hamp.vid.data.InMemoryPlaybackPreferences
 import com.hamp.vid.data.PlaybackPreferences
+import com.hamp.vid.data.SponsorBlockApi
+import com.hamp.vid.data.SponsorBlockClient
 import com.hamp.vid.data.SubscriptionBadgeTracker
 import com.hamp.vid.data.YouTubeRepository
 import com.hamp.vid.data.account.YouTubeAccountApi
@@ -32,6 +34,12 @@ import com.hamp.vid.domain.NetworkPlaybackProfile
 import com.hamp.vid.domain.PlaybackSource
 import com.hamp.vid.domain.QualityOption
 import com.hamp.vid.domain.ResolutionPurpose
+import com.hamp.vid.domain.SponsorBlockLogic
+import com.hamp.vid.domain.SponsorCategory
+import com.hamp.vid.domain.SponsorSegment
+import com.hamp.vid.domain.SponsorSkipBehavior
+import com.hamp.vid.domain.SponsorSkipUndoState
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -112,6 +120,12 @@ data class PlayerUiState(
     val defaultOrientation: DefaultScreenOrientation = DefaultScreenOrientation.AUTO,
     val autoFullscreenEnabled: Boolean = false,
     val showRelatedContent: Boolean = true,
+    val sponsorBlockEnabled: Boolean = false,
+    val sponsorBlockBehavior: SponsorSkipBehavior = SponsorSkipBehavior.AUTO_SKIP,
+    val sponsorBlockCategories: Set<SponsorCategory> = SponsorCategory.defaultCategories,
+    val sponsorSegments: List<SponsorSegment> = emptyList(),
+    val activeSponsorSegment: SponsorSegment? = null,
+    val sponsorSkipUndo: SponsorSkipUndoState? = null,
     val loopQueue: Boolean = false,
     val playedSessionVideoIds: Set<String> = emptySet(),
     val playbackSessionNonce: Int = 0,
@@ -199,7 +213,8 @@ class PlayerViewModel(
     private val initialQueueIndex: Int = 0,
     private val queueOfflineDownloads: Boolean = false,
     private val playbackPreferences: PlaybackPreferences = InMemoryPlaybackPreferences(),
-    private val subscriptionBadgeTracker: SubscriptionBadgeTracker? = null
+    private val subscriptionBadgeTracker: SubscriptionBadgeTracker? = null,
+    private val sponsorBlockApi: SponsorBlockApi = SponsorBlockClient.shared
 ) : ViewModel() {
 
     companion object {
@@ -291,6 +306,9 @@ class PlayerViewModel(
             defaultOrientation = playbackPreferences.defaultOrientation.value,
             autoFullscreenEnabled = playbackPreferences.autoFullscreen.value,
             showRelatedContent = playbackPreferences.showRelatedContent.value,
+            sponsorBlockEnabled = playbackPreferences.sponsorBlockEnabled.value,
+            sponsorBlockBehavior = playbackPreferences.sponsorBlockBehavior.value,
+            sponsorBlockCategories = playbackPreferences.sponsorBlockCategories.value,
             playedSessionVideoIds = setOf(videoId)
         )
     )
@@ -325,6 +343,10 @@ class PlayerViewModel(
     private var captionJob: Job? = null
     private var historyLookupJob: Job? = null
     private var offlineExtrasJob: Job? = null
+    private var sponsorBlockJob: Job? = null
+    private val skippedSponsorUuids = HashSet<String>()
+    private val dismissedSponsorUuids = HashSet<String>()
+    private var sponsorUndoToken = 0
     private var offlineCaptionCuesByTrackId: Map<String, List<CaptionCue>> = emptyMap()
     private var lastExpiryRecoveryAt = 0L
     private var lastHistorySavedPositionMs = -1L
@@ -502,6 +524,49 @@ class PlayerViewModel(
                         showRelatedContent = show,
                         relatedLoading = if (show) cur.relatedLoading else false
                     )
+                }
+            }
+        }
+        viewModelScope.launch {
+            playbackPreferences.sponsorBlockEnabled.collect { enabled ->
+                _uiState.update { cur ->
+                    if (!enabled) {
+                        cur.copy(
+                            sponsorBlockEnabled = false,
+                            sponsorSegments = emptyList(),
+                            activeSponsorSegment = null,
+                            sponsorSkipUndo = null
+                        )
+                    } else {
+                        cur.copy(sponsorBlockEnabled = true)
+                    }
+                }
+                if (!enabled) {
+                    sponsorBlockJob?.cancel()
+                } else if (!activeOfflineOnly) {
+                    loadSponsorSegments(activeVideoId)
+                }
+            }
+        }
+        viewModelScope.launch {
+            playbackPreferences.sponsorBlockBehavior.collect { behavior ->
+                _uiState.update { cur ->
+                    if (cur.sponsorBlockBehavior == behavior) cur
+                    else cur.copy(sponsorBlockBehavior = behavior)
+                }
+            }
+        }
+        viewModelScope.launch {
+            playbackPreferences.sponsorBlockCategories.collect { categories ->
+                val changed = _uiState.value.sponsorBlockCategories != categories
+                _uiState.update { cur ->
+                    cur.copy(
+                        sponsorBlockCategories = categories,
+                        activeSponsorSegment = cur.activeSponsorSegment?.takeIf { it.category in categories }
+                    )
+                }
+                if (changed && playbackPreferences.sponsorBlockEnabled.value && !activeOfflineOnly) {
+                    loadSponsorSegments(activeVideoId)
                 }
             }
         }
@@ -902,6 +967,9 @@ class PlayerViewModel(
         commentsLoadMoreJob?.cancel()
         watchNextJob?.cancel()
         captionJob?.cancel()
+        sponsorBlockJob?.cancel()
+        skippedSponsorUuids.clear()
+        dismissedSponsorUuids.clear()
 
         val targetId = cur.videoId
         activeVideoId = targetId
@@ -947,6 +1015,9 @@ class PlayerViewModel(
                 captionError = null,
                 audioTracks = emptyList(),
                 selectedAudioTrackId = null,
+                sponsorSegments = emptyList(),
+                activeSponsorSegment = null,
+                sponsorSkipUndo = null,
                 relatedVideos = emptyList(),
                 relatedLoading = playbackPreferences.showRelatedContent.value,
                 relatedError = null,
@@ -987,6 +1058,9 @@ class PlayerViewModel(
         watchNextJob?.cancel()
         captionJob?.cancel()
         offlineExtrasJob?.cancel()
+        sponsorBlockJob?.cancel()
+        skippedSponsorUuids.clear()
+        dismissedSponsorUuids.clear()
         offlineCaptionCuesByTrackId = emptyMap()
 
         val targetId = target.videoId
@@ -1048,6 +1122,9 @@ class PlayerViewModel(
                 captionError = null,
                 audioTracks = emptyList(),
                 selectedAudioTrackId = null,
+                sponsorSegments = emptyList(),
+                activeSponsorSegment = null,
+                sponsorSkipUndo = null,
                 relatedVideos = emptyList(),
                 relatedLoading = !nextOfflineOnly && playbackPreferences.showRelatedContent.value,
                 relatedError = null,
@@ -2318,6 +2395,18 @@ class PlayerViewModel(
             if (details.channelId.isNotBlank()) {
                 subscriptionBadgeTracker?.markVideoWatched(details.channelId, targetVideoId)
             }
+            if (details.livestream) {
+                sponsorBlockJob?.cancel()
+                _uiState.update { cur ->
+                    if (cur.videoId != targetVideoId) cur else cur.copy(
+                        sponsorSegments = emptyList(),
+                        activeSponsorSegment = null,
+                        sponsorSkipUndo = null
+                    )
+                }
+            } else if (!activeOfflineOnly && playbackPreferences.sponsorBlockEnabled.value) {
+                loadSponsorSegments(targetVideoId)
+            }
             libraryRepository.recordHistory(
                 targetVideoId,
                 LocalVideoMetadata(details.title, details.channel, details.thumbnail),
@@ -2451,6 +2540,131 @@ class PlayerViewModel(
                         )
                     }
                 }
+        }
+    }
+
+    private fun loadSponsorSegments(targetVideoId: String) {
+        sponsorBlockJob?.cancel()
+        if (activeOfflineOnly || !playbackPreferences.sponsorBlockEnabled.value) return
+        if (!Regex("^[\\w-]{6,20}$").matches(targetVideoId)) return
+        if (_uiState.value.details?.livestream == true) return
+        val categories = playbackPreferences.sponsorBlockCategories.value
+        if (categories.isEmpty()) {
+            _uiState.update { cur ->
+                if (cur.videoId != targetVideoId) cur else cur.copy(
+                    sponsorSegments = emptyList(),
+                    activeSponsorSegment = null
+                )
+            }
+            return
+        }
+        sponsorBlockJob = viewModelScope.launch {
+            try {
+                val segments = sponsorBlockApi.fetchSegments(targetVideoId, categories)
+                if (targetVideoId != activeVideoId || !playbackPreferences.sponsorBlockEnabled.value) return@launch
+                _uiState.update { cur ->
+                    if (cur.videoId != targetVideoId) cur else cur.copy(
+                        sponsorSegments = segments,
+                        activeSponsorSegment = cur.activeSponsorSegment
+                            ?.takeIf { active -> segments.any { it.uuid == active.uuid } && active.category in cur.sponsorBlockCategories }
+                    )
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Throwable) {
+                // SponsorBlock is optional; ignore transient lookup failures silently.
+            }
+        }
+    }
+
+    fun onPlaybackPositionForSponsorBlock(
+        positionMs: Long,
+        durationMs: Long,
+        isScrubbing: Boolean
+    ): Long? {
+        val cur = _uiState.value
+        if (!cur.sponsorBlockEnabled ||
+            cur.sponsorSegments.isEmpty() ||
+            cur.details?.livestream == true ||
+            cur.sponsorBlockBehavior == SponsorSkipBehavior.MARKERS_ONLY
+        ) {
+            if (cur.activeSponsorSegment != null) {
+                _uiState.update { it.copy(activeSponsorSegment = null) }
+            }
+            return null
+        }
+        val active = SponsorBlockLogic.activeSegmentAt(
+            segments = cur.sponsorSegments,
+            positionMs = positionMs,
+            enabledCategories = cur.sponsorBlockCategories,
+            dismissedUuids = dismissedSponsorUuids
+        )
+        if (active == null) {
+            if (cur.activeSponsorSegment != null) {
+                _uiState.update { it.copy(activeSponsorSegment = null) }
+            }
+            return null
+        }
+        if (SponsorBlockLogic.shouldAutoSkip(active, cur.sponsorBlockBehavior, isScrubbing, skippedSponsorUuids)) {
+            skippedSponsorUuids.add(active.uuid)
+            val targetMs = SponsorBlockLogic.skipTargetPositionMs(active, durationMs)
+            val nextToken = ++sponsorUndoToken
+            _uiState.update {
+                it.copy(
+                    activeSponsorSegment = null,
+                    sponsorSkipUndo = SponsorSkipUndoState(
+                        segment = active,
+                        resumePositionMs = positionMs.coerceAtLeast(0L),
+                        token = nextToken
+                    )
+                )
+            }
+            return targetMs
+        }
+        if (cur.sponsorBlockBehavior == SponsorSkipBehavior.MANUAL && active.uuid !in skippedSponsorUuids) {
+            if (cur.activeSponsorSegment?.uuid != active.uuid) {
+                _uiState.update { it.copy(activeSponsorSegment = active) }
+            }
+        } else if (cur.activeSponsorSegment != null) {
+            _uiState.update { it.copy(activeSponsorSegment = null) }
+        }
+        return null
+    }
+
+    fun skipActiveSponsorSegment(currentPosMs: Long, durationMs: Long): Long? {
+        val active = _uiState.value.activeSponsorSegment ?: return null
+        skippedSponsorUuids.add(active.uuid)
+        val targetMs = SponsorBlockLogic.skipTargetPositionMs(active, durationMs)
+        val nextToken = ++sponsorUndoToken
+        _uiState.update {
+            it.copy(
+                activeSponsorSegment = null,
+                sponsorSkipUndo = SponsorSkipUndoState(
+                    segment = active,
+                    resumePositionMs = currentPosMs.coerceAtLeast(0L),
+                    token = nextToken
+                )
+            )
+        }
+        return targetMs
+    }
+
+    fun undoLastSponsorSkip(): Long? {
+        val undo = _uiState.value.sponsorSkipUndo ?: return null
+        dismissedSponsorUuids.add(undo.segment.uuid)
+        skippedSponsorUuids.add(undo.segment.uuid)
+        _uiState.update {
+            it.copy(
+                activeSponsorSegment = null,
+                sponsorSkipUndo = null
+            )
+        }
+        return undo.resumePositionMs
+    }
+
+    fun dismissSponsorSkipUndo() {
+        if (_uiState.value.sponsorSkipUndo != null) {
+            _uiState.update { it.copy(sponsorSkipUndo = null) }
         }
     }
 }

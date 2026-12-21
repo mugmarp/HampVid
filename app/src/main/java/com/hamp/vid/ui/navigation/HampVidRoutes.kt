@@ -42,6 +42,9 @@ data object SettingsAboutRoute
 data object SettingsAppearanceRoute
 
 @Serializable
+data object SettingsSponsorBlockRoute
+
+@Serializable
 data class PlayerRoute(
     val videoId: String,
     val title: String? = null,

@@ -24,6 +24,8 @@ import com.hamp.vid.data.db.LocalBackupCodec
 import com.hamp.vid.data.db.PlaylistModel
 import com.hamp.vid.data.db.SubscriptionEntity
 import com.hamp.vid.data.download.DownloadRepository
+import com.hamp.vid.domain.SponsorCategory
+import com.hamp.vid.domain.SponsorSkipBehavior
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -71,6 +73,9 @@ class ProfileSettingsViewModel(
     val showSearchSuggestions: StateFlow<Boolean> = playbackPreferences.showSearchSuggestions
     val showRelatedContent: StateFlow<Boolean> = playbackPreferences.showRelatedContent
     val showSubscriptionBadges: StateFlow<Boolean> = playbackPreferences.showSubscriptionBadges
+    val sponsorBlockEnabled: StateFlow<Boolean> = playbackPreferences.sponsorBlockEnabled
+    val sponsorBlockBehavior: StateFlow<SponsorSkipBehavior> = playbackPreferences.sponsorBlockBehavior
+    val sponsorBlockCategories: StateFlow<Set<SponsorCategory>> = playbackPreferences.sponsorBlockCategories
     val subscriptionStatuses: StateFlow<Map<String, SubscriptionChannelStatus>> = subscriptionBadgeTracker.statuses
 
     private val _checkingSubscriptionUpdates = MutableStateFlow(false)
@@ -164,6 +169,18 @@ class ProfileSettingsViewModel(
 
     fun setShowSubscriptionBadges(enabled: Boolean) {
         playbackPreferences.setShowSubscriptionBadges(enabled)
+    }
+
+    fun setSponsorBlockEnabled(enabled: Boolean) {
+        playbackPreferences.setSponsorBlockEnabled(enabled)
+    }
+
+    fun setSponsorBlockBehavior(behavior: SponsorSkipBehavior) {
+        playbackPreferences.setSponsorBlockBehavior(behavior)
+    }
+
+    fun setSponsorBlockCategoryEnabled(category: SponsorCategory, enabled: Boolean) {
+        playbackPreferences.setSponsorBlockCategoryEnabled(category, enabled)
     }
 
     fun markChannelSeen(channelId: String) {

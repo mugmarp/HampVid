@@ -25,6 +25,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.outlined.AccountCircle
+import androidx.compose.material.icons.outlined.FastForward
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.Palette
 import androidx.compose.material.icons.outlined.PeopleOutline
@@ -67,6 +68,7 @@ fun SettingsScreen(
     onOpenSubscriptions: () -> Unit,
     onOpenAbout: () -> Unit,
     onOpenAppearance: () -> Unit = {},
+    onOpenSponsorBlock: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val authState by viewModel.authState.collectAsStateWithLifecycle()
@@ -84,9 +86,17 @@ fun SettingsScreen(
     val autoFullscreen by viewModel.autoFullscreen.collectAsStateWithLifecycle()
     val showSubscriptionBadges by viewModel.showSubscriptionBadges.collectAsStateWithLifecycle()
     val subscriptionStatuses by viewModel.subscriptionStatuses.collectAsStateWithLifecycle()
+    val sponsorBlockEnabled by viewModel.sponsorBlockEnabled.collectAsStateWithLifecycle()
+    val sponsorBlockBehavior by viewModel.sponsorBlockBehavior.collectAsStateWithLifecycle()
+    val sponsorBlockCategories by viewModel.sponsorBlockCategories.collectAsStateWithLifecycle()
     val unreadSubCount = if (showSubscriptionBadges) {
         subscriptions.count { subscriptionStatuses[it.channelId]?.hasNewVideo == true }
     } else 0
+    val sponsorBlockSummary = if (!sponsorBlockEnabled) {
+        "Off"
+    } else {
+        "${sponsorBlockBehavior.label} · ${sponsorBlockCategories.size} ${if (sponsorBlockCategories.size == 1) "category" else "categories"}"
+    }
 
     val accountSummary = when {
         authState.hasYouTubeScope -> authState.email ?: "YouTube synced"
@@ -169,6 +179,14 @@ fun SettingsScreen(
                     detail = themeMode.label,
                     onClick = onOpenAppearance,
                     testTag = "settings_category_appearance"
+                )
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant, thickness = 0.5.dp)
+                SettingsRow(
+                    icon = Icons.Outlined.FastForward,
+                    label = stringResource(R.string.settings_sponsorblock_title),
+                    detail = sponsorBlockSummary,
+                    onClick = onOpenSponsorBlock,
+                    testTag = "settings_category_sponsorblock"
                 )
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant, thickness = 0.5.dp)
                 SettingsRow(
