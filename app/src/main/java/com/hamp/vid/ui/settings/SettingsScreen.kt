@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -92,10 +93,10 @@ fun SettingsScreen(
     val unreadSubCount = if (showSubscriptionBadges) {
         subscriptions.count { subscriptionStatuses[it.channelId]?.hasNewVideo == true }
     } else 0
-    val sponsorBlockSummary = if (!sponsorBlockEnabled) {
-        "Off"
-    } else {
-        "${sponsorBlockBehavior.label} · ${sponsorBlockCategories.size} ${if (sponsorBlockCategories.size == 1) "category" else "categories"}"
+    val sponsorBlockSummary = when {
+        !sponsorBlockEnabled -> "Off"
+        sponsorBlockCategories.isEmpty() -> "${sponsorBlockBehavior.label} · No categories selected"
+        else -> "${sponsorBlockBehavior.label} · ${sponsorBlockCategories.size} ${if (sponsorBlockCategories.size == 1) "category" else "categories"}"
     }
 
     val accountSummary = when {
@@ -384,7 +385,12 @@ internal fun SettingsToggleRow(
         modifier = Modifier
             .fillMaxWidth()
             .heightIn(min = 56.dp)
-            .clickable(role = Role.Switch) { onCheckedChange(!checked) }
+            .toggleable(
+                value = checked,
+                role = Role.Switch,
+                onValueChange = onCheckedChange
+            )
+            .testTag(testTag)
             .padding(horizontal = 14.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(14.dp)
@@ -420,8 +426,7 @@ internal fun SettingsToggleRow(
         }
         Switch(
             checked = checked,
-            onCheckedChange = onCheckedChange,
-            modifier = Modifier.testTag(testTag)
+            onCheckedChange = null
         )
     }
 }

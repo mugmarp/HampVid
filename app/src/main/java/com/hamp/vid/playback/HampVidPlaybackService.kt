@@ -211,6 +211,8 @@ object HampVidPlaybackHost {
     private var pendingPostSeekTargetMs: Long = -1L
     private var pendingPostSeekUntilMs: Long = 0L
     private var wasPlayingBeforeLiveScrub: Boolean? = null
+    @Volatile
+    private var isUserScrubbing: Boolean = false
     private val _activeVideoIdFlow = MutableStateFlow<String?>(null)
     val activeVideoIdFlow: StateFlow<String?> = _activeVideoIdFlow.asStateFlow()
 
@@ -670,6 +672,15 @@ object HampVidPlaybackHost {
                 if (dur > 0L && !player.isCurrentMediaItemLive) {
                     boundViewModel?.recordProgress(pos, dur)
                     boundViewModel?.maybePrefetchNext(pos, dur)
+                    val sponsorTarget = boundViewModel?.onPlaybackPositionForSponsorBlock(
+                        positionMs = pos,
+                        durationMs = dur,
+                        isScrubbing = isUserScrubbing,
+                        isPlaying = true
+                    )
+                    if (sponsorTarget != null) {
+                        performUserSeek(sponsorTarget, fastKeyFrame = false)
+                    }
                 }
                 refreshCachedRangesAsync(force = false)
                 delay(250L)
@@ -831,6 +842,7 @@ object HampVidPlaybackHost {
                     pendingPostSeekTargetMs = -1L
                     pendingPostSeekUntilMs = 0L
                     wasPlayingBeforeLiveScrub = null
+                    isUserScrubbing = false
                     stopStallWatchdog()
                     val snapshotPos = viewModel.savedPositionMs
                     pendingRestorePositionMs = snapshotPos
@@ -1096,6 +1108,7 @@ object HampVidPlaybackHost {
     }
 
     fun beginUserScrub(pauseForLivePreview: Boolean = false) {
+        isUserScrubbing = true
         seekGraceUntilMs = SystemClock.elapsedRealtime() + 12_000L
         val player = exoPlayer ?: return
         player.setSeekParameters(SeekParameters.CLOSEST_SYNC)
@@ -1121,6 +1134,7 @@ object HampVidPlaybackHost {
     }
 
     fun finishUserScrub(targetPositionMs: Long) {
+        isUserScrubbing = false
         val resumePlay = wasPlayingBeforeLiveScrub
         wasPlayingBeforeLiveScrub = null
         exoPlayer?.setSeekParameters(SeekParameters.DEFAULT)

@@ -1391,9 +1391,22 @@ internal fun BoxScope.PlayerControlsLayer(
     }
 
     // Watch-history Auto-Resume notice pill ("Resumed from MM:SS · Start over") positioned safely without collision
+    val activeSponsor = state.activeSponsorSegment
+    val skipUndo = state.sponsorSkipUndo
+    val showingSponsorSkip = activeSponsor != null && skipUndo == null && showNativeVideo && !showingAutoAdvance && !isScrubActive && !isLive
+    val showingSponsorUndo = skipUndo != null && showNativeVideo && !showingAutoAdvance && !isScrubActive
+    val showingSponsorOverlay = showingSponsorSkip || showingSponsorUndo
+    val sponsorBottomPad = when {
+        props.showControls && props.captionText.isNotBlank() -> measuredBottomBarDp.coerceAtLeast(72.dp) + 54.dp
+        props.showControls -> measuredBottomBarDp.coerceAtLeast(72.dp) + 10.dp
+        props.captionText.isNotBlank() -> 56.dp
+        else -> 16.dp
+    }
+
     val resumedMs = state.historyResumedFromMs
     AnimatedVisibility(
         visible = resumedMs != null && showNativeVideo && !showingAutoAdvance && !isScrubActive &&
+            !showingSponsorOverlay &&
             !(isCompactHeight && props.showControls && props.toastHud != null),
         enter = fadeIn(tween(180)),
         exit = fadeOut(tween(220)),
@@ -1453,10 +1466,9 @@ internal fun BoxScope.PlayerControlsLayer(
         }
     }
 
-    // Floating SponsorBlock Skip pill (MANUAL mode) anchored cleanly above the bottom bar
-    val activeSponsor = state.activeSponsorSegment
+    // Floating SponsorBlock Skip pill (MANUAL mode) anchored cleanly above the bottom bar & captions
     AnimatedVisibility(
-        visible = activeSponsor != null && showNativeVideo && !showingAutoAdvance && !isScrubActive && !isLive,
+        visible = showingSponsorSkip,
         enter = fadeIn(tween(150)),
         exit = fadeOut(tween(180)),
         modifier = Modifier
@@ -1464,11 +1476,7 @@ internal fun BoxScope.PlayerControlsLayer(
             .then(controlsCutoutPadding)
             .padding(
                 end = 12.dp,
-                bottom = if (props.showControls) {
-                    measuredBottomBarDp.coerceAtLeast(72.dp) + 10.dp
-                } else {
-                    16.dp
-                }
+                bottom = sponsorBottomPad
             )
     ) {
         activeSponsor?.let { segment ->
@@ -1514,10 +1522,9 @@ internal fun BoxScope.PlayerControlsLayer(
         }
     }
 
-    // Floating SponsorBlock Undo toast after auto/manual skip
-    val skipUndo = state.sponsorSkipUndo
+    // Floating SponsorBlock Undo toast after auto/manual skip (takes priority over Skip pill)
     AnimatedVisibility(
-        visible = skipUndo != null && showNativeVideo && !showingAutoAdvance && !isScrubActive,
+        visible = showingSponsorUndo,
         enter = fadeIn(tween(150)),
         exit = fadeOut(tween(220)),
         modifier = Modifier
@@ -1526,11 +1533,7 @@ internal fun BoxScope.PlayerControlsLayer(
             .padding(
                 start = 12.dp,
                 end = 12.dp,
-                bottom = if (props.showControls) {
-                    measuredBottomBarDp.coerceAtLeast(72.dp) + 10.dp
-                } else {
-                    16.dp
-                }
+                bottom = sponsorBottomPad
             )
     ) {
         skipUndo?.let { undo ->
@@ -1808,20 +1811,29 @@ private fun PlayerSeekBar(
                 )
             }
 
-            // SponsorBlock segment markers along the seek bar
+            // SponsorBlock segment markers along the seek bar (with dark backing outline for bright colors)
             if (durationMs > 0L && sponsorSegments.isNotEmpty() && sponsorCategories.isNotEmpty()) {
                 val safeDur = durationMs.toFloat()
+                val outlinePad = 1.dp.toPx()
                 sponsorSegments.forEach { seg ->
                     if (seg.category in sponsorCategories && seg.endMs > seg.startMs) {
                         val s = (seg.startMs.toFloat() / safeDur).coerceIn(0f, 1f)
                         val e = (seg.endMs.toFloat() / safeDur).coerceIn(s, 1f)
-                        val segW = ((e - s) * trackWidth).coerceAtLeast(2.dp.toPx())
-                        val maxW = (trackStart + trackWidth) - (trackStart + s * trackWidth)
+                        val left = trackStart + s * trackWidth
+                        val segW = ((e - s) * trackWidth).coerceAtLeast(2.5.dp.toPx())
+                        val maxW = (trackStart + trackWidth) - left
                         if (maxW > 0f) {
+                            val clampedW = segW.coerceAtMost(maxW)
                             drawRoundRect(
-                                color = Color(seg.category.colorHex).copy(alpha = 0.85f),
-                                topLeft = Offset(trackStart + s * trackWidth, topY - 0.5f),
-                                size = Size(segW.coerceAtMost(maxW), trackHeight + 1f),
+                                color = Color.Black.copy(alpha = 0.6f),
+                                topLeft = Offset((left - outlinePad).coerceAtLeast(trackStart), topY - outlinePad),
+                                size = Size((clampedW + outlinePad * 2f).coerceAtMost((trackStart + trackWidth) - (left - outlinePad).coerceAtLeast(trackStart)), trackHeight + outlinePad * 2f),
+                                cornerRadius = corner
+                            )
+                            drawRoundRect(
+                                color = Color(seg.category.colorHex).copy(alpha = 0.92f),
+                                topLeft = Offset(left, topY - 0.5f),
+                                size = Size(clampedW, trackHeight + 1f),
                                 cornerRadius = corner
                             )
                         }

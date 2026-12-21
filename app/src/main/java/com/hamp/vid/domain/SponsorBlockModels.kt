@@ -65,7 +65,15 @@ data class SponsorSegment(
 data class SponsorSkipUndoState(
     val segment: SponsorSegment,
     val resumePositionMs: Long,
-    val token: Int
+    val token: Int,
+    val skippedUuids: Set<String> = setOf(segment.uuid)
+)
+
+data class SponsorSkipCluster(
+    val primarySegment: SponsorSegment,
+    val uuids: Set<String>,
+    val startMs: Long,
+    val endMs: Long
 )
 
 object SponsorBlockLogic {
@@ -109,13 +117,68 @@ object SponsorBlockLogic {
             .minByOrNull { it.startMs }
     }
 
+    /**
+     * Chains overlapping or contiguous enabled segments starting from [seed] so a single
+     * skip jumps past the entire cluster and Undo restores the user's true pre-skip position.
+     */
+    fun resolveSkipCluster(
+        segments: List<SponsorSegment>,
+        seed: SponsorSegment,
+        enabledCategories: Set<SponsorCategory>,
+        dismissedUuids: Set<String> = emptySet(),
+        durationMs: Long = 0L
+    ): SponsorSkipCluster {
+        val eligible = segments
+            .asSequence()
+            .filter { it.category in enabledCategories }
+            .filter { it.uuid !in dismissedUuids }
+            .filter { it.endMs - it.startMs >= 500L }
+            .sortedBy { it.startMs }
+            .toList()
+
+        val mergedUuids = linkedSetOf(seed.uuid)
+        var clusterStart = seed.startMs
+        var clusterEnd = seed.endMs
+        var expanded = true
+        while (expanded) {
+            expanded = false
+            for (seg in eligible) {
+                if (seg.uuid in mergedUuids) continue
+                if (seg.startMs <= clusterEnd && seg.endMs >= clusterStart) {
+                    mergedUuids.add(seg.uuid)
+                    if (seg.endMs > clusterEnd) {
+                        clusterEnd = seg.endMs
+                        expanded = true
+                    }
+                    if (seg.startMs < clusterStart) {
+                        clusterStart = seg.startMs
+                        expanded = true
+                    }
+                }
+            }
+        }
+        val clampedEnd = if (durationMs > 0L) {
+            clusterEnd.coerceIn(0L, (durationMs - 200L).coerceAtLeast(0L))
+        } else {
+            clusterEnd.coerceAtLeast(0L)
+        }
+        return SponsorSkipCluster(
+            primarySegment = seed,
+            uuids = mergedUuids,
+            startMs = clusterStart,
+            endMs = clampedEnd
+        )
+    }
+
     fun shouldAutoSkip(
         segment: SponsorSegment,
         behavior: SponsorSkipBehavior,
         isScrubbing: Boolean,
-        alreadySkippedUuids: Set<String>
+        alreadySkippedUuids: Set<String>,
+        isPlaying: Boolean = true
     ): Boolean =
         behavior == SponsorSkipBehavior.AUTO_SKIP &&
+            isPlaying &&
             !isScrubbing &&
             segment.uuid !in alreadySkippedUuids
 

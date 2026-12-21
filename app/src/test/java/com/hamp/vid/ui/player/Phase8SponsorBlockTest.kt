@@ -42,6 +42,7 @@ import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
 import okhttp3.OkHttpClient
+import okhttp3.ResponseBody.Companion.toResponseBody
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -163,7 +164,8 @@ class Phase8SponsorBlockTest {
         assertNull(SponsorBlockLogic.activeSegmentAt(listOf(seg), 12_000L, cats, setOf("s1")))
         assertNull(SponsorBlockLogic.activeSegmentAt(listOf(seg), 12_000L, setOf(SponsorCategory.INTRO)))
 
-        assertTrue(SponsorBlockLogic.shouldAutoSkip(seg, SponsorSkipBehavior.AUTO_SKIP, false, emptySet()))
+        assertTrue(SponsorBlockLogic.shouldAutoSkip(seg, SponsorSkipBehavior.AUTO_SKIP, false, emptySet(), isPlaying = true))
+        assertFalse(SponsorBlockLogic.shouldAutoSkip(seg, SponsorSkipBehavior.AUTO_SKIP, false, emptySet(), isPlaying = false))
         assertFalse(SponsorBlockLogic.shouldAutoSkip(seg, SponsorSkipBehavior.AUTO_SKIP, true, emptySet()))
         assertFalse(SponsorBlockLogic.shouldAutoSkip(seg, SponsorSkipBehavior.AUTO_SKIP, false, setOf("s1")))
         assertFalse(SponsorBlockLogic.shouldAutoSkip(seg, SponsorSkipBehavior.MANUAL, false, emptySet()))
@@ -171,6 +173,76 @@ class Phase8SponsorBlockTest {
 
         assertEquals(20_000L, SponsorBlockLogic.skipTargetPositionMs(seg, 60_000L))
         assertEquals(19_800L, SponsorBlockLogic.skipTargetPositionMs(seg, 20_000L))
+    }
+
+    @Test
+    fun resolveSkipCluster_mergesOverlappingAndContiguousEnabledSegments() {
+        val segA = SponsorSegment("a", SponsorCategory.SPONSOR, 10_000L, 30_000L)
+        val segB = SponsorSegment("b", SponsorCategory.SELF_PROMO, 15_000L, 40_000L)
+        val segC = SponsorSegment("c", SponsorCategory.INTERACTION, 40_000L, 45_000L)
+        val segDisabled = SponsorSegment("d", SponsorCategory.INTRO, 44_000L, 55_000L)
+        val segLater = SponsorSegment("e", SponsorCategory.SPONSOR, 60_000L, 70_000L)
+
+        val cluster = SponsorBlockLogic.resolveSkipCluster(
+            segments = listOf(segA, segB, segC, segDisabled, segLater),
+            seed = segA,
+            enabledCategories = SponsorCategory.defaultCategories,
+            durationMs = 120_000L
+        )
+
+        assertEquals(setOf("a", "b", "c"), cluster.uuids)
+        assertEquals(10_000L, cluster.startMs)
+        assertEquals(45_000L, cluster.endMs)
+    }
+
+    @Test
+    fun sponsorBlockClient_doesNotCacheTransientErrorsAndReusesSupersetCache() = runTest {
+        var callCount = 0
+        var respondCode = 503
+        val videoId = "abcDEF12345"
+        val body200 = """
+            [
+              {
+                "videoID": "$videoId",
+                "segments": [
+                  { "UUID": "u1", "category": "sponsor", "actionType": "skip", "segment": [10.0, 20.0] },
+                  { "UUID": "u2", "category": "selfpromo", "actionType": "skip", "segment": [30.0, 40.0] }
+                ]
+              }
+            ]
+        """.trimIndent()
+        val okHttp = OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                callCount++
+                val body = if (respondCode == 200) body200 else "error"
+                okhttp3.Response.Builder()
+                    .request(chain.request())
+                    .protocol(okhttp3.Protocol.HTTP_1_1)
+                    .code(respondCode)
+                    .message(if (respondCode == 200) "OK" else "Service Unavailable")
+                    .body(body.toResponseBody(null))
+                    .build()
+            }
+            .build()
+
+        val client = SponsorBlockClient(okHttp)
+        val superset = setOf(SponsorCategory.SPONSOR, SponsorCategory.SELF_PROMO)
+
+        // First call returns 503 -> empty, NOT cached
+        assertTrue(client.fetchSegments(videoId, superset).isEmpty())
+        assertEquals(1, callCount)
+
+        // Second call retries and gets 200 -> cached
+        respondCode = 200
+        val fetched = client.fetchSegments(videoId, superset)
+        assertEquals(2, fetched.size)
+        assertEquals(2, callCount)
+
+        // Subset request is served from cache with ZERO additional network call
+        val subset = client.fetchSegments(videoId, setOf(SponsorCategory.SPONSOR))
+        assertEquals(1, subset.size)
+        assertEquals("u1", subset[0].uuid)
+        assertEquals(2, callCount)
     }
 
     @Test
@@ -212,7 +284,7 @@ class Phase8SponsorBlockTest {
     }
 
     @Test
-    fun playerViewModel_respectsDisabledDefaultAutoSkipUndoAndManualMode() = runTest {
+    fun playerViewModel_respectsDisabledDefaultPauseGuardClusterUndoAndManualMode() = runTest {
         val testDispatcher = StandardTestDispatcher(testScheduler)
         Dispatchers.setMain(testDispatcher)
         val context = ApplicationProvider.getApplicationContext<Context>()
@@ -221,13 +293,19 @@ class Phase8SponsorBlockTest {
             .build()
         try {
             val prefs = InMemoryPlaybackPreferences()
-            val segment = SponsorSegment(
+            val segmentA = SponsorSegment(
                 uuid = "seg-uuid-1",
                 category = SponsorCategory.SPONSOR,
                 startMs = 15_000L,
+                endMs = 30_000L
+            )
+            val segmentB = SponsorSegment(
+                uuid = "seg-uuid-overlap",
+                category = SponsorCategory.SELF_PROMO,
+                startMs = 20_000L,
                 endMs = 45_000L
             )
-            val fakeApi = FakeSponsorBlockApi(listOf(segment))
+            val fakeApi = FakeSponsorBlockApi(listOf(segmentA, segmentB))
             val libraryRepo = LibraryRepository(db.hampVidDao())
             val innerTube = InnerTubeClient()
             val ytRepo = YouTubeRepository(innerTube, AndroidBotGuardPoTokenProvider(context, innerTube.httpClient))
@@ -259,22 +337,29 @@ class Phase8SponsorBlockTest {
             prefs.setSponsorBlockEnabled(true)
             advanceUntilIdle()
             assertEquals(listOf("abcDEF12345"), fakeApi.requestedVideoIds)
-            assertEquals(listOf(segment), vm.uiState.value.sponsorSegments)
+            assertEquals(listOf(segmentA, segmentB), vm.uiState.value.sponsorSegments)
 
-            // Auto-skip fires once and populates Undo state
-            val skipTarget = vm.onPlaybackPositionForSponsorBlock(16_000L, 120_000L, isScrubbing = false)
+            // Paused inside sponsor segment -> does NOT auto-skip
+            assertNull(vm.onPlaybackPositionForSponsorBlock(16_000L, 120_000L, isScrubbing = false, isPlaying = false))
+            assertNull(vm.uiState.value.sponsorSkipUndo)
+
+            // Playing -> single cluster skip jumps past BOTH overlapping segments (45s) and saves 16s
+            val skipTarget = vm.onPlaybackPositionForSponsorBlock(16_000L, 120_000L, isScrubbing = false, isPlaying = true)
             assertEquals(45_000L, skipTarget)
             val undo = vm.uiState.value.sponsorSkipUndo
             assertNotNull(undo)
             assertEquals(16_000L, undo?.resumePositionMs)
+            assertEquals(setOf("seg-uuid-1", "seg-uuid-overlap"), undo?.skippedUuids)
 
-            // Does not re-skip the same segment
-            assertNull(vm.onPlaybackPositionForSponsorBlock(17_000L, 120_000L, isScrubbing = false))
+            // Does not re-skip either segment in the cluster
+            assertNull(vm.onPlaybackPositionForSponsorBlock(17_000L, 120_000L, isScrubbing = false, isPlaying = true))
+            assertNull(vm.onPlaybackPositionForSponsorBlock(32_000L, 120_000L, isScrubbing = false, isPlaying = true))
 
-            // Undo returns exact resume position and suppresses bounce-loop
+            // Undo returns exact resume position and suppresses bounce-loop across the full cluster
             assertEquals(16_000L, vm.undoLastSponsorSkip())
             assertNull(vm.uiState.value.sponsorSkipUndo)
-            assertNull(vm.onPlaybackPositionForSponsorBlock(16_500L, 120_000L, isScrubbing = false))
+            assertNull(vm.onPlaybackPositionForSponsorBlock(16_500L, 120_000L, isScrubbing = false, isPlaying = true))
+            assertNull(vm.onPlaybackPositionForSponsorBlock(35_000L, 120_000L, isScrubbing = false, isPlaying = true))
 
             // Switch to MANUAL on a fresh segment
             val seg2 = SponsorSegment(
@@ -283,18 +368,24 @@ class Phase8SponsorBlockTest {
                 startMs = 60_000L,
                 endMs = 80_000L
             )
-            fakeApi.segmentsToReturn = listOf(segment, seg2)
+            fakeApi.segmentsToReturn = listOf(segmentA, segmentB, seg2)
             prefs.setSponsorBlockBehavior(SponsorSkipBehavior.MANUAL)
             prefs.setSponsorBlockCategoryEnabled(SponsorCategory.INTRO, true)
             advanceUntilIdle()
 
-            assertNull(vm.onPlaybackPositionForSponsorBlock(62_000L, 120_000L, isScrubbing = false))
+            assertNull(vm.onPlaybackPositionForSponsorBlock(62_000L, 120_000L, isScrubbing = false, isPlaying = true))
             assertEquals(seg2, vm.uiState.value.activeSponsorSegment)
 
             val manualSkipTarget = vm.skipActiveSponsorSegment(62_000L, 120_000L)
             assertEquals(80_000L, manualSkipTarget)
             assertNull(vm.uiState.value.activeSponsorSegment)
             assertEquals(seg2, vm.uiState.value.sponsorSkipUndo?.segment)
+
+            // Switching to MARKERS_ONLY clears visible Undo toast immediately
+            prefs.setSponsorBlockBehavior(SponsorSkipBehavior.MARKERS_ONLY)
+            advanceUntilIdle()
+            assertNull(vm.uiState.value.sponsorSkipUndo)
+            assertNull(vm.uiState.value.activeSponsorSegment)
         } finally {
             Dispatchers.resetMain()
             db.close()

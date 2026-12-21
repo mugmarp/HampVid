@@ -30,7 +30,7 @@ class SponsorBlockClient(
 
     private data class CacheEntry(
         val expiresAtMs: Long,
-        val categoriesKey: String,
+        val fetchedCategories: Set<SponsorCategory>,
         val segments: List<SponsorSegment>
     )
 
@@ -46,12 +46,13 @@ class SponsorBlockClient(
     ): List<SponsorSegment> {
         val cleanId = videoId.trim()
         if (!VIDEO_ID_REGEX.matches(cleanId) || categories.isEmpty()) return emptyList()
-        val categoriesKey = SponsorCategory.serializeKeySet(categories)
         val now = System.currentTimeMillis()
         synchronized(cacheLock) {
             cache[cleanId]?.takeIf {
-                it.categoriesKey == categoriesKey && it.expiresAtMs > now
-            }?.let { return it.segments }
+                it.expiresAtMs > now && it.fetchedCategories.containsAll(categories)
+            }?.let { cached ->
+                return cached.segments.filter { it.category in categories }
+            }
         }
 
         val prefix = SponsorBlockLogic.hashPrefix(cleanId)
@@ -72,7 +73,7 @@ class SponsorBlockClient(
             .build()
 
         val call = httpClient.newCall(request)
-        val segments = suspendCancellableCoroutine<List<SponsorSegment>> { cont ->
+        val result: Pair<Boolean, List<SponsorSegment>> = suspendCancellableCoroutine { cont ->
             cont.invokeOnCancellation { call.cancel() }
             call.enqueue(object : Callback {
                 override fun onFailure(call: Call, e: IOException) {
@@ -82,27 +83,31 @@ class SponsorBlockClient(
                 override fun onResponse(call: Call, response: Response) {
                     response.use { res ->
                         if (res.code == 404) {
-                            if (cont.isActive) cont.resume(emptyList())
+                            if (cont.isActive) cont.resume(true to emptyList())
                             return
                         }
                         if (!res.isSuccessful) {
-                            if (cont.isActive) cont.resume(emptyList())
+                            // Do not cache transient 429 / 5xx responses as empty.
+                            if (cont.isActive) cont.resume(false to emptyList())
                             return
                         }
                         val body = res.body?.string().orEmpty()
                         val parsed = parseHashPrefixResponse(body, cleanId, categories)
-                        if (cont.isActive) cont.resume(parsed)
+                        if (cont.isActive) cont.resume(true to parsed)
                     }
                 }
             })
         }
 
-        synchronized(cacheLock) {
-            cache[cleanId] = CacheEntry(
-                expiresAtMs = System.currentTimeMillis() + CACHE_TTL_MS,
-                categoriesKey = categoriesKey,
-                segments = segments
-            )
+        val (cacheable, segments) = result
+        if (cacheable) {
+            synchronized(cacheLock) {
+                cache[cleanId] = CacheEntry(
+                    expiresAtMs = System.currentTimeMillis() + CACHE_TTL_MS,
+                    fetchedCategories = categories.toSet(),
+                    segments = segments
+                )
+            }
         }
         return segments
     }

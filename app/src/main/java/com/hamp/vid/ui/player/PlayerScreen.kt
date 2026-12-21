@@ -643,6 +643,7 @@ fun PlayerScreen(
     LaunchedEffect(
         runtime.positionMs,
         runtime.durationMs,
+        runtime.isPlaying,
         state.sponsorSegments,
         state.sponsorBlockEnabled,
         state.sponsorBlockBehavior,
@@ -654,7 +655,8 @@ fun PlayerScreen(
         val targetMs = viewModel.onPlaybackPositionForSponsorBlock(
             positionMs = runtime.positionMs,
             durationMs = runtime.durationMs,
-            isScrubbing = isScrubbing || isHorizontalGestureScrubbing
+            isScrubbing = isScrubbing || isHorizontalGestureScrubbing,
+            isPlaying = runtime.isPlaying
         )
         if (targetMs != null) {
             HampVidPlaybackHost.performUserSeek(targetMs, fastKeyFrame = false)

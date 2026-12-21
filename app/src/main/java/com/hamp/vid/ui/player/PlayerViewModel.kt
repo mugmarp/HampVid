@@ -344,6 +344,7 @@ class PlayerViewModel(
     private var historyLookupJob: Job? = null
     private var offlineExtrasJob: Job? = null
     private var sponsorBlockJob: Job? = null
+    private var sponsorBlockInitialDetailsPending: Boolean = !activeOfflineOnly
     private val skippedSponsorUuids = HashSet<String>()
     private val dismissedSponsorUuids = HashSet<String>()
     private var sponsorUndoToken = 0
@@ -528,7 +529,10 @@ class PlayerViewModel(
             }
         }
         viewModelScope.launch {
+            var isFirstEmission = true
             playbackPreferences.sponsorBlockEnabled.collect { enabled ->
+                val initial = isFirstEmission
+                isFirstEmission = false
                 _uiState.update { cur ->
                     if (!enabled) {
                         cur.copy(
@@ -543,7 +547,7 @@ class PlayerViewModel(
                 }
                 if (!enabled) {
                     sponsorBlockJob?.cancel()
-                } else if (!activeOfflineOnly) {
+                } else if (!activeOfflineOnly && !(initial && sponsorBlockInitialDetailsPending)) {
                     loadSponsorSegments(activeVideoId)
                 }
             }
@@ -551,8 +555,17 @@ class PlayerViewModel(
         viewModelScope.launch {
             playbackPreferences.sponsorBlockBehavior.collect { behavior ->
                 _uiState.update { cur ->
-                    if (cur.sponsorBlockBehavior == behavior) cur
-                    else cur.copy(sponsorBlockBehavior = behavior)
+                    if (cur.sponsorBlockBehavior == behavior) {
+                        cur
+                    } else if (behavior == SponsorSkipBehavior.MARKERS_ONLY) {
+                        cur.copy(
+                            sponsorBlockBehavior = behavior,
+                            activeSponsorSegment = null,
+                            sponsorSkipUndo = null
+                        )
+                    } else {
+                        cur.copy(sponsorBlockBehavior = behavior)
+                    }
                 }
             }
         }
@@ -968,6 +981,7 @@ class PlayerViewModel(
         watchNextJob?.cancel()
         captionJob?.cancel()
         sponsorBlockJob?.cancel()
+        sponsorBlockInitialDetailsPending = true
         skippedSponsorUuids.clear()
         dismissedSponsorUuids.clear()
 
@@ -1059,6 +1073,7 @@ class PlayerViewModel(
         captionJob?.cancel()
         offlineExtrasJob?.cancel()
         sponsorBlockJob?.cancel()
+        sponsorBlockInitialDetailsPending = target.localUri.isNullOrBlank()
         skippedSponsorUuids.clear()
         dismissedSponsorUuids.clear()
         offlineCaptionCuesByTrackId = emptyMap()
@@ -2395,6 +2410,7 @@ class PlayerViewModel(
             if (details.channelId.isNotBlank()) {
                 subscriptionBadgeTracker?.markVideoWatched(details.channelId, targetVideoId)
             }
+            sponsorBlockInitialDetailsPending = false
             if (details.livestream) {
                 sponsorBlockJob?.cancel()
                 _uiState.update { cur ->
@@ -2414,6 +2430,7 @@ class PlayerViewModel(
             )
         }.onFailure { err ->
             if (targetVideoId != activeVideoId) return@onFailure
+            sponsorBlockInitialDetailsPending = false
             val message = err.message ?: "Video details could not be loaded."
             _uiState.update {
                 it.copy(
@@ -2580,7 +2597,8 @@ class PlayerViewModel(
     fun onPlaybackPositionForSponsorBlock(
         positionMs: Long,
         durationMs: Long,
-        isScrubbing: Boolean
+        isScrubbing: Boolean,
+        isPlaying: Boolean = true
     ): Long? {
         val cur = _uiState.value
         if (!cur.sponsorBlockEnabled ||
@@ -2605,9 +2623,15 @@ class PlayerViewModel(
             }
             return null
         }
-        if (SponsorBlockLogic.shouldAutoSkip(active, cur.sponsorBlockBehavior, isScrubbing, skippedSponsorUuids)) {
-            skippedSponsorUuids.add(active.uuid)
-            val targetMs = SponsorBlockLogic.skipTargetPositionMs(active, durationMs)
+        if (SponsorBlockLogic.shouldAutoSkip(active, cur.sponsorBlockBehavior, isScrubbing, skippedSponsorUuids, isPlaying = isPlaying)) {
+            val cluster = SponsorBlockLogic.resolveSkipCluster(
+                segments = cur.sponsorSegments,
+                seed = active,
+                enabledCategories = cur.sponsorBlockCategories,
+                dismissedUuids = dismissedSponsorUuids,
+                durationMs = durationMs
+            )
+            skippedSponsorUuids.addAll(cluster.uuids)
             val nextToken = ++sponsorUndoToken
             _uiState.update {
                 it.copy(
@@ -2615,11 +2639,12 @@ class PlayerViewModel(
                     sponsorSkipUndo = SponsorSkipUndoState(
                         segment = active,
                         resumePositionMs = positionMs.coerceAtLeast(0L),
-                        token = nextToken
+                        token = nextToken,
+                        skippedUuids = cluster.uuids
                     )
                 )
             }
-            return targetMs
+            return cluster.endMs
         }
         if (cur.sponsorBlockBehavior == SponsorSkipBehavior.MANUAL && active.uuid !in skippedSponsorUuids) {
             if (cur.activeSponsorSegment?.uuid != active.uuid) {
@@ -2632,9 +2657,16 @@ class PlayerViewModel(
     }
 
     fun skipActiveSponsorSegment(currentPosMs: Long, durationMs: Long): Long? {
-        val active = _uiState.value.activeSponsorSegment ?: return null
-        skippedSponsorUuids.add(active.uuid)
-        val targetMs = SponsorBlockLogic.skipTargetPositionMs(active, durationMs)
+        val cur = _uiState.value
+        val active = cur.activeSponsorSegment ?: return null
+        val cluster = SponsorBlockLogic.resolveSkipCluster(
+            segments = cur.sponsorSegments,
+            seed = active,
+            enabledCategories = cur.sponsorBlockCategories,
+            dismissedUuids = dismissedSponsorUuids,
+            durationMs = durationMs
+        )
+        skippedSponsorUuids.addAll(cluster.uuids)
         val nextToken = ++sponsorUndoToken
         _uiState.update {
             it.copy(
@@ -2642,17 +2674,18 @@ class PlayerViewModel(
                 sponsorSkipUndo = SponsorSkipUndoState(
                     segment = active,
                     resumePositionMs = currentPosMs.coerceAtLeast(0L),
-                    token = nextToken
+                    token = nextToken,
+                    skippedUuids = cluster.uuids
                 )
             )
         }
-        return targetMs
+        return cluster.endMs
     }
 
     fun undoLastSponsorSkip(): Long? {
         val undo = _uiState.value.sponsorSkipUndo ?: return null
-        dismissedSponsorUuids.add(undo.segment.uuid)
-        skippedSponsorUuids.add(undo.segment.uuid)
+        dismissedSponsorUuids.addAll(undo.skippedUuids)
+        skippedSponsorUuids.addAll(undo.skippedUuids)
         _uiState.update {
             it.copy(
                 activeSponsorSegment = null,
