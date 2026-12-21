@@ -1,5 +1,6 @@
 package com.hamp.vid.data.innertube
 
+import android.util.Log
 import com.hamp.vid.data.captions.CaptionsService
 import com.hamp.vid.domain.ContentType
 import com.hamp.vid.domain.DownloadFormat
@@ -21,7 +22,78 @@ import org.json.JSONObject
 
 object PlayerExtractor {
 
+    private const val TAG = "PlayerExtractor"
     private val VIDEO_ID_REGEX = Regex("""^[\w-]{6,20}$""")
+
+    data class SabrOnlyDiagnostic(
+        val detectionCount: Int = 0,
+        val clients: Set<String> = emptySet(),
+        val lastClient: String? = null,
+        val lastHasUstreamerConfig: Boolean = false
+    )
+
+    private val sabrOnlyLock = Any()
+    private var sabrOnlyCount: Int = 0
+    private val sabrOnlyClients: LinkedHashSet<String> = linkedSetOf()
+    private var sabrOnlyLastClient: String? = null
+    private var sabrOnlyLastHasUstreamerConfig: Boolean = false
+
+    fun sabrOnlyDiagnostic(): SabrOnlyDiagnostic = synchronized(sabrOnlyLock) {
+        SabrOnlyDiagnostic(
+            detectionCount = sabrOnlyCount,
+            clients = sabrOnlyClients.toSet(),
+            lastClient = sabrOnlyLastClient,
+            lastHasUstreamerConfig = sabrOnlyLastHasUstreamerConfig
+        )
+    }
+
+    internal fun resetSabrOnlyDiagnostic() = synchronized(sabrOnlyLock) {
+        sabrOnlyCount = 0
+        sabrOnlyClients.clear()
+        sabrOnlyLastClient = null
+        sabrOnlyLastHasUstreamerConfig = false
+    }
+
+    internal fun isSabrOnlyStreamingData(streaming: JSONObject?): Boolean {
+        if (streaming == null) return false
+        if (streaming.optString("serverAbrStreamingUrl").isBlank()) return false
+        val hasStandardStreams = streaming.optString("hlsManifestUrl").isNotBlank() ||
+            (streaming.optJSONArray("formats")?.length() ?: 0) > 0 ||
+            (streaming.optJSONArray("adaptiveFormats")?.length() ?: 0) > 0
+        return !hasStandardStreams
+    }
+
+    internal fun hasUstreamerConfig(response: JSONObject, streaming: JSONObject?): Boolean {
+        if (!streaming?.optString("videoPlaybackUstreamerConfig").isNullOrBlank()) return true
+        return !response.optJSONObject("playerConfig")
+            ?.optJSONObject("mediaCommonConfig")
+            ?.optJSONObject("mediaUstreamerRequestConfig")
+            ?.optString("videoPlaybackUstreamerConfig")
+            .isNullOrBlank()
+    }
+
+    internal fun recordSabrOnlyDetection(
+        clientName: String,
+        hasUstreamerConfig: Boolean
+    ): SabrOnlyDiagnostic {
+        val snapshot = synchronized(sabrOnlyLock) {
+            sabrOnlyCount += 1
+            sabrOnlyClients.add(clientName)
+            sabrOnlyLastClient = clientName
+            sabrOnlyLastHasUstreamerConfig = hasUstreamerConfig
+            SabrOnlyDiagnostic(
+                detectionCount = sabrOnlyCount,
+                clients = sabrOnlyClients.toSet(),
+                lastClient = sabrOnlyLastClient,
+                lastHasUstreamerConfig = sabrOnlyLastHasUstreamerConfig
+            )
+        }
+        Log.w(
+            TAG,
+            "SABR-only streamingData detected (client=$clientName, ustreamerConfig=$hasUstreamerConfig, count=${snapshot.detectionCount})"
+        )
+        return snapshot
+    }
 
     fun classifyLiveState(response: JSONObject): LiveState {
         val details = response.optJSONObject("videoDetails")
@@ -176,6 +248,12 @@ object PlayerExtractor {
                         (streaming.optJSONArray("formats")?.length() ?: 0) > 0 ||
                         (streaming.optJSONArray("adaptiveFormats")?.length() ?: 0) > 0
                     )
+                if (!hasStreams && isSabrOnlyStreamingData(streaming)) {
+                    recordSabrOnlyDetection(
+                        clientName = clientConfig.clientName,
+                        hasUstreamerConfig = hasUstreamerConfig(res, streaming)
+                    )
+                }
                 if (status != "OK" || !hasStreams) return@postWithVisitorCascade false
 
                 val streamHeaders = buildMap {

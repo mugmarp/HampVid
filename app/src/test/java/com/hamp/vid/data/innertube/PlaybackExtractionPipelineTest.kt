@@ -924,4 +924,124 @@ class PlaybackExtractionPipelineTest {
             db.close()
         }
     }
+
+    @Test
+    fun `isSabrOnlyStreamingData and hasUstreamerConfig classify responses accurately`() {
+        val sabrOnly = JSONObject()
+            .put("serverAbrStreamingUrl", "https://rr1---sn-test.googlevideo.com/videoplayback?sabr=1")
+            .put("formats", JSONArray())
+            .put("adaptiveFormats", JSONArray())
+        assertTrue(PlayerExtractor.isSabrOnlyStreamingData(sabrOnly))
+
+        val sabrWithAdaptive = JSONObject()
+            .put("serverAbrStreamingUrl", "https://rr1---sn-test.googlevideo.com/videoplayback?sabr=1")
+            .put("adaptiveFormats", JSONArray().put(JSONObject().put("itag", 140)))
+        org.junit.Assert.assertFalse(PlayerExtractor.isSabrOnlyStreamingData(sabrWithAdaptive))
+
+        val sabrWithHls = JSONObject()
+            .put("serverAbrStreamingUrl", "https://rr1---sn-test.googlevideo.com/videoplayback?sabr=1")
+            .put("hlsManifestUrl", "https://manifest.googlevideo.com/api/manifest/hls_variant/test.m3u8")
+        org.junit.Assert.assertFalse(PlayerExtractor.isSabrOnlyStreamingData(sabrWithHls))
+
+        val noSabr = JSONObject().put("formats", JSONArray())
+        org.junit.Assert.assertFalse(PlayerExtractor.isSabrOnlyStreamingData(noSabr))
+        org.junit.Assert.assertFalse(PlayerExtractor.isSabrOnlyStreamingData(null))
+
+        val ustreamerInStreaming = JSONObject()
+            .put("videoPlaybackUstreamerConfig", "cfg_token")
+        assertTrue(PlayerExtractor.hasUstreamerConfig(JSONObject(), ustreamerInStreaming))
+
+        val ustreamerInPlayerConfig = JSONObject().put(
+            "playerConfig",
+            JSONObject().put(
+                "mediaCommonConfig",
+                JSONObject().put(
+                    "mediaUstreamerRequestConfig",
+                    JSONObject().put("videoPlaybackUstreamerConfig", "nested_cfg")
+                )
+            )
+        )
+        assertTrue(PlayerExtractor.hasUstreamerConfig(ustreamerInPlayerConfig, sabrOnly))
+        org.junit.Assert.assertFalse(PlayerExtractor.hasUstreamerConfig(JSONObject(), sabrOnly))
+    }
+
+    @Test
+    fun `extractPlayer records SABR-only response and falls back to next playable client`() = runBlocking {
+        PlayerExtractor.resetSabrOnlyDiagnostic()
+        val seenClients = mutableListOf<String>()
+        val mockHttp = OkHttpClient.Builder()
+            .addInterceptor(Interceptor { chain ->
+                val req = chain.request()
+                val url = req.url.toString()
+                if (url.contains("/youtubei/v1/player")) {
+                    val bodyBuf = Buffer()
+                    req.body?.writeTo(bodyBuf)
+                    val clientName = JSONObject(bodyBuf.readUtf8())
+                        .optJSONObject("context")
+                        ?.optJSONObject("client")
+                        ?.optString("clientName")
+                        .orEmpty()
+                    seenClients += clientName
+
+                    val responseJson = if (clientName == InnerTubeConstants.ANDROID_VR.clientName) {
+                        JSONObject()
+                            .put("playabilityStatus", JSONObject().put("status", "OK"))
+                            .put(
+                                "streamingData",
+                                JSONObject()
+                                    .put("serverAbrStreamingUrl", "https://rr1---sn-test.googlevideo.com/videoplayback?sabr=1")
+                                    .put("videoPlaybackUstreamerConfig", "cfg_present")
+                            )
+                    } else {
+                        JSONObject()
+                            .put("playabilityStatus", JSONObject().put("status", "OK"))
+                            .put(
+                                "videoDetails",
+                                JSONObject()
+                                    .put("videoId", "dQw4w9WgXcQ")
+                                    .put("title", "Fallback Video")
+                                    .put("lengthSeconds", "120")
+                            )
+                            .put(
+                                "streamingData",
+                                JSONObject().put(
+                                    "formats",
+                                    JSONArray().put(
+                                        JSONObject()
+                                            .put("itag", 18)
+                                            .put("mimeType", "video/mp4; codecs=\"avc1.42001E, mp4a.40.2\"")
+                                            .put("width", 640)
+                                            .put("height", 360)
+                                            .put("bitrate", 500000)
+                                            .put("url", "https://rr2---sn-test.googlevideo.com/videoplayback?expire=4102444800&itag=18")
+                                    )
+                                )
+                            )
+                    }
+                    mockOkHttpResponse(req, 200, responseJson.toString())
+                } else {
+                    mockOkHttpResponse(req, 404, "{}")
+                }
+            })
+            .build()
+
+        val innerTube = InnerTubeClient(mockHttp)
+        val details = PlayerExtractor.extractPlayer(
+            client = innerTube,
+            videoId = "dQw4w9WgXcQ",
+            purpose = ResolutionPurpose.PLAYBACK
+        )
+
+        assertEquals("Fallback Video", details.title)
+        assertTrue(details.nativePlaybackCandidates.isNotEmpty())
+        assertTrue(seenClients.contains(InnerTubeConstants.ANDROID_VR.clientName))
+
+        val diag = PlayerExtractor.sabrOnlyDiagnostic()
+        assertEquals(1, diag.detectionCount)
+        assertEquals(setOf(InnerTubeConstants.ANDROID_VR.clientName), diag.clients)
+        assertEquals(InnerTubeConstants.ANDROID_VR.clientName, diag.lastClient)
+        assertTrue(diag.lastHasUstreamerConfig)
+
+        PlayerExtractor.resetSabrOnlyDiagnostic()
+    }
 }
