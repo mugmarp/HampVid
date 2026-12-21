@@ -314,9 +314,17 @@ class PlayerViewModel(
     )
     val uiState: StateFlow<PlayerUiState> = _uiState.asStateFlow()
 
+    private val _dislikedVideoIds = MutableStateFlow<Set<String>>(emptySet())
+
     val isLiked: StateFlow<Boolean> = combine(
         _uiState.map { it.videoId }.distinctUntilChanged(),
         libraryRepository.likedVideoIds
+    ) { vid, ids -> vid in ids }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
+
+    val isDisliked: StateFlow<Boolean> = combine(
+        _uiState.map { it.videoId }.distinctUntilChanged(),
+        _dislikedVideoIds
     ) { vid, ids -> vid in ids }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
 
@@ -2104,9 +2112,53 @@ class PlayerViewModel(
     fun toggleLike() {
         val state = _uiState.value
         val targetId = state.videoId
+        val wasLiked = isLiked.value
         val meta = LocalVideoMetadata(state.title, state.channel, state.thumbnail)
+        if (!wasLiked) {
+            _dislikedVideoIds.update { it - targetId }
+        }
         viewModelScope.launch {
-            libraryRepository.toggleLike(targetId, meta, currentlyLiked = isLiked.value)
+            libraryRepository.toggleLike(targetId, meta, currentlyLiked = wasLiked)
+            if (youTubeSyncRepository.authManager.state.value.hasYouTubeScope) {
+                val rating = if (wasLiked) "none" else "like"
+                youTubeSyncRepository.rateVideoWithSync(targetId, rating)
+                    .onSuccess { msg -> _uiState.update { it.copy(feedbackMessage = msg) } }
+                    .onFailure { err ->
+                        _uiState.update {
+                            it.copy(feedbackMessage = err.message ?: "Saved locally; YouTube rating sync failed.")
+                        }
+                    }
+            }
+        }
+    }
+
+    fun toggleDislike() {
+        val state = _uiState.value
+        val targetId = state.videoId
+        val wasDisliked = targetId in _dislikedVideoIds.value
+        val wasLiked = isLiked.value
+        val meta = LocalVideoMetadata(state.title, state.channel, state.thumbnail)
+        _dislikedVideoIds.update { current ->
+            if (wasDisliked) current - targetId else current + targetId
+        }
+        viewModelScope.launch {
+            if (!wasDisliked && wasLiked) {
+                libraryRepository.toggleLike(targetId, meta, currentlyLiked = true)
+            }
+            if (youTubeSyncRepository.authManager.state.value.hasYouTubeScope) {
+                val rating = if (wasDisliked) "none" else "dislike"
+                youTubeSyncRepository.rateVideoWithSync(targetId, rating)
+                    .onSuccess { msg -> _uiState.update { it.copy(feedbackMessage = msg) } }
+                    .onFailure { err ->
+                        _uiState.update {
+                            it.copy(feedbackMessage = err.message ?: "YouTube rating sync failed.")
+                        }
+                    }
+            } else {
+                _uiState.update {
+                    it.copy(feedbackMessage = if (wasDisliked) "Dislike removed" else "Disliked")
+                }
+            }
         }
     }
 

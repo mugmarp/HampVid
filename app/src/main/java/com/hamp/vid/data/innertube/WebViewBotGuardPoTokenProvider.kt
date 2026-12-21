@@ -3,8 +3,10 @@ package com.hamp.vid.data.innertube
 import android.annotation.SuppressLint
 import android.content.Context
 import android.net.Uri
+import android.os.Build
 import android.util.Log
 import android.webkit.JavascriptInterface
+import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
@@ -55,6 +57,9 @@ class WebViewBotGuardPoTokenProvider(
     private var lastFailureAt: Long = 0L
 
     @Volatile
+    private var rendererCrashUntilMs: Long = 0L
+
+    @Volatile
     private var cachedWaaApiKey: String? = null
 
     @Volatile
@@ -99,7 +104,7 @@ class WebViewBotGuardPoTokenProvider(
         lastError = null
         cancelAllPending()
         if (toDestroy != null) {
-            cleanupScope.launch { destroyWebViewSafely(toDestroy) }
+            cleanupScope.launch { destroyWebViewSafely(toDestroy, rendererGone = false) }
         }
     }
 
@@ -133,7 +138,7 @@ class WebViewBotGuardPoTokenProvider(
                 withContext(Dispatchers.Main.immediate) { destroyWebViewSafely(old) }
             }
 
-            if (lastFailureAt > 0L && now - lastFailureAt < FAILURE_COOLDOWN_MS) {
+            if (shouldSkipForCooldown(now, lastFailureAt, rendererCrashUntilMs)) {
                 return@withLock null
             }
 
@@ -281,6 +286,36 @@ class WebViewBotGuardPoTokenProvider(
                         return super.shouldInterceptRequest(view, request)
                     }
                     return blockedResponse()
+                }
+
+                override fun onRenderProcessGone(
+                    view: WebView?,
+                    detail: RenderProcessGoneDetail?
+                ): Boolean {
+                    val didCrash = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                        detail?.didCrash() == true
+                    } else {
+                        true
+                    }
+                    val reason = if (didCrash) {
+                        "WebView renderer crashed while running BotGuard."
+                    } else {
+                        "WebView renderer was terminated by the system."
+                    }
+                    Log.w(TAG, "$reason Falling back to Rhino PoToken generator.")
+                    lastError = reason
+                    lastFailureAt = System.currentTimeMillis()
+                    rendererCrashUntilMs = lastFailureAt + RENDERER_CRASH_COOLDOWN_MS
+                    if (cachedSession?.webView === view) {
+                        cachedSession = null
+                    }
+                    val err = IllegalStateException(reason)
+                    loaded.completeExceptionally(err)
+                    failAllPending(err)
+                    if (view != null) {
+                        destroyWebViewSafely(view, rendererGone = true)
+                    }
+                    return true
                 }
             }
             wv.loadDataWithBaseURL(
@@ -509,12 +544,21 @@ class WebViewBotGuardPoTokenProvider(
         entries.forEach { it.cancel() }
     }
 
-    private fun destroyWebViewSafely(webView: WebView) {
+    private fun failAllPending(error: Throwable) {
+        val entries = pending.values.toList()
+        pending.clear()
+        entries.forEach { it.completeExceptionally(error) }
+    }
+
+    private fun destroyWebViewSafely(webView: WebView, rendererGone: Boolean = false) {
         runCatching {
-            webView.stopLoading()
+            if (!rendererGone) {
+                webView.stopLoading()
+            }
             webView.removeJavascriptInterface(JS_BRIDGE_NAME)
-            webView.loadUrl("about:blank")
-            webView.clearHistory()
+            if (!rendererGone) {
+                webView.clearHistory()
+            }
             webView.destroy()
         }
     }
@@ -525,11 +569,22 @@ class WebViewBotGuardPoTokenProvider(
     companion object {
         private const val TAG = "HampWebViewBG"
         private const val JS_BRIDGE_NAME = "__hampBg"
-        private const val FAILURE_COOLDOWN_MS = 15_000L
+        internal const val FAILURE_COOLDOWN_MS = 15_000L
+        internal const val RENDERER_CRASH_COOLDOWN_MS = 5 * 60_000L
         private const val PAGE_LOAD_TIMEOUT_MS = 8_000L
         private const val SNAPSHOT_TIMEOUT_MS = 20_000L
         private const val MINTER_INIT_TIMEOUT_MS = 8_000L
         private const val MINT_TIMEOUT_MS = 5_000L
+
+        internal fun shouldSkipForCooldown(
+            nowMs: Long,
+            lastFailureAtMs: Long,
+            rendererCrashUntilMs: Long
+        ): Boolean {
+            if (rendererCrashUntilMs > 0L && nowMs < rendererCrashUntilMs) return true
+            if (lastFailureAtMs > 0L && nowMs - lastFailureAtMs < FAILURE_COOLDOWN_MS) return true
+            return false
+        }
 
         internal fun isAllowedBotGuardHost(host: String?): Boolean {
             val h = host?.lowercase(Locale.US)?.trim().orEmpty()

@@ -119,6 +119,34 @@ class Batch2PoTokenAndSyncTest {
     }
 
     @Test
+    fun `WebViewBotGuardPoTokenProvider cooldown backs off after renderer crash`() {
+        val now = 1_000_000L
+        assertFalse(WebViewBotGuardPoTokenProvider.shouldSkipForCooldown(now, 0L, 0L))
+        assertTrue(WebViewBotGuardPoTokenProvider.shouldSkipForCooldown(now, now - 5_000L, 0L))
+        assertFalse(
+            WebViewBotGuardPoTokenProvider.shouldSkipForCooldown(
+                now,
+                now - WebViewBotGuardPoTokenProvider.FAILURE_COOLDOWN_MS - 1L,
+                0L
+            )
+        )
+        assertTrue(
+            WebViewBotGuardPoTokenProvider.shouldSkipForCooldown(
+                now,
+                0L,
+                now + WebViewBotGuardPoTokenProvider.RENDERER_CRASH_COOLDOWN_MS
+            )
+        )
+        assertFalse(
+            WebViewBotGuardPoTokenProvider.shouldSkipForCooldown(
+                now,
+                0L,
+                now - 1L
+            )
+        )
+    }
+
+    @Test
     fun `BotGuardProtocol parses Waa Create and GenerateIT payloads`() {
         val createJson = JSONObject()
             .put("program", "prog_abc")

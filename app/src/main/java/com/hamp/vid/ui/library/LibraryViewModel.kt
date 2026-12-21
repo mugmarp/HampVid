@@ -42,6 +42,10 @@ data class LibraryUiState(
     val playlistNameInput: String = "",
     val syncToYouTube: Boolean = false,
     val promotingPlaylistId: String? = null,
+    val editingPlaylist: PlaylistModel? = null,
+    val editPlaylistNameInput: String = "",
+    val editPlaylistIsPrivate: Boolean = true,
+    val isSavingPlaylistEdit: Boolean = false,
     val isRefreshingOffline: Boolean = false,
     val snackbarMessage: String? = null
 )
@@ -218,6 +222,66 @@ class LibraryViewModel(
                 .onFailure { err ->
                     _uiState.update { it.copy(snackbarMessage = err.message ?: "Could not delete playlist.") }
                 }
+        }
+    }
+
+    fun openEditPlaylist(playlist: PlaylistModel) {
+        _uiState.update {
+            it.copy(
+                editingPlaylist = playlist,
+                editPlaylistNameInput = playlist.name,
+                editPlaylistIsPrivate = playlist.isPrivate,
+                isSavingPlaylistEdit = false
+            )
+        }
+    }
+
+    fun closeEditPlaylist() {
+        _uiState.update {
+            it.copy(
+                editingPlaylist = null,
+                editPlaylistNameInput = "",
+                isSavingPlaylistEdit = false
+            )
+        }
+    }
+
+    fun updateEditPlaylistNameInput(name: String) {
+        _uiState.update { it.copy(editPlaylistNameInput = name) }
+    }
+
+    fun updateEditPlaylistIsPrivate(isPrivate: Boolean) {
+        _uiState.update { it.copy(editPlaylistIsPrivate = isPrivate) }
+    }
+
+    fun submitEditPlaylist() {
+        val current = _uiState.value
+        val target = current.editingPlaylist ?: return
+        val cleanName = current.editPlaylistNameInput.trim()
+        if (cleanName.isEmpty() || current.isSavingPlaylistEdit) return
+        viewModelScope.launch {
+            _uiState.update { it.copy(isSavingPlaylistEdit = true) }
+            youTubeSyncRepository.updatePlaylistWithSync(
+                playlistId = target.id,
+                newName = cleanName,
+                isPrivate = current.editPlaylistIsPrivate
+            ).onSuccess { msg ->
+                _uiState.update {
+                    it.copy(
+                        editingPlaylist = null,
+                        editPlaylistNameInput = "",
+                        isSavingPlaylistEdit = false,
+                        snackbarMessage = msg
+                    )
+                }
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(
+                        isSavingPlaylistEdit = false,
+                        snackbarMessage = err.message ?: "Could not update playlist."
+                    )
+                }
+            }
         }
     }
 

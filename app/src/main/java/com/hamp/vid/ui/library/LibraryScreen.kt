@@ -48,6 +48,7 @@ import androidx.compose.material.icons.outlined.Cancel
 import androidx.compose.material.icons.outlined.CloudDownload
 import androidx.compose.material.icons.outlined.CloudUpload
 import androidx.compose.material.icons.outlined.DeleteOutline
+import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.FavoriteBorder
 import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.Memory
@@ -276,15 +277,31 @@ fun LibraryScreen(
                             .weight(1f)
                             .padding(horizontal = 8.dp)
                     )
-                    IconButton(
-                        onClick = { playlistToDelete = selectedPlaylist },
-                        modifier = Modifier.testTag("library_delete_playlist_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Outlined.DeleteOutline,
-                            contentDescription = "Delete playlist",
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
+                    val isSystemLiked = selectedPlaylist?.remoteId ==
+                        com.hamp.vid.data.account.YouTubeAccountApi.LIKED_VIDEOS_PLAYLIST_ID
+                    if (!isSystemLiked) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            IconButton(
+                                onClick = { selectedPlaylist?.let { viewModel.openEditPlaylist(it) } },
+                                modifier = Modifier.testTag("library_edit_playlist_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.Edit,
+                                    contentDescription = "Edit playlist",
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            IconButton(
+                                onClick = { playlistToDelete = selectedPlaylist },
+                                modifier = Modifier.testTag("library_delete_playlist_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.DeleteOutline,
+                                    contentDescription = "Delete playlist",
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
                     }
                 } else {
                     Text(
@@ -863,6 +880,98 @@ fun LibraryScreen(
             },
             dismissButton = {
                 TextButton(onClick = { viewModel.closeCreatePlaylist() }) {
+                    Text("Cancel", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+        )
+    }
+
+    state.editingPlaylist?.let { target ->
+        AlertDialog(
+            onDismissRequest = { if (!state.isSavingPlaylistEdit) viewModel.closeEditPlaylist() },
+            containerColor = MaterialTheme.colorScheme.surface,
+            title = {
+                Column {
+                    Text("Edit playlist", style = MaterialTheme.typography.titleLarge)
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        text = if (target.isSyncedWithYouTube) {
+                            "Updates name and privacy on your YouTube account."
+                        } else {
+                            "Updates this device-only playlist."
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    OutlinedTextField(
+                        value = state.editPlaylistNameInput,
+                        onValueChange = { if (it.length <= 60) viewModel.updateEditPlaylistNameInput(it) },
+                        placeholder = { Text("Playlist name", color = HampVidSemantic.colors.foregroundMuted) },
+                        singleLine = true,
+                        enabled = !state.isSavingPlaylistEdit,
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedContainerColor = MaterialTheme.colorScheme.background,
+                            unfocusedContainerColor = MaterialTheme.colorScheme.background,
+                            focusedBorderColor = MaterialTheme.colorScheme.primary,
+                            unfocusedBorderColor = MaterialTheme.colorScheme.outline
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("playlist_edit_name_input")
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Private playlist",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onBackground
+                            )
+                            Text(
+                                text = if (state.editPlaylistIsPrivate) "Only you can view" else "Unlisted (link only)",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = HampVidSemantic.colors.foregroundMuted
+                            )
+                        }
+                        Switch(
+                            checked = state.editPlaylistIsPrivate,
+                            onCheckedChange = { viewModel.updateEditPlaylistIsPrivate(it) },
+                            enabled = !state.isSavingPlaylistEdit,
+                            modifier = Modifier.testTag("playlist_edit_private_toggle")
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = { viewModel.submitEditPlaylist() },
+                    enabled = state.editPlaylistNameInput.trim().isNotEmpty() && !state.isSavingPlaylistEdit,
+                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary),
+                    modifier = Modifier.testTag("playlist_edit_save_button")
+                ) {
+                    if (state.isSavingPlaylistEdit) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(16.dp),
+                            strokeWidth = 2.dp,
+                            color = MaterialTheme.colorScheme.onPrimary
+                        )
+                    } else {
+                        Text("Save")
+                    }
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { viewModel.closeEditPlaylist() },
+                    enabled = !state.isSavingPlaylistEdit
+                ) {
                     Text("Cancel", color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }

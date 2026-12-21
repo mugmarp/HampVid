@@ -32,11 +32,13 @@ import androidx.compose.material.icons.filled.Headphones
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
+import androidx.compose.material.icons.filled.ThumbDown
 import androidx.compose.material.icons.outlined.BookmarkBorder
 import androidx.compose.material.icons.outlined.CloudDownload
 import androidx.compose.material.icons.outlined.FavoriteBorder
 import androidx.compose.material.icons.outlined.Headphones
 import androidx.compose.material.icons.outlined.Share
+import androidx.compose.material.icons.outlined.ThumbDown
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -163,9 +165,11 @@ internal fun VideoActionsRow(
     state: PlayerUiState,
     context: Context,
     isLiked: Boolean,
+    isDisliked: Boolean = false,
     isSaved: Boolean,
     isDownloaded: Boolean,
     onToggleLike: () -> Unit,
+    onToggleDislike: () -> Unit = {},
     onToggleSave: () -> Unit,
     onOpenPlaylistSheet: () -> Unit,
     onOpenDownload: () -> Unit,
@@ -183,6 +187,15 @@ internal fun VideoActionsRow(
                     active = isLiked,
                     onClick = onToggleLike,
                     testTag = "player_like_button"
+                )
+            }
+            item {
+                PlayerActionButton(
+                    icon = if (isDisliked) Icons.Filled.ThumbDown else Icons.Outlined.ThumbDown,
+                    label = "Dislike",
+                    active = isDisliked,
+                    onClick = onToggleDislike,
+                    testTag = "player_dislike_button"
                 )
             }
             item {

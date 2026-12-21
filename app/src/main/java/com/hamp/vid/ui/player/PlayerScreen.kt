@@ -199,6 +199,7 @@ fun PlayerScreen(
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val runtime by HampVidPlaybackHost.runtimeState.collectAsStateWithLifecycle()
     val isLiked by viewModel.isLiked.collectAsStateWithLifecycle()
+    val isDisliked by viewModel.isDisliked.collectAsStateWithLifecycle()
     val isSaved by viewModel.isSaved.collectAsStateWithLifecycle()
     val playlists by viewModel.playlists.collectAsStateWithLifecycle()
     val subscriptions by viewModel.subscriptions.collectAsStateWithLifecycle()
@@ -1213,9 +1214,11 @@ fun PlayerScreen(
                                     state = state,
                                     context = context,
                                     isLiked = isLiked,
+                                    isDisliked = isDisliked,
                                     isSaved = isSaved,
                                     isDownloaded = isDownloaded,
                                     onToggleLike = { viewModel.toggleLike() },
+                                    onToggleDislike = { viewModel.toggleDislike() },
                                     onToggleSave = { viewModel.toggleSave() },
                                     onOpenPlaylistSheet = { showPlaylistSheet = true },
                                     onOpenDownload = downloadClick,
@@ -1331,9 +1334,11 @@ fun PlayerScreen(
                                         state = state,
                                         context = context,
                                         isLiked = isLiked,
+                                        isDisliked = isDisliked,
                                         isSaved = isSaved,
                                         isDownloaded = isDownloaded,
                                         onToggleLike = { viewModel.toggleLike() },
+                                        onToggleDislike = { viewModel.toggleDislike() },
                                         onToggleSave = { viewModel.toggleSave() },
                                         onOpenPlaylistSheet = { showPlaylistSheet = true },
                                         onOpenDownload = downloadClick,
