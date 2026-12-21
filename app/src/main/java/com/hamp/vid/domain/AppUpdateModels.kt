@@ -100,31 +100,60 @@ object AppUpdateLogic {
     }
 
     /**
-     * Restricts external release links strictly to HTTPS URLs under github.com/mugmarp/HampVid
-     * to prevent scheme injection or spoofed-host redirects.
+     * Restricts external release links strictly to canonical HTTPS URLs under
+     * github.com/mugmarp/HampVid to prevent scheme injection, path traversal, or spoofed hosts.
      */
     fun sanitizeGitHubUrl(rawUrl: String?, fallback: String = GITHUB_RELEASES_URL): String {
         val trimmed = rawUrl?.trim().orEmpty()
         if (trimmed.isEmpty()) return fallback
+        if (trimmed.any { it.isISOControl() || it.isWhitespace() || it == '\\' }) return fallback
+        val lowerRaw = trimmed.lowercase(Locale.US)
+        if ("%2e" in lowerRaw || "%2f" in lowerRaw || "%5c" in lowerRaw) return fallback
         return runCatching {
-            val uri = URI(trimmed)
-            val scheme = uri.scheme?.lowercase(Locale.US)
-            val host = uri.host?.lowercase(Locale.US)
-            val path = uri.path.orEmpty()
-            val safePort = uri.port == -1 || uri.port == 443
+            val parsed = URI(trimmed)
+            val normalized = parsed.normalize()
+            val scheme = normalized.scheme?.lowercase(Locale.US)
+            val host = normalized.host?.lowercase(Locale.US)
+            val path = normalized.path.orEmpty()
+            val safePort = normalized.port == -1 || normalized.port == 443
+            val noTraversal = ".." !in path.split('/')
             val allowedPath = path.equals(ALLOWED_PATH_PREFIX, ignoreCase = true) ||
                 path.startsWith("$ALLOWED_PATH_PREFIX/", ignoreCase = true)
             if (scheme == "https" &&
                 host == "github.com" &&
-                uri.rawUserInfo == null &&
+                normalized.rawUserInfo == null &&
                 safePort &&
+                noTraversal &&
                 allowedPath
             ) {
-                trimmed
+                "https://github.com$path"
             } else {
                 fallback
             }
         }.getOrDefault(fallback)
+    }
+
+    /**
+     * Converts common GitHub release Markdown into clean plain text without activating untrusted links.
+     */
+    fun formatReleaseNotesPlainText(raw: String): String {
+        if (raw.isBlank()) return ""
+        val linkRegex = Regex("""\[([^\]]+)]\([^)]+\)""")
+        val headingRegex = Regex("""^#{1,6}\s+""")
+        val bulletRegex = Regex("""^[-*]\s+""")
+        val boldItalicRegex = Regex("""(\*\*|__|\*|`)""")
+        return raw.lines().joinToString("\n") { line ->
+            val trimmed = line.trim()
+            when {
+                trimmed.isEmpty() -> ""
+                else -> trimmed
+                    .replace(headingRegex, "")
+                    .replace(bulletRegex, "• ")
+                    .replace(linkRegex, "$1")
+                    .replace(boldItalicRegex, "")
+                    .trimEnd()
+            }
+        }.trim()
     }
 
     fun canCheckAutomatically(

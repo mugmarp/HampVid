@@ -92,6 +92,7 @@ fun SettingsScreen(
     val sponsorBlockBehavior by viewModel.sponsorBlockBehavior.collectAsStateWithLifecycle()
     val sponsorBlockCategories by viewModel.sponsorBlockCategories.collectAsStateWithLifecycle()
     val updateState by viewModel.updateState.collectAsStateWithLifecycle()
+    val lastKnownLatestVersion by viewModel.lastKnownLatestVersion.collectAsStateWithLifecycle()
     val unreadSubCount = if (showSubscriptionBadges) {
         subscriptions.count { subscriptionStatuses[it.channelId]?.hasNewVideo == true }
     } else 0
@@ -100,8 +101,15 @@ fun SettingsScreen(
         sponsorBlockCategories.isEmpty() -> "${sponsorBlockBehavior.label} · No categories selected"
         else -> "${sponsorBlockBehavior.label} · ${sponsorBlockCategories.size} ${if (sponsorBlockCategories.size == 1) "category" else "categories"}"
     }
+    val cachedNewer = lastKnownLatestVersion?.takeIf {
+        com.hamp.vid.domain.AppUpdateLogic.isNewerVersion(it, viewModel.currentAppVersion)
+    }
     val aboutSummary = when (val state = updateState) {
         is AppUpdateState.UpdateAvailable -> "v${state.release.versionName} available · GitHub Releases"
+        AppUpdateState.Idle -> {
+            if (cachedNewer != null) "v$cachedNewer available · GitHub Releases"
+            else "v${viewModel.currentAppVersion} · Privacy & updates"
+        }
         else -> "v${viewModel.currentAppVersion} · Privacy & updates"
     }
 

@@ -1,6 +1,8 @@
 package com.hamp.vid.ui.settings
 
+import android.app.Activity
 import android.content.Context
+import android.content.ContextWrapper
 import android.content.Intent
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -25,6 +27,7 @@ import androidx.compose.material.icons.outlined.PhoneAndroid
 import androidx.compose.material.icons.outlined.Security
 import androidx.compose.material.icons.outlined.SystemUpdate
 import androidx.compose.material.icons.outlined.Update
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
@@ -33,6 +36,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -69,8 +73,15 @@ fun SettingsAboutScreen(
     val sponsorBlockEnabled by viewModel.sponsorBlockEnabled.collectAsStateWithLifecycle()
     val autoCheckUpdates by viewModel.autoCheckUpdates.collectAsStateWithLifecycle()
     val lastCheckAtMs by viewModel.lastUpdateCheckAtMs.collectAsStateWithLifecycle()
+    val lastKnownLatestVersion by viewModel.lastKnownLatestVersion.collectAsStateWithLifecycle()
     val updateState by viewModel.updateState.collectAsStateWithLifecycle()
     val context = LocalContext.current
+
+    val cachedNewerVersion = remember(lastKnownLatestVersion, viewModel.currentAppVersion) {
+        lastKnownLatestVersion?.takeIf {
+            AppUpdateLogic.isNewerVersion(it, viewModel.currentAppVersion)
+        }
+    }
 
     var releaseSheetInfo by remember { mutableStateOf<AppReleaseInfo?>(null) }
     var linkError by remember { mutableStateOf<String?>(null) }
@@ -89,14 +100,23 @@ fun SettingsAboutScreen(
         is AppUpdateState.UpdateAvailable -> "Version ${state.release.versionName} available · Tap to view notes"
         is AppUpdateState.UpToDate -> "Up to date · ${AppUpdateLogic.formatRelativeLastChecked(state.checkedAtMs, System.currentTimeMillis())}"
         is AppUpdateState.Error -> state.message
-        AppUpdateState.Idle -> AppUpdateLogic.formatRelativeLastChecked(lastCheckAtMs, System.currentTimeMillis())
+        AppUpdateState.Idle -> {
+            if (cachedNewerVersion != null) {
+                "Version $cachedNewerVersion available · Tap to refresh notes"
+            } else {
+                AppUpdateLogic.formatRelativeLastChecked(lastCheckAtMs, System.currentTimeMillis())
+            }
+        }
     }
 
     val updateValue = when (val state = updateState) {
         is AppUpdateState.UpdateAvailable -> "v${state.release.versionName}"
         is AppUpdateState.UpToDate -> "Latest"
+        AppUpdateState.Idle -> cachedNewerVersion?.let { "v$it" }
         else -> null
     }
+    val hasUpdateBadge = updateState is AppUpdateState.UpdateAvailable ||
+        (updateState is AppUpdateState.Idle && cachedNewerVersion != null)
 
     SettingsSubScreenScaffold(
         title = stringResource(R.string.settings_about_title),
@@ -158,12 +178,12 @@ fun SettingsAboutScreen(
         item(key = "about_updates_section") {
             SettingsSection(title = "UPDATES") {
                 SettingsRow(
-                    icon = if (updateState is AppUpdateState.UpdateAvailable) {
+                    icon = if (hasUpdateBadge) {
                         Icons.Outlined.NewReleases
                     } else {
                         Icons.Outlined.SystemUpdate
                     },
-                    label = if (updateState is AppUpdateState.UpdateAvailable) {
+                    label = if (hasUpdateBadge) {
                         "Update available"
                     } else {
                         "Check for updates"
@@ -252,16 +272,19 @@ fun SettingsAboutScreen(
             }
         }
 
-        linkError?.let { msg ->
-            item(key = "about_link_error") {
-                Text(
-                    text = msg,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = HampVidSemantic.colors.destructive,
-                    modifier = Modifier.padding(horizontal = 4.dp)
-                )
+    }
+
+    linkError?.let { msg ->
+        AlertDialog(
+            onDismissRequest = { linkError = null },
+            title = { Text("Couldn't open link") },
+            text = { Text(msg) },
+            confirmButton = {
+                TextButton(onClick = { linkError = null }) {
+                    Text("OK")
+                }
             }
-        }
+        )
     }
 
     releaseSheetInfo?.let { release ->
@@ -270,6 +293,10 @@ fun SettingsAboutScreen(
             onOpenOnGitHub = {
                 releaseSheetInfo = null
                 openSafeUrl(release.htmlUrl)
+            },
+            onRecheck = {
+                releaseSheetInfo = null
+                viewModel.checkForUpdates(force = true)
             },
             onDismiss = { releaseSheetInfo = null }
         )
@@ -281,11 +308,15 @@ fun SettingsAboutScreen(
 private fun ReleaseNotesBottomSheet(
     release: AppReleaseInfo,
     onOpenOnGitHub: () -> Unit,
+    onRecheck: () -> Unit,
     onDismiss: () -> Unit
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val publishedLabel = remember(release.publishedAt) {
         AppUpdateLogic.formatPublishedDate(release.publishedAt)
+    }
+    val formattedNotes = remember(release.releaseNotes) {
+        AppUpdateLogic.formatReleaseNotesPlainText(release.releaseNotes)
     }
 
     ModalBottomSheet(
@@ -348,10 +379,19 @@ private fun ReleaseNotesBottomSheet(
                     .verticalScroll(rememberScrollState())
             ) {
                 Text(
-                    text = release.releaseNotes.ifBlank { "No release notes were provided for this version." },
+                    text = formattedNotes.ifBlank { "No release notes were provided for this version." },
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurface
                 )
+            }
+
+            TextButton(
+                onClick = onRecheck,
+                modifier = Modifier
+                    .align(Alignment.Start)
+                    .testTag("about_release_recheck_button")
+            ) {
+                Text("Check again for newer release")
             }
 
             Row(
@@ -383,7 +423,9 @@ private fun openExternalGitHubLink(context: Context, rawUrl: String): String? {
     val safeUrl = AppUpdateLogic.sanitizeGitHubUrl(rawUrl)
     val intent = Intent(Intent.ACTION_VIEW, safeUrl.toUri()).apply {
         addCategory(Intent.CATEGORY_BROWSABLE)
-        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        if (!context.isActivityContext()) {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
     }
     return runCatching {
         context.startActivity(intent)
@@ -391,4 +433,10 @@ private fun openExternalGitHubLink(context: Context, rawUrl: String): String? {
     }.getOrElse {
         "No browser app available to open GitHub."
     }
+}
+
+private tailrec fun Context.isActivityContext(): Boolean = when (this) {
+    is Activity -> true
+    is ContextWrapper -> baseContext.isActivityContext()
+    else -> false
 }

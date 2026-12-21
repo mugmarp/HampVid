@@ -111,8 +111,24 @@ class Phase9AboutUpdateTest {
         assertEquals(fallback, AppUpdateLogic.sanitizeGitHubUrl("https://github.com/other/repo/releases"))
         assertEquals(fallback, AppUpdateLogic.sanitizeGitHubUrl("https://user@github.com/mugmarp/HampVid/releases"))
         assertEquals(fallback, AppUpdateLogic.sanitizeGitHubUrl("https://github.com:8443/mugmarp/HampVid/releases"))
+        assertEquals(fallback, AppUpdateLogic.sanitizeGitHubUrl("https://github.com/mugmarp/HampVid/../other/repo"))
+        assertEquals(fallback, AppUpdateLogic.sanitizeGitHubUrl("https://github.com/mugmarp/HampVid/%2e%2e/other/repo"))
+        assertEquals(fallback, AppUpdateLogic.sanitizeGitHubUrl("https://github.com/mugmarp/HampVid\\evil"))
+        assertEquals(
+            "https://github.com/mugmarp/HampVid/releases/tag/v1.1.0",
+            AppUpdateLogic.sanitizeGitHubUrl("https://github.com/mugmarp/HampVid/releases/tag/v1.1.0?ref=fake#x")
+        )
         assertEquals(fallback, AppUpdateLogic.sanitizeGitHubUrl(""))
         assertEquals(fallback, AppUpdateLogic.sanitizeGitHubUrl(null))
+
+        val cleaned = AppUpdateLogic.formatReleaseNotesPlainText(
+            """
+            ### What's New
+            - **SponsorBlock** support
+            * Fixed [player bug](https://evil.example)
+            """.trimIndent()
+        )
+        assertEquals("What's New\n• SponsorBlock support\n• Fixed player bug", cleaned)
     }
 
     @Test
@@ -153,10 +169,14 @@ class Phase9AboutUpdateTest {
         val draftJson = """{ "tag_name": "v2.0.0", "draft": true }"""
         assertTrue(GitHubReleaseClient.parseLatestReleaseJson(draftJson) is GitHubReleaseFetchResult.NoReleases)
 
+        val nonSemVerJson = """{ "tag_name": "nightly", "name": "Nightly" }"""
+        assertTrue(GitHubReleaseClient.parseLatestReleaseJson(nonSemVerJson) is GitHubReleaseFetchResult.Failed)
+
         var code = 404
+        var customPayload: String? = null
         val client = GitHubReleaseClient(
             OkHttpClient.Builder().addInterceptor { chain ->
-                val payload = if (code == 200) validJson else "{}"
+                val payload = customPayload ?: if (code == 200) validJson else "{}"
                 Response.Builder()
                     .request(chain.request())
                     .protocol(Protocol.HTTP_1_1)
@@ -171,6 +191,8 @@ class Phase9AboutUpdateTest {
         assertTrue(client.fetchLatestRelease() is GitHubReleaseFetchResult.Failed)
         code = 200
         assertTrue(client.fetchLatestRelease() is GitHubReleaseFetchResult.Found)
+        customPayload = "a".repeat((GitHubReleaseClient.MAX_RESPONSE_BYTES + 10L).toInt())
+        assertTrue(client.fetchLatestRelease() is GitHubReleaseFetchResult.Failed)
     }
 
     @Test
@@ -312,6 +334,7 @@ class Phase9AboutUpdateTest {
 
             composeRule.onNodeWithTag("about_release_notes_sheet").assertIsDisplayed()
             composeRule.onNodeWithText("Major reliability improvements.").assertIsDisplayed()
+            composeRule.onNodeWithTag("about_release_recheck_button").assertIsDisplayed()
             composeRule.onNodeWithTag("about_open_release_button").assertIsDisplayed()
             composeRule.onNodeWithTag("about_release_close_button")
                 .performSemanticsAction(SemanticsActions.OnClick)

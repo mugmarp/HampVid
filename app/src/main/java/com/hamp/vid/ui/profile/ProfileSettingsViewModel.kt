@@ -88,6 +88,7 @@ class ProfileSettingsViewModel(
     val sponsorBlockCategories: StateFlow<Set<SponsorCategory>> = playbackPreferences.sponsorBlockCategories
     val autoCheckUpdates: StateFlow<Boolean> = playbackPreferences.autoCheckUpdates
     val lastUpdateCheckAtMs: StateFlow<Long> = playbackPreferences.lastUpdateCheckAtMs
+    val lastKnownLatestVersion: StateFlow<String?> = playbackPreferences.lastKnownLatestVersion
     val currentAppVersion: String get() = currentVersionProvider()
     val subscriptionStatuses: StateFlow<Map<String, SubscriptionChannelStatus>> = subscriptionBadgeTracker.statuses
 

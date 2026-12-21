@@ -55,7 +55,19 @@ class GitHubReleaseClient(
                                 GitHubReleaseFetchResult.Failed("GitHub rate limit reached. Try again later.")
                             !res.isSuccessful ->
                                 GitHubReleaseFetchResult.Failed("Update check failed (HTTP ${res.code}).")
-                            else -> parseLatestReleaseJson(res.body?.string().orEmpty())
+                            else -> {
+                                val contentLength = res.body?.contentLength() ?: -1L
+                                if (contentLength > MAX_RESPONSE_BYTES) {
+                                    GitHubReleaseFetchResult.Failed("GitHub response was unexpectedly large.")
+                                } else {
+                                    val bodyText = readBoundedBody(res)
+                                    if (bodyText == null) {
+                                        GitHubReleaseFetchResult.Failed("GitHub response was unexpectedly large.")
+                                    } else {
+                                        parseLatestReleaseJson(bodyText)
+                                    }
+                                }
+                            }
                         }
                         if (cont.isActive) cont.resume(result)
                     }
@@ -66,6 +78,7 @@ class GitHubReleaseClient(
 
     companion object {
         private const val MAX_NOTES_LENGTH = 8_000
+        internal const val MAX_RESPONSE_BYTES = 512_000L
 
         private val defaultHttpClient: OkHttpClient by lazy {
             OkHttpClient.Builder()
@@ -76,6 +89,14 @@ class GitHubReleaseClient(
         }
 
         val shared: GitHubReleaseClient by lazy { GitHubReleaseClient() }
+
+        private fun readBoundedBody(response: Response): String? {
+            val body = response.body ?: return ""
+            val source = body.source()
+            source.request(MAX_RESPONSE_BYTES + 1L)
+            if (source.buffer.size > MAX_RESPONSE_BYTES) return null
+            return source.buffer.clone().readUtf8()
+        }
 
         internal fun parseLatestReleaseJson(rawBody: String): GitHubReleaseFetchResult {
             val trimmed = rawBody.trim()
@@ -90,6 +111,11 @@ class GitHubReleaseClient(
                 val tag = obj.optString("tag_name").trim()
                 if (tag.isEmpty()) {
                     return@runCatching GitHubReleaseFetchResult.NoReleases
+                }
+                if (AppUpdateLogic.parseSemVer(tag) == null) {
+                    return@runCatching GitHubReleaseFetchResult.Failed(
+                        "Latest release ($tag) can't be compared automatically. Check GitHub Releases."
+                    )
                 }
                 val version = AppUpdateLogic.normalizeVersion(tag)
                 val title = obj.optString("name").trim().ifEmpty { "HampVid $tag" }
