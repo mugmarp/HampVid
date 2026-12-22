@@ -348,7 +348,7 @@ class PlayerPipAndBackgroundTest {
 
     @Test
     fun forcedStopClearsAutoPlaySoDismissedPipDoesNotAutoResume() {
-        HampVidPlaybackHost.shouldAutoPlay = true
+        HampVidPlaybackHost.setShouldAutoPlay(true)
         HampVidPlaybackHost.pauseAndSuspendForStop(forceAutoPlayOff = true)
         assertFalse(HampVidPlaybackHost.shouldAutoPlay)
     }

@@ -341,6 +341,9 @@ class LibraryRepository(
     suspend fun isVideoDisliked(videoId: String): Boolean =
         dao.getDislikeByVideoId(videoId) != null
 
+    suspend fun isVideoSaved(videoId: String): Boolean =
+        dao.getSaveByVideoId(videoId) != null
+
     suspend fun setDisliked(videoId: String, disliked: Boolean) {
         if (disliked) {
             dao.upsertDislike(DislikedVideoEntity(videoId = videoId, dislikedAt = System.currentTimeMillis()))

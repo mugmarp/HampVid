@@ -151,10 +151,9 @@ fun PlayerScreen(
     // Track visibility & disable auto-PiP when leaving PlayerScreen.
     // Release shared engine ONLY when manageLifecycleInternally is true (standalone mode).
     DisposableEffect(viewModel, manageLifecycleInternally) {
-        HampVidPlaybackHost.isPlayerScreenVisible = true
+        HampVidPlaybackHost.setPlayerScreenVisible(true)
         onDispose {
-            HampVidPlaybackHost.isPlayerScreenVisible = false
-            HampVidPlaybackHost.canAutoEnterPip = false
+            HampVidPlaybackHost.setPlayerScreenVisible(false)
             HampVidPlaybackHost.clearUiHooks()
             if (activity?.isChangingConfigurations != true) {
                 if (componentActivity != null && pipSupported && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
@@ -227,22 +226,20 @@ fun PlayerScreen(
     var autoAdvanceSecondsLeft by remember(state.videoId, state.playbackSessionNonce) { mutableStateOf<Int?>(null) }
 
     val isInPipMode = rememberPipModeState(componentActivity) { entering ->
-        HampVidPlaybackHost.isInPipMode = entering
+        HampVidPlaybackHost.updatePipMode(entering, updateDismissPending = true)
         if (entering) {
             pipDismissedPendingStop = false
-            HampVidPlaybackHost.pipDismissedPendingStop = false
             showControls = false
             verticalGauge = null
             seekBurst = null
             toastHud = null
         } else {
             pipDismissedPendingStop = true
-            HampVidPlaybackHost.pipDismissedPendingStop = true
         }
     }
 
     LaunchedEffect(isInPipMode) {
-        HampVidPlaybackHost.isInPipMode = isInPipMode
+        HampVidPlaybackHost.updatePipMode(isInPipMode)
     }
 
     DisposableEffect(viewModel) {
@@ -406,7 +403,7 @@ fun PlayerScreen(
     )
 
     LaunchedEffect(canAutoEnterPip) {
-        HampVidPlaybackHost.canAutoEnterPip = canAutoEnterPip
+        HampVidPlaybackHost.setCanAutoEnterPip(canAutoEnterPip)
     }
 
     val currentActiveSource by rememberUpdatedState(activeSource)
@@ -475,14 +472,14 @@ fun PlayerScreen(
         if (player != null) {
             controlsInteractionToken++
             if (player.isPlaying) {
-                HampVidPlaybackHost.shouldAutoPlay = false
+                HampVidPlaybackHost.setShouldAutoPlay(false)
                 player.pause()
             } else {
                 if (player.playbackState == Player.STATE_ENDED) {
                     autoAdvanceDismissedForVideo = false
                     player.seekTo(0L)
                 }
-                HampVidPlaybackHost.shouldAutoPlay = true
+                HampVidPlaybackHost.setShouldAutoPlay(true)
                 player.play()
             }
         }
@@ -510,9 +507,7 @@ fun PlayerScreen(
 
     val performNext = {
         controlsInteractionToken++
-        HampVidPlaybackHost.shouldAutoPlay = true
-        HampVidPlaybackHost.pendingRestorePositionMs = 0L
-        HampVidPlaybackHost.restorePending = false
+        HampVidPlaybackHost.prepareForFreshPlayback(autoPlay = true)
         if (viewModel.playNext()) {
             autoAdvanceSecondsLeft = null
         }
@@ -527,9 +522,7 @@ fun PlayerScreen(
             viewModel.prepareExplicitRestart()
             HampVidPlaybackHost.performUserSeek(0L, fastKeyFrame = false)
         } else {
-            HampVidPlaybackHost.shouldAutoPlay = true
-            HampVidPlaybackHost.pendingRestorePositionMs = 0L
-            HampVidPlaybackHost.restorePending = false
+            HampVidPlaybackHost.prepareForFreshPlayback(autoPlay = true)
             if (viewModel.playPrevious()) {
                 autoAdvanceSecondsLeft = null
             } else if (isSeekable) {
@@ -586,81 +579,50 @@ fun PlayerScreen(
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
                 Lifecycle.Event.ON_START -> {
-                    HampVidPlaybackHost.isUiInForeground = true
-                    HampVidPlaybackHost.keepAliveInBackground = false
                     attachVideoSurface = true
                     serviceSessionActive = true
                     val src = currentActiveSource
                     if (!currentOfflineOnly && src != null && !MediaSelection.isFreshRemoteSource(src)) {
                         viewModel.retryDetails(force = false)
                     }
-                    HampVidPlaybackHost.bindViewModel(context, viewModel)
+                    HampVidPlaybackHost.onHostStart(context, viewModel)
                 }
                 Lifecycle.Event.ON_RESUME -> {
-                    HampVidPlaybackHost.isUiInForeground = true
                     pipDismissedPendingStop = false
                     attachVideoSurface = true
-                    if (HampVidPlaybackHost.pausedByLifecycle) {
-                        HampVidPlaybackHost.pausedByLifecycle = false
-                        HampVidPlaybackHost.exoPlayer?.let { player ->
-                            if (!player.playWhenReady && HampVidPlaybackHost.shouldAutoPlay) {
-                                player.play()
-                            }
-                        }
-                    }
+                    HampVidPlaybackHost.onHostResume()
                 }
                 Lifecycle.Event.ON_PAUSE -> {
-                    HampVidPlaybackHost.isUiInForeground = false
-                    val player = HampVidPlaybackHost.exoPlayer
-                    val inPipOrTransition = (activity?.isInPictureInPictureMode == true) ||
-                        currentIsInPipMode ||
-                        currentCanAutoEnterPip
-                    val keepAudioOnBackground = currentBackgroundEnabled &&
-                        player != null &&
-                        (player.isPlaying || player.playWhenReady)
-
-                    if (player != null) {
-                        val wasAutoPlay = HampVidPlaybackHost.shouldAutoPlay || player.playWhenReady
-                        val snapPos = HampVidPlaybackHost.snapshotCurrentPosition()
-                        val dur = player.duration.takeIf { it != androidx.media3.common.C.TIME_UNSET && it > 0L }
-                            ?: runtime.durationMs
-                        if (dur > 0L && !player.isCurrentMediaItemLive) {
-                            viewModel.flushProgress(snapPos, dur)
-                        }
-                        viewModel.savePlaybackSnapshot(
-                            positionMs = snapPos,
-                            autoPlay = wasAutoPlay
-                        )
-                        if (!inPipOrTransition && !keepAudioOnBackground) {
-                            if (wasAutoPlay && player.playWhenReady) {
-                                HampVidPlaybackHost.pausedByLifecycle = true
-                            }
-                            if (player.isPlaying || player.playWhenReady) {
-                                player.pause()
-                            }
-                        }
-                    }
+                    HampVidPlaybackHost.onHostPause(
+                        isChangingConfigurations = activity?.isChangingConfigurations == true,
+                        activityInPipMode = activity?.isInPictureInPictureMode == true || currentIsInPipMode,
+                        backgroundEnabled = currentBackgroundEnabled,
+                        viewModel = viewModel
+                    )
                 }
                 Lifecycle.Event.ON_STOP -> {
-                    HampVidPlaybackHost.isUiInForeground = false
-                    val player = HampVidPlaybackHost.exoPlayer
-                    val isScreenInteractive = powerManager?.isInteractive != false
-                    val dismissedFromPip = currentPipDismissedPendingStop && isScreenInteractive
-                    val activePlayback = player != null && (player.isPlaying || player.playWhenReady)
-                    val stayAliveInBackground = !dismissedFromPip && currentBackgroundEnabled && activePlayback
-
+                    if (activity?.isChangingConfigurations == true) return@LifecycleEventObserver
+                    if (currentPipDismissedPendingStop) {
+                        HampVidPlaybackHost.updatePipMode(currentIsInPipMode, updateDismissPending = true)
+                    }
+                    val stayAliveInBackground = HampVidPlaybackHost.onHostStop(
+                        isChangingConfigurations = false,
+                        isInteractive = powerManager?.isInteractive != false,
+                        backgroundEnabled = currentBackgroundEnabled,
+                        alwaysStopServiceOnSuspend = true,
+                        onStopService = {
+                            runCatching {
+                                context.stopService(Intent(context, HampVidPlaybackService::class.java))
+                            }
+                        }
+                    )
                     if (stayAliveInBackground) {
-                        HampVidPlaybackHost.keepAliveInBackground = true
                         attachVideoSurface = false
                         serviceSessionActive = true
                     } else {
                         pipDismissedPendingStop = false
                         attachVideoSurface = false
                         serviceSessionActive = false
-                        HampVidPlaybackHost.pauseAndSuspendForStop(forceAutoPlayOff = dismissedFromPip)
-                        runCatching {
-                            context.stopService(Intent(context, HampVidPlaybackService::class.java))
-                        }
                     }
                 }
                 else -> Unit
@@ -717,9 +679,7 @@ fun PlayerScreen(
             delay(1000L)
         }
         autoAdvanceSecondsLeft = null
-        HampVidPlaybackHost.shouldAutoPlay = true
-        HampVidPlaybackHost.pendingRestorePositionMs = 0L
-        HampVidPlaybackHost.restorePending = false
+        HampVidPlaybackHost.prepareForFreshPlayback(autoPlay = true)
         viewModel.playNext()
     }
 
@@ -857,16 +817,12 @@ fun PlayerScreen(
         },
         onPlayOnline = {
             controlsInteractionToken++
-            HampVidPlaybackHost.shouldAutoPlay = true
-            HampVidPlaybackHost.pendingRestorePositionMs = 0L
-            HampVidPlaybackHost.restorePending = false
+            HampVidPlaybackHost.prepareForFreshPlayback(autoPlay = true)
             onPlayOnline()
         },
         onRetryDetails = {
             controlsInteractionToken++
-            HampVidPlaybackHost.shouldAutoPlay = true
-            exoPlayer?.playWhenReady = true
-            viewModel.retryDetails()
+            HampVidPlaybackHost.retryPlayback(viewModel)
         },
         onPlayPause = { performPlayPause() },
         onPrevious = { performPrevious() },
@@ -1154,23 +1110,17 @@ fun PlayerScreen(
                                 onToggleDescription = { descriptionExpanded = !descriptionExpanded },
                                 onRetryDetails = { viewModel.retryDetails() },
                                 onRetryStreamError = {
-                                    HampVidPlaybackHost.shouldAutoPlay = true
-                                    exoPlayer?.playWhenReady = true
-                                    viewModel.retryDetails()
+                                    HampVidPlaybackHost.retryPlayback(viewModel)
                                 },
                                 onPlayOnline = {
-                                    HampVidPlaybackHost.shouldAutoPlay = true
-                                    HampVidPlaybackHost.pendingRestorePositionMs = 0L
-                                    HampVidPlaybackHost.restorePending = false
+                                    HampVidPlaybackHost.prepareForFreshPlayback(autoPlay = true)
                                     onPlayOnline()
                                 },
                                 onRetryComments = { viewModel.retryComments() },
                                 onLoadMoreComments = { viewModel.loadMoreComments() },
                                 onRetryRelated = { viewModel.retryRelated() },
                                 onOpenVideo = { rel ->
-                                    HampVidPlaybackHost.shouldAutoPlay = true
-                                    HampVidPlaybackHost.pendingRestorePositionMs = 0L
-                                    HampVidPlaybackHost.restorePending = false
+                                    HampVidPlaybackHost.prepareForFreshPlayback(autoPlay = true)
                                     onOpenVideo(rel)
                                 },
                                 onPrevious = { performPrevious() },
@@ -1261,23 +1211,17 @@ fun PlayerScreen(
                                     onToggleDescription = { descriptionExpanded = !descriptionExpanded },
                                     onRetryDetails = { viewModel.retryDetails() },
                                     onRetryStreamError = {
-                                        HampVidPlaybackHost.shouldAutoPlay = true
-                                        exoPlayer?.playWhenReady = true
-                                        viewModel.retryDetails()
+                                        HampVidPlaybackHost.retryPlayback(viewModel)
                                     },
                                     onPlayOnline = {
-                                        HampVidPlaybackHost.shouldAutoPlay = true
-                                        HampVidPlaybackHost.pendingRestorePositionMs = 0L
-                                        HampVidPlaybackHost.restorePending = false
+                                        HampVidPlaybackHost.prepareForFreshPlayback(autoPlay = true)
                                         onPlayOnline()
                                     },
                                     onRetryComments = { viewModel.retryComments() },
                                     onLoadMoreComments = { viewModel.loadMoreComments() },
                                     onRetryRelated = { viewModel.retryRelated() },
                                     onOpenVideo = { rel ->
-                                        HampVidPlaybackHost.shouldAutoPlay = true
-                                        HampVidPlaybackHost.pendingRestorePositionMs = 0L
-                                        HampVidPlaybackHost.restorePending = false
+                                        HampVidPlaybackHost.prepareForFreshPlayback(autoPlay = true)
                                         onOpenVideo(rel)
                                     },
                                     onPrevious = { performPrevious() },
@@ -1327,8 +1271,7 @@ fun PlayerScreen(
                 exoPlayer?.currentPosition ?: -1L
             }
             if (pos >= 0L) {
-                HampVidPlaybackHost.pendingRestorePositionMs = pos
-                HampVidPlaybackHost.restorePending = true
+                HampVidPlaybackHost.requestRestoreAt(pos)
             }
             viewModel.selectAudioTrack(trackId)
         },
@@ -1349,8 +1292,7 @@ fun PlayerScreen(
                     exoPlayer?.currentPosition ?: -1L
                 }
                 if (pos >= 0L) {
-                    HampVidPlaybackHost.pendingRestorePositionMs = pos
-                    HampVidPlaybackHost.restorePending = true
+                    HampVidPlaybackHost.requestRestoreAt(pos)
                 }
             }
             viewModel.selectQualityOption(option)
@@ -1361,9 +1303,7 @@ fun PlayerScreen(
         showQueueSheet = showQueueSheet,
         onDismissQueueSheet = { showQueueSheet = false },
         onSelectQueueIndex = { index ->
-            HampVidPlaybackHost.shouldAutoPlay = true
-            HampVidPlaybackHost.pendingRestorePositionMs = 0L
-            HampVidPlaybackHost.restorePending = false
+            HampVidPlaybackHost.prepareForFreshPlayback(autoPlay = true)
             viewModel.playQueueIndex(index)
         },
         onRemoveQueueIndex = { index -> viewModel.removeFromQueue(index) },

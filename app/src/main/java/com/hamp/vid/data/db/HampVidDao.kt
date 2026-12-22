@@ -69,6 +69,9 @@ interface HampVidDao {
     @Query("SELECT * FROM saves")
     suspend fun getSavesOnce(): List<SavedVideoEntity>
 
+    @Query("SELECT * FROM saves WHERE videoId = :videoId LIMIT 1")
+    suspend fun getSaveByVideoId(videoId: String): SavedVideoEntity?
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertSave(item: SavedVideoEntity)
 

@@ -53,9 +53,15 @@ class HampVidApplication : Application(), ImageLoaderFactory {
         super.onCreate()
         CipherDecipherer.initDiskCache(cacheDir)
         applicationScope.launch {
-            googleAuthManager.hydratePersistedState()
-            if (googleAuthManager.ensureSilentSessionOnStartup()) {
-                youTubeSyncRepository.syncAll(silentErrors = true)
+            try {
+                googleAuthManager.hydratePersistedState()
+                if (googleAuthManager.ensureSilentSessionOnStartup()) {
+                    youTubeSyncRepository.syncAll(silentErrors = true)
+                }
+            } catch (ce: kotlinx.coroutines.CancellationException) {
+                throw ce
+            } catch (_: Throwable) {
+                // Keep app startup resilient when auth/network stack is unavailable
             }
         }
         applicationScope.launch {

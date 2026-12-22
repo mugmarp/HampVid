@@ -1,0 +1,180 @@
+package com.hamp.vid.ui.player
+
+import com.hamp.vid.data.db.LibraryRepository
+import com.hamp.vid.data.db.LocalVideoMetadata
+import com.hamp.vid.data.download.DownloadRepository
+import com.hamp.vid.domain.LiveVideo
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.withTimeoutOrNull
+
+/**
+ * Owns queue hydration (playlists and offline downloads) and pure queue transition math.
+ */
+internal class PlayerQueueController(
+    private val libraryRepository: LibraryRepository,
+    private val downloadRepository: DownloadRepository,
+    private val uiState: MutableStateFlow<PlayerUiState>,
+    private val activeLocalUriProvider: () -> String?
+) {
+
+    data class QueueTransition(
+        val target: QueuedVideoItem,
+        val nextQueue: List<QueuedVideoItem>,
+        val nextIndex: Int
+    )
+
+    suspend fun hydratePlaylistQueue(
+        targetPlaylistId: String,
+        requestedIndex: Int,
+        initialId: String
+    ) {
+        val playlist = libraryRepository.getPlaylist(targetPlaylistId) ?: return
+        val items = libraryRepository.getPlaylistItems(targetPlaylistId)
+        if (items.isEmpty()) return
+        val catalog = libraryRepository.videoCatalog.first()
+        val historyById = libraryRepository.history.first().associateBy { it.videoId }
+        val cur = uiState.value
+        val hydrated = items.map { entry ->
+            val vid = entry.videoId
+            val meta = catalog[vid] ?: historyById[vid]?.let {
+                LocalVideoMetadata(it.title, it.channel, it.thumbnail)
+            }
+            val existing = cur.queue.firstOrNull { it.videoId == vid }
+            QueuedVideoItem(
+                videoId = vid,
+                title = meta?.title?.takeIf { it.isNotBlank() }
+                    ?: existing?.title?.takeIf { it.isNotBlank() && it != "Loading video…" }
+                    ?: "Video $vid",
+                channel = meta?.channel?.takeIf { it.isNotBlank() } ?: existing?.channel.orEmpty(),
+                thumbnail = meta?.thumbnail?.takeIf { it.isNotBlank() } ?: existing?.thumbnail.orEmpty(),
+                localUri = existing?.localUri,
+                durationLabel = existing?.durationLabel
+            )
+        }
+        val currentId = uiState.value.videoId
+        val idx = when {
+            requestedIndex in hydrated.indices && hydrated[requestedIndex].videoId == initialId -> requestedIndex
+            else -> hydrated.indexOfFirst { it.videoId == currentId }.takeIf { it >= 0 }
+                ?: hydrated.indexOfFirst { it.videoId == initialId }.takeIf { it >= 0 }
+                ?: 0
+        }
+        uiState.update { stateNow ->
+            stateNow.copy(
+                playlistId = playlist.id,
+                playlistName = playlist.name,
+                queue = hydrated,
+                queueIndex = idx
+            )
+        }
+    }
+
+    suspend fun hydrateOfflineQueue(initialId: String) {
+        val downloadsList = downloadRepository.downloads.value.ifEmpty {
+            withTimeoutOrNull(1500L) {
+                downloadRepository.downloads.first { it.isNotEmpty() }
+            }.orEmpty()
+        }
+        val completed = downloadsList.filter { it.status == "completed" && !it.uri.isNullOrBlank() }
+        if (completed.size <= 1) return
+        val hydrated = completed.map { item ->
+            QueuedVideoItem(
+                videoId = item.videoId,
+                title = item.title.ifBlank { "Offline Video" },
+                channel = item.channel,
+                thumbnail = item.thumbnail,
+                localUri = item.uri
+            )
+        }
+        val currentId = uiState.value.videoId
+        val activeLocalUri = activeLocalUriProvider()
+        val idx = hydrated.indexOfFirst {
+            it.videoId == currentId && (activeLocalUri == null || it.localUri == activeLocalUri)
+        }.takeIf { it >= 0 }
+            ?: hydrated.indexOfFirst { it.videoId == initialId }.takeIf { it >= 0 }
+            ?: 0
+        uiState.update { stateNow ->
+            stateNow.copy(
+                playlistName = stateNow.playlistName ?: "Offline Downloads",
+                queue = hydrated,
+                queueIndex = idx
+            )
+        }
+    }
+
+    fun computeNext(cur: PlayerUiState): QueueTransition? {
+        val target = cur.nextQueueItem ?: return null
+        return when {
+            cur.hasExplicitNext -> QueueTransition(target, cur.queue, cur.queueIndex + 1)
+            cur.loopQueue && cur.queue.size > 1 -> QueueTransition(target, cur.queue, 0)
+            else -> {
+                val baseQueue = cur.queue.ifEmpty {
+                    listOf(
+                        QueuedVideoItem(
+                            videoId = cur.videoId,
+                            title = cur.title,
+                            channel = cur.channel,
+                            thumbnail = cur.thumbnail,
+                            localUri = cur.localUri
+                        )
+                    )
+                }
+                val safeEnd = (cur.queueIndex + 1).coerceAtMost(baseQueue.size)
+                QueueTransition(target, baseQueue.take(safeEnd) + target, safeEnd)
+            }
+        }
+    }
+
+    fun computePrevious(cur: PlayerUiState): QueueTransition? {
+        val prevIdx = cur.queueIndex - 1
+        val target = cur.queue.getOrNull(prevIdx) ?: return null
+        return QueueTransition(target, cur.queue, prevIdx)
+    }
+
+    fun computeQueueIndex(cur: PlayerUiState, index: Int): QueueTransition? {
+        if (index == cur.queueIndex) return null
+        val target = cur.queue.getOrNull(index) ?: return null
+        return QueueTransition(target, cur.queue, index)
+    }
+
+    fun computeRelated(cur: PlayerUiState, video: LiveVideo): QueueTransition? {
+        if (video.id == cur.videoId) return null
+        val existingIdx = cur.queue.indexOfFirst { it.videoId == video.id }
+        if (existingIdx >= 0) {
+            return QueueTransition(cur.queue[existingIdx], cur.queue, existingIdx)
+        }
+        val item = QueuedVideoItem(
+            videoId = video.id,
+            title = video.title,
+            channel = video.channel,
+            thumbnail = video.thumbnail,
+            durationLabel = video.duration
+        )
+        val baseQueue = cur.queue.ifEmpty {
+            listOf(
+                QueuedVideoItem(
+                    videoId = cur.videoId,
+                    title = cur.title,
+                    channel = cur.channel,
+                    thumbnail = cur.thumbnail,
+                    localUri = cur.localUri
+                )
+            )
+        }
+        val safeEnd = (cur.queueIndex + 1).coerceAtMost(baseQueue.size)
+        val updatedQueue = baseQueue.take(safeEnd) + item + baseQueue.drop(safeEnd)
+        return QueueTransition(item, updatedQueue, safeEnd)
+    }
+
+    fun removeAt(index: Int) {
+        uiState.update { cur ->
+            if (index !in cur.queue.indices || index == cur.queueIndex || cur.queue.size <= 1) {
+                return@update cur
+            }
+            val updated = cur.queue.toMutableList().apply { removeAt(index) }
+            val nextIdx = if (index < cur.queueIndex) (cur.queueIndex - 1).coerceAtLeast(0) else cur.queueIndex
+            cur.copy(queue = updated, queueIndex = nextIdx.coerceIn(0, updated.lastIndex))
+        }
+    }
+}

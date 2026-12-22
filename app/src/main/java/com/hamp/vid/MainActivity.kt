@@ -82,8 +82,6 @@ import androidx.lifecycle.ViewModelStore
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
-import androidx.media3.common.C
-import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
@@ -352,17 +350,10 @@ private fun HampVidAppShell(widthSizeClass: WindowWidthSizeClass) {
     }
 
     fun closeMiniPlayer() {
-        val existing = playbackHolder.activeViewModel.value
-        if (existing != null) {
-            val dur = HampVidPlaybackHost.runtimeState.value.durationMs
-            val pos = HampVidPlaybackHost.snapshotCurrentPosition()
-            if (dur > 0L) {
-                existing.flushProgress(pos, dur)
+        HampVidPlaybackHost.closeSession(playbackHolder.activeViewModel.value) {
+            runCatching {
+                context.stopService(Intent(context, HampVidPlaybackService::class.java))
             }
-        }
-        HampVidPlaybackHost.releaseAll()
-        runCatching {
-            context.stopService(Intent(context, HampVidPlaybackService::class.java))
         }
         playbackHolder.clearActive()
     }
@@ -384,68 +375,31 @@ private fun HampVidAppShell(widthSizeClass: WindowWidthSizeClass) {
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
                 Lifecycle.Event.ON_START -> {
-                    HampVidPlaybackHost.isUiInForeground = true
-                    HampVidPlaybackHost.keepAliveInBackground = false
-                    HampVidPlaybackHost.bindViewModel(context, vm)
+                    HampVidPlaybackHost.onHostStart(context, vm)
                 }
                 Lifecycle.Event.ON_RESUME -> {
-                    HampVidPlaybackHost.isUiInForeground = true
-                    HampVidPlaybackHost.pipDismissedPendingStop = false
-                    if (HampVidPlaybackHost.pausedByLifecycle) {
-                        HampVidPlaybackHost.pausedByLifecycle = false
-                        HampVidPlaybackHost.exoPlayer?.let { player ->
-                            if (!player.playWhenReady && HampVidPlaybackHost.shouldAutoPlay) {
-                                player.play()
-                            }
-                        }
-                    }
+                    HampVidPlaybackHost.onHostResume()
                 }
                 Lifecycle.Event.ON_PAUSE -> {
-                    if (activity?.isChangingConfigurations == true) return@LifecycleEventObserver
-                    HampVidPlaybackHost.isUiInForeground = false
-                    val player = HampVidPlaybackHost.exoPlayer
-                    val inPipOrTransition = (activity?.isInPictureInPictureMode == true) ||
-                        HampVidPlaybackHost.isInPipMode ||
-                        (HampVidPlaybackHost.isPlayerScreenVisible && HampVidPlaybackHost.canAutoEnterPip)
-                    val keepAudio = backgroundEnabled && player != null && (player.isPlaying || player.playWhenReady)
-                    if (player != null) {
-                        val wasAutoPlay = HampVidPlaybackHost.shouldAutoPlay || player.playWhenReady
-                        val snapPos = HampVidPlaybackHost.snapshotCurrentPosition()
-                        val dur = player.duration.takeIf { it != C.TIME_UNSET && it > 0L }
-                            ?: HampVidPlaybackHost.runtimeState.value.durationMs
-                        if (dur > 0L && !player.isCurrentMediaItemLive) {
-                            vm.flushProgress(snapPos, dur)
-                        }
-                        vm.savePlaybackSnapshot(positionMs = snapPos, autoPlay = wasAutoPlay)
-                        if (!inPipOrTransition && !keepAudio) {
-                            if (wasAutoPlay && player.playWhenReady) {
-                                HampVidPlaybackHost.pausedByLifecycle = true
-                            }
-                            if (player.isPlaying || player.playWhenReady) {
-                                player.pause()
-                            }
-                        }
-                    }
+                    HampVidPlaybackHost.onHostPause(
+                        isChangingConfigurations = activity?.isChangingConfigurations == true,
+                        activityInPipMode = activity?.isInPictureInPictureMode == true,
+                        backgroundEnabled = backgroundEnabled,
+                        viewModel = vm
+                    )
                 }
                 Lifecycle.Event.ON_STOP -> {
-                    if (activity?.isChangingConfigurations == true) return@LifecycleEventObserver
-                    HampVidPlaybackHost.isUiInForeground = false
-                    val player = HampVidPlaybackHost.exoPlayer
-                    val isInteractive = powerManager?.isInteractive != false
-                    val dismissedFromPip = HampVidPlaybackHost.pipDismissedPendingStop && isInteractive
-                    val activePlayback = player != null && (player.isPlaying || player.playWhenReady)
-                    val stayAlive = !dismissedFromPip && backgroundEnabled && activePlayback
-                    if (stayAlive) {
-                        HampVidPlaybackHost.keepAliveInBackground = true
-                    } else {
-                        HampVidPlaybackHost.pipDismissedPendingStop = false
-                        HampVidPlaybackHost.pauseAndSuspendForStop(forceAutoPlayOff = dismissedFromPip)
-                        if (dismissedFromPip || isInteractive || !backgroundEnabled) {
+                    HampVidPlaybackHost.onHostStop(
+                        isChangingConfigurations = activity?.isChangingConfigurations == true,
+                        isInteractive = powerManager?.isInteractive != false,
+                        backgroundEnabled = backgroundEnabled,
+                        alwaysStopServiceOnSuspend = false,
+                        onStopService = {
                             runCatching {
                                 context.stopService(Intent(context, HampVidPlaybackService::class.java))
                             }
                         }
-                    }
+                    )
                 }
                 else -> Unit
             }
@@ -518,18 +472,7 @@ private fun HampVidAppShell(widthSizeClass: WindowWidthSizeClass) {
                                     }
                                 },
                                 onTogglePlayPause = {
-                                    val player = HampVidPlaybackHost.exoPlayer
-                                        ?: HampVidPlaybackHost.bindViewModel(context, vm)
-                                    if (player.isPlaying) {
-                                        HampVidPlaybackHost.shouldAutoPlay = false
-                                        player.pause()
-                                    } else {
-                                        if (player.playbackState == Player.STATE_ENDED) {
-                                            player.seekTo(0L)
-                                        }
-                                        HampVidPlaybackHost.shouldAutoPlay = true
-                                        player.play()
-                                    }
+                                    HampVidPlaybackHost.togglePlayPause(context, vm)
                                 },
                                 onClose = { closeMiniPlayer() },
                                 modifier = if (showBottomNav) {
