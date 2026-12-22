@@ -131,8 +131,19 @@ object PlayerExtractor {
         if (excludeClients.isEmpty()) return defaultPlayerClientOrder
         val normalized = excludeClients.map { it.trim().uppercase() }.toSet()
         return defaultPlayerClientOrder
-            .filterNot { it.clientName.uppercase() in normalized }
+            .filterNot {
+                it.clientName.uppercase() in normalized ||
+                    it.diagnosticName.uppercase() in normalized
+            }
             .ifEmpty { defaultPlayerClientOrder }
+    }
+
+    internal fun selectLoginRetryClientOrder(excludeClients: Set<String>): List<InnerTubeClientConfig> {
+        val base = selectClientOrder(excludeClients)
+        return base
+            .filter { it.isWebLike }
+            .distinctBy { it.clientName }
+            .ifEmpty { base.distinctBy { it.clientName } }
     }
 
     suspend fun extractPlayer(
@@ -199,7 +210,7 @@ object PlayerExtractor {
             return bundle
         }
 
-        suspend fun runCascadeAttempt(): JSONObject = client.postWithVisitorCascade(
+        suspend fun runCascadeAttempt(clientOrder: List<InnerTubeClientConfig>): JSONObject = client.postWithVisitorCascade(
             endpoint = "player",
             bodyBuilder = { config, attemptVisitor ->
                 val (sts, tokens) = if (config.isWebLike) {
@@ -237,7 +248,7 @@ object PlayerExtractor {
                     }
                 }
             },
-            clientOrder = selectClientOrder(excludeClients),
+            clientOrder = clientOrder,
             region = region,
             awaitVisitorBootstrap = false,
             awaitVisitorForClient = { it.isWebLike },
@@ -245,8 +256,10 @@ object PlayerExtractor {
         ) { res, clientConfig, attemptVisitor ->
             val status = res.optJSONObject("playabilityStatus")?.optString("status")
             val activePoToken = if (clientConfig.isWebLike) {
-                val bundle = poTokensByVisitor[attemptVisitor.orEmpty()]
-                    ?: poTokensByVisitor[bootstrap.visitorData.orEmpty()]
+                val resolvedVisitorKey = (attemptVisitor?.takeIf { it.isNotBlank() }
+                    ?: client.currentWebVisitorData()
+                    ?: bootstrap.visitorData).orEmpty()
+                val bundle = poTokensByVisitor[resolvedVisitorKey]
                 bundle?.streamingPoToken ?: bundle?.playerPoToken
             } else {
                 null
@@ -344,7 +357,7 @@ object PlayerExtractor {
         }.data
 
         val response: JSONObject = try {
-            runCascadeAttempt()
+            runCascadeAttempt(selectClientOrder(excludeClients))
         } catch (error: InnerTubeCascadeException) {
             val saved = partialResponse
             if (saved != null) {
@@ -358,7 +371,8 @@ object PlayerExtractor {
                     poTokenProvider?.invalidateSession()
                     poTokensByVisitor.clear()
                     try {
-                        runCascadeAttempt()
+                        // Only web-like clients use invalidated visitorData/PoTokens; avoid re-hitting native clients.
+                        runCascadeAttempt(selectLoginRetryClientOrder(excludeClients))
                     } catch (retryError: InnerTubeCascadeException) {
                         val retrySaved = partialResponse
                         if (retrySaved != null) {

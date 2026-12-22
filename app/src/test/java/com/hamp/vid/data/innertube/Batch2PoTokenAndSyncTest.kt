@@ -146,7 +146,26 @@ class Batch2PoTokenAndSyncTest {
         )
         assertTrue(WebViewBotGuardPoTokenProvider.shouldSkipForEnvironment("google/sdk_gphone64_arm64/ranchu"))
         assertTrue(WebViewBotGuardPoTokenProvider.shouldSkipForEnvironment("android emulator goldfish"))
+        assertTrue(WebViewBotGuardPoTokenProvider.shouldSkipForEnvironment("generic_x86_64/sdk_phone"))
         assertFalse(WebViewBotGuardPoTokenProvider.shouldSkipForEnvironment("google/husky/pixel 8 pro march"))
+        assertFalse(WebViewBotGuardPoTokenProvider.shouldSkipForEnvironment("samsung/sm-a546b/generic-camera-hal"))
+        assertFalse(WebViewBotGuardPoTokenProvider.shouldSkipForEnvironment("intel arc laptop"))
+    }
+
+    @Test
+    fun `PlayerExtractor distinguishes WEB_SAFARI and scopes LOGIN_REQUIRED retry to distinct web clients`() {
+        val withoutSafari = PlayerExtractor.selectClientOrder(setOf("WEB_SAFARI"))
+        assertFalse(withoutSafari.any { it.diagnosticName == "WEB_SAFARI" })
+        assertTrue(withoutSafari.any { it.diagnosticName == "WEB" })
+
+        val withoutWebFamily = PlayerExtractor.selectClientOrder(setOf("WEB"))
+        assertFalse(withoutWebFamily.any { it.clientName == "WEB" })
+
+        val retryClients = PlayerExtractor.selectLoginRetryClientOrder(emptySet())
+        assertTrue(retryClients.all { it.isWebLike })
+        assertEquals(retryClients.map { it.clientName }.distinct(), retryClients.map { it.clientName })
+        assertFalse(retryClients.any { it.clientName == "ANDROID_VR" || it.clientName == "IOS" || it.clientName == "ANDROID" })
+        assertTrue(retryClients.size < PlayerExtractor.defaultPlayerClientOrder.size)
     }
 
     @Test

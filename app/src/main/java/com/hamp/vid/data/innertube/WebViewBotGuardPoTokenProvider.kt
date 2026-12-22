@@ -24,7 +24,6 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import okhttp3.OkHttpClient
 import org.json.JSONObject
-import com.hamp.vid.domain.MediaSelection
 import java.io.ByteArrayInputStream
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
@@ -578,8 +577,16 @@ class WebViewBotGuardPoTokenProvider(
         private const val MINTER_INIT_TIMEOUT_MS = 8_000L
         private const val MINT_TIMEOUT_MS = 5_000L
 
+        private val GENERIC_EMULATOR_REGEX = Regex("""(?:^|[\s/])generic(?:_x86(?:_64)?|_arm(?:64)?|_phone(?:64)?|64)?(?:[\s/:]|$)""")
+        private val STRICT_WEBVIEW_SKIP_MARKERS = listOf(
+            "fydeos", "vmware", "vbox", "virtualbox", "qemu", "ranchu",
+            "goldfish", "emulator", "chromium", "sdk_gphone"
+        )
+
         internal fun shouldSkipForEnvironment(fingerprint: String): Boolean {
-            return MediaSelection.matchesVirtualFingerprint(fingerprint)
+            val lower = fingerprint.lowercase(Locale.US)
+            return STRICT_WEBVIEW_SKIP_MARKERS.any { it in lower } ||
+                GENERIC_EMULATOR_REGEX.containsMatchIn(lower)
         }
 
         private fun currentDeviceFingerprint(): String = listOf(

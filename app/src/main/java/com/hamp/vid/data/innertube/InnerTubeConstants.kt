@@ -18,7 +18,8 @@ data class InnerTubeClientConfig(
     val isWebLike: Boolean = false,
     val isEmbedded: Boolean = false,
     val originUrl: String? = null,
-    val refererUrl: String? = null
+    val refererUrl: String? = null,
+    val diagnosticName: String = clientName
 )
 
 object InnerTubeConstants {
@@ -43,7 +44,7 @@ object InnerTubeConstants {
 
     val MWEB = InnerTubeClientConfig(
         clientName = "MWEB",
-        clientVersion = "2.20250311.01.00",
+        clientVersion = "2.20260708.00.00",
         osName = "iOS",
         osVersion = "17.4.1",
         platform = "MOBILE",
@@ -56,7 +57,7 @@ object InnerTubeConstants {
 
     val TVHTML5 = InnerTubeClientConfig(
         clientName = "TVHTML5",
-        clientVersion = "7.20250312.16.00",
+        clientVersion = "7.20260707.07.00",
         clientScreen = "WATCH",
         platform = "TV",
         userAgent = "Mozilla/5.0 (SMART-TV; Linux; Tizen 6.5) AppleWebKit/538.1 (KHTML, like Gecko) Version/6.5 TV Safari/538.1",
@@ -92,14 +93,15 @@ object InnerTubeConstants {
 
     val WEB_SAFARI = InnerTubeClientConfig(
         clientName = "WEB",
-        clientVersion = "2.20250311.01.00",
+        clientVersion = "2.20260708.00.00",
         osName = "Macintosh",
         osVersion = "10_15_7",
         platform = "DESKTOP",
         userAgent = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.6 Safari/605.1.15",
         isWebLike = true,
         originUrl = "https://www.youtube.com",
-        refererUrl = "https://www.youtube.com/"
+        refererUrl = "https://www.youtube.com/",
+        diagnosticName = "WEB_SAFARI"
     )
 
     val VISIONOS = InnerTubeClientConfig(
@@ -113,35 +115,9 @@ object InnerTubeConstants {
         refererUrl = "https://www.youtube.com/"
     )
 
-    val TV_EMBEDDED = InnerTubeClientConfig(
-        clientName = "TVHTML5_SIMPLY_EMBEDDED_PLAYER",
-        clientVersion = "2.0",
-        clientScreen = "EMBED",
-        platform = "TV",
-        userAgent = "Mozilla/5.0 (SMART-TV; Linux; Tizen 6.5) AppleWebKit/538.1 (KHTML, like Gecko) Version/6.5 TV Safari/538.1",
-        isWebLike = true,
-        isEmbedded = true,
-        originUrl = "https://www.youtube.com",
-        refererUrl = "https://www.youtube.com/"
-    )
-
-    val WEB_EMBEDDED = InnerTubeClientConfig(
-        clientName = "WEB_EMBEDDED_PLAYER",
-        clientVersion = "1.20250311.01.00",
-        clientScreen = "EMBED",
-        osName = "Windows",
-        osVersion = "10.0",
-        platform = "DESKTOP",
-        userAgent = WATCH_WEB_USER_AGENT,
-        isWebLike = true,
-        isEmbedded = true,
-        originUrl = "https://www.youtube.com",
-        refererUrl = "https://www.youtube.com/"
-    )
-
     val WEB = InnerTubeClientConfig(
         clientName = "WEB",
-        clientVersion = "2.20250311.01.00",
+        clientVersion = "2.20260708.00.00",
         osName = "Windows",
         osVersion = "10.0",
         platform = "DESKTOP",

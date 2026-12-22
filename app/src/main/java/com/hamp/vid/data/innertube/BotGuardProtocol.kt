@@ -2,7 +2,9 @@ package com.hamp.vid.data.innertube
 
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
+import kotlin.coroutines.coroutineContext
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -42,18 +44,21 @@ internal object BotGuardProtocol {
         region: String,
         language: String
     ): BgChallenge = withContext(Dispatchers.IO) {
+        coroutineContext.ensureActive()
         val attChallenge = runCatching {
             fetchChallengeViaInnerTubeAtt(httpClient, visitorData, apiKey, region, language)
         }.onFailure { if (it is CancellationException) throw it }
             .getOrNull()
         if (attChallenge != null) return@withContext attChallenge
 
+        coroutineContext.ensureActive()
         val waaChallenge = runCatching {
             fetchChallengeViaWaaCreate(httpClient, waaApiKey ?: apiKey)
         }.onFailure { if (it is CancellationException) throw it }
             .getOrNull()
         if (waaChallenge != null) return@withContext waaChallenge
 
+        coroutineContext.ensureActive()
         throw IllegalStateException("Could not acquire BotGuard challenge from /att/get or Waa/Create.")
     }
 

@@ -502,14 +502,7 @@ class InnerTubeClient(
     suspend fun postWithCascade(
         endpoint: String,
         bodyBuilder: suspend (InnerTubeClientConfig) -> JSONObject,
-        clientOrder: List<InnerTubeClientConfig> = listOf(
-            InnerTubeConstants.ANDROID_VR,
-            InnerTubeConstants.MWEB,
-            InnerTubeConstants.TVHTML5,
-            InnerTubeConstants.IOS,
-            InnerTubeConstants.ANDROID,
-            InnerTubeConstants.WEB
-        ),
+        clientOrder: List<InnerTubeClientConfig> = PlayerExtractor.defaultPlayerClientOrder,
         region: String = InnerTubeConstants.defaultRegion(),
         awaitVisitorBootstrap: Boolean = false,
         language: String = InnerTubeConstants.defaultLanguage(),
@@ -527,14 +520,7 @@ class InnerTubeClient(
     suspend fun postWithVisitorCascade(
         endpoint: String,
         bodyBuilder: suspend (InnerTubeClientConfig, String?) -> JSONObject,
-        clientOrder: List<InnerTubeClientConfig> = listOf(
-            InnerTubeConstants.ANDROID_VR,
-            InnerTubeConstants.MWEB,
-            InnerTubeConstants.TVHTML5,
-            InnerTubeConstants.IOS,
-            InnerTubeConstants.ANDROID,
-            InnerTubeConstants.WEB
-        ),
+        clientOrder: List<InnerTubeClientConfig> = PlayerExtractor.defaultPlayerClientOrder,
         region: String = InnerTubeConstants.defaultRegion(),
         awaitVisitorBootstrap: Boolean = false,
         language: String = InnerTubeConstants.defaultLanguage(),
@@ -569,16 +555,16 @@ class InnerTubeClient(
                     ?: "No usable stream formats were resolved."
                 attempts.add(
                     InnerTubeAttemptFailure(
-                        client = config.clientName,
+                        client = config.diagnosticName,
                         playabilityStatus = providerStatus,
-                        message = "Client ${config.clientName} returned unplayable data${providerStatus?.let { " ($it)" } ?: ""}: $reason"
+                        message = "Client ${config.diagnosticName} returned unplayable data${providerStatus?.let { " ($it)" } ?: ""}: $reason"
                     )
                 )
             } catch (e: InnerTubeRequestException) {
                 attempts.add(
                     InnerTubeAttemptFailure(
-                        client = config.clientName,
-                        message = e.message ?: "Client ${config.clientName} request failed.",
+                        client = config.diagnosticName,
+                        message = e.message ?: "Client ${config.diagnosticName} request failed.",
                         httpStatus = e.httpStatus
                     )
                 )
@@ -586,8 +572,8 @@ class InnerTubeClient(
                 if (e is kotlinx.coroutines.CancellationException) throw e
                 attempts.add(
                     InnerTubeAttemptFailure(
-                        client = config.clientName,
-                        message = e.message ?: "Client ${config.clientName} request failed."
+                        client = config.diagnosticName,
+                        message = e.message ?: "Client ${config.diagnosticName} request failed."
                     )
                 )
             }
