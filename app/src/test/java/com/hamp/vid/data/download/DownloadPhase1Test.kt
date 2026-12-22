@@ -144,7 +144,7 @@ class DownloadPhase1Test {
     fun `PlayerExtractor selectClientOrder rotates past excluded clients and falls back when all excluded`() {
         val excludedOne = com.hamp.vid.data.innertube.PlayerExtractor.selectClientOrder(setOf("android_vr"))
         assertFalse(excludedOne.any { it.clientName == "ANDROID_VR" })
-        assertEquals("MWEB", excludedOne.first().clientName)
+        assertEquals("VISIONOS", excludedOne.first().clientName)
 
         val excludedAll = com.hamp.vid.data.innertube.PlayerExtractor.selectClientOrder(
             com.hamp.vid.data.innertube.PlayerExtractor.defaultPlayerClientOrder.map { it.clientName }.toSet()

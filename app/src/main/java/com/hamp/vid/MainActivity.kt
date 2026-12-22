@@ -590,6 +590,7 @@ private fun HampVidAppShell(widthSizeClass: WindowWidthSizeClass) {
             modifier = Modifier
                 .fillMaxSize()
                 .padding(bottom = innerPadding.calculateBottomPadding())
+                .consumeWindowInsets(innerPadding)
         ) {
             if (useNavigationRail) {
                 NavigationRail(
