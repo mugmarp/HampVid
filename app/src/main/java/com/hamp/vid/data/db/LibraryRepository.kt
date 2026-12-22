@@ -25,6 +25,8 @@ class LibraryRepository(
 
     val likedVideoIds: Flow<List<String>> = dao.observeLikes().map { list -> list.map { it.videoId } }
 
+    val dislikedVideoIds: Flow<Set<String>> = dao.observeDislikes().map { list -> list.mapTo(HashSet()) { it.videoId } }
+
     val savedVideoIds: Flow<List<String>> = dao.observeSaves().map { list -> list.map { it.videoId } }
 
     val subscriptions: Flow<List<SubscriptionEntity>> = dao.observeSubscriptions()
@@ -330,6 +332,17 @@ class LibraryRepository(
                 liked = !currentlyLiked,
                 likedAtMs = now
             )
+        }
+    }
+
+    suspend fun isVideoDisliked(videoId: String): Boolean =
+        dao.getDislikeByVideoId(videoId) != null
+
+    suspend fun setDisliked(videoId: String, disliked: Boolean) {
+        if (disliked) {
+            dao.upsertDislike(DislikedVideoEntity(videoId = videoId, dislikedAt = System.currentTimeMillis()))
+        } else {
+            dao.deleteDislike(videoId)
         }
     }
 

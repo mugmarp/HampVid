@@ -42,6 +42,24 @@ interface HampVidDao {
     @Query("DELETE FROM likes")
     suspend fun clearLikes()
 
+    @Query("SELECT * FROM dislikes ORDER BY dislikedAt DESC")
+    fun observeDislikes(): Flow<List<DislikedVideoEntity>>
+
+    @Query("SELECT * FROM dislikes")
+    suspend fun getDislikesOnce(): List<DislikedVideoEntity>
+
+    @Query("SELECT * FROM dislikes WHERE videoId = :videoId LIMIT 1")
+    suspend fun getDislikeByVideoId(videoId: String): DislikedVideoEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertDislike(item: DislikedVideoEntity)
+
+    @Query("DELETE FROM dislikes WHERE videoId = :videoId")
+    suspend fun deleteDislike(videoId: String)
+
+    @Query("DELETE FROM dislikes")
+    suspend fun clearDislikes()
+
     @Query("SELECT * FROM saves ORDER BY savedAt DESC")
     fun observeSaves(): Flow<List<SavedVideoEntity>>
 
@@ -433,6 +451,7 @@ interface HampVidDao {
     suspend fun resetAllLocalData() {
         clearHistory()
         clearLikes()
+        clearDislikes()
         clearSaves()
         clearPlaylists()
         clearSubscriptions()

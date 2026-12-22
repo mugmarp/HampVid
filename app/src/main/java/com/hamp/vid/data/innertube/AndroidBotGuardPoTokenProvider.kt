@@ -44,7 +44,7 @@ class AndroidBotGuardPoTokenProvider(
         }
 
         override fun makeContext(): RhinoContext = TimedContext(this).apply {
-            optimizationLevel = -1
+            isInterpretedMode = true
             languageVersion = RhinoContext.VERSION_ES6
             instructionObserverThreshold = 100_000
         }

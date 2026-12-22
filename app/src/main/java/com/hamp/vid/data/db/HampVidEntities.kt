@@ -24,6 +24,12 @@ data class LikedVideoEntity(
     val likedAt: Long
 )
 
+@Entity(tableName = "dislikes")
+data class DislikedVideoEntity(
+    @PrimaryKey val videoId: String,
+    val dislikedAt: Long
+)
+
 @Entity(tableName = "saves")
 data class SavedVideoEntity(
     @PrimaryKey val videoId: String,

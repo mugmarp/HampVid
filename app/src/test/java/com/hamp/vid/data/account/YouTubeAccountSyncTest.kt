@@ -457,7 +457,12 @@ class YouTubeAccountSyncTest {
             v1Helper.close()
 
             val db = Room.databaseBuilder(context, HampVidDatabase::class.java, dbName)
-                .addMigrations(HampVidDatabase.MIGRATION_1_2, HampVidDatabase.MIGRATION_2_3, HampVidDatabase.MIGRATION_3_4)
+                .addMigrations(
+                    HampVidDatabase.MIGRATION_1_2,
+                    HampVidDatabase.MIGRATION_2_3,
+                    HampVidDatabase.MIGRATION_3_4,
+                    HampVidDatabase.MIGRATION_4_5
+                )
                 .allowMainThreadQueries()
                 .build()
             try {
@@ -579,7 +584,11 @@ class YouTubeAccountSyncTest {
             v2Helper.close()
 
             val db = Room.databaseBuilder(context, HampVidDatabase::class.java, dbName)
-                .addMigrations(HampVidDatabase.MIGRATION_2_3, HampVidDatabase.MIGRATION_3_4)
+                .addMigrations(
+                    HampVidDatabase.MIGRATION_2_3,
+                    HampVidDatabase.MIGRATION_3_4,
+                    HampVidDatabase.MIGRATION_4_5
+                )
                 .allowMainThreadQueries()
                 .build()
             try {

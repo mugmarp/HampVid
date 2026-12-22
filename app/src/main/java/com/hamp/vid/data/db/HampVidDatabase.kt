@@ -16,9 +16,10 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         PlaylistItemEntity::class,
         SubscriptionEntity::class,
         VideoCatalogEntity::class,
-        OfflineVideoExtrasEntity::class
+        OfflineVideoExtrasEntity::class,
+        DislikedVideoEntity::class
     ],
-    version = 4,
+    version = 5,
     exportSchema = true
 )
 abstract class HampVidDatabase : RoomDatabase() {
@@ -75,6 +76,20 @@ abstract class HampVidDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_4_5 = object : Migration(4, 5) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `dislikes` (
+                        `videoId` TEXT NOT NULL,
+                        `dislikedAt` INTEGER NOT NULL,
+                        PRIMARY KEY(`videoId`)
+                    )
+                    """.trimIndent()
+                )
+            }
+        }
+
         @Volatile
         private var instance: HampVidDatabase? = null
 
@@ -85,7 +100,7 @@ abstract class HampVidDatabase : RoomDatabase() {
                     HampVidDatabase::class.java,
                     "hampvid_local.db"
                 )
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
                     .setJournalMode(JournalMode.WRITE_AHEAD_LOGGING)
                     .build()
                     .also { instance = it }
