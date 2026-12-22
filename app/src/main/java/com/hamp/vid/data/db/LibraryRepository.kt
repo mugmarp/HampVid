@@ -335,6 +335,9 @@ class LibraryRepository(
         }
     }
 
+    suspend fun isVideoLiked(videoId: String): Boolean =
+        dao.getLikeByVideoId(videoId) != null
+
     suspend fun isVideoDisliked(videoId: String): Boolean =
         dao.getDislikeByVideoId(videoId) != null
 

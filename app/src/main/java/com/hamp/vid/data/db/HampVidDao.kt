@@ -33,6 +33,9 @@ interface HampVidDao {
     @Query("SELECT * FROM likes")
     suspend fun getLikesOnce(): List<LikedVideoEntity>
 
+    @Query("SELECT * FROM likes WHERE videoId = :videoId LIMIT 1")
+    suspend fun getLikeByVideoId(videoId: String): LikedVideoEntity?
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertLike(item: LikedVideoEntity)
 

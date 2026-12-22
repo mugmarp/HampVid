@@ -2110,9 +2110,9 @@ class PlayerViewModel(
     fun toggleLike() {
         val state = _uiState.value
         val targetId = state.videoId
-        val wasLiked = isLiked.value
         val meta = LocalVideoMetadata(state.title, state.channel, state.thumbnail)
         viewModelScope.launch {
+            val wasLiked = libraryRepository.isVideoLiked(targetId)
             val wasDisliked = libraryRepository.isVideoDisliked(targetId)
             if (!wasLiked && wasDisliked) {
                 libraryRepository.setDisliked(targetId, disliked = false)
@@ -2138,10 +2138,10 @@ class PlayerViewModel(
     fun toggleDislike() {
         val state = _uiState.value
         val targetId = state.videoId
-        val wasLiked = isLiked.value
         val meta = LocalVideoMetadata(state.title, state.channel, state.thumbnail)
         viewModelScope.launch {
             val wasDisliked = libraryRepository.isVideoDisliked(targetId)
+            val wasLiked = libraryRepository.isVideoLiked(targetId)
             libraryRepository.setDisliked(targetId, disliked = !wasDisliked)
             if (!wasDisliked && wasLiked) {
                 libraryRepository.toggleLike(targetId, meta, currentlyLiked = true)
