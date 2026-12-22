@@ -186,12 +186,11 @@ class WebViewBotGuardPoTokenProvider(
         region: String,
         language: String
     ): WarmWebViewSession {
-        val waaKey = resolveWaaApiKey(apiKey)
         val challenge = BotGuardProtocol.fetchChallenge(
             httpClient = httpClient,
             visitorData = visitorData,
             apiKey = apiKey,
-            waaApiKey = waaKey,
+            waaApiKeyProvider = { resolveWaaApiKey(apiKey) },
             region = region,
             language = language
         )
@@ -218,6 +217,7 @@ class WebViewBotGuardPoTokenProvider(
                 throw IllegalStateException("WebView BotGuard returned an empty snapshot response.")
             }
 
+            val waaKey = resolveWaaApiKey(apiKey)
             val integrity = BotGuardProtocol.requestIntegrityToken(
                 httpClient = httpClient,
                 botguardResponse = bgResponse,

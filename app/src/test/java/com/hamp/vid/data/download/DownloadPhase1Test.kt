@@ -147,11 +147,11 @@ class DownloadPhase1Test {
         assertEquals("VISIONOS", excludedOne.first().clientName)
 
         val excludedAll = com.hamp.vid.data.innertube.PlayerExtractor.selectClientOrder(
-            com.hamp.vid.data.innertube.PlayerExtractor.defaultPlayerClientOrder.map { it.clientName }.toSet()
+            com.hamp.vid.data.innertube.PlayerExtractor.defaultPlayerClientOrder.map { it.diagnosticName }.toSet()
         )
         assertEquals(
-            com.hamp.vid.data.innertube.PlayerExtractor.defaultPlayerClientOrder.map { it.clientName },
-            excludedAll.map { it.clientName }
+            com.hamp.vid.data.innertube.PlayerExtractor.defaultPlayerClientOrder.map { it.diagnosticName },
+            excludedAll.map { it.diagnosticName }
         )
     }
 }

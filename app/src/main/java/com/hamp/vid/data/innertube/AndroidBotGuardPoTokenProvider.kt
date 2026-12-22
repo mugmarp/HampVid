@@ -387,12 +387,11 @@ class AndroidBotGuardPoTokenProvider(
         region: String,
         language: String
     ): WarmBotGuardSession {
-        val waaKey = resolveWaaApiKey(apiKey)
         val challenge = BotGuardProtocol.fetchChallenge(
             httpClient = httpClient,
             visitorData = visitorData,
             apiKey = apiKey,
-            waaApiKey = waaKey,
+            waaApiKeyProvider = { resolveWaaApiKey(apiKey) },
             region = region,
             language = language
         )
@@ -404,6 +403,7 @@ class AndroidBotGuardPoTokenProvider(
 
         val runtime = createRhinoRuntime(interpreterJs, language, region)
         val (bgResponse, signalReady) = runSnapshotInRhino(runtime, challenge)
+        val waaKey = resolveWaaApiKey(apiKey)
         val integrity = BotGuardProtocol.requestIntegrityToken(
             httpClient = httpClient,
             botguardResponse = bgResponse,

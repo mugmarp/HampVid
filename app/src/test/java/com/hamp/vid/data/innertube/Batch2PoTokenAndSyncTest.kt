@@ -195,6 +195,72 @@ class Batch2PoTokenAndSyncTest {
     }
 
     @Test
+    fun `BotGuardProtocol resolves waaApiKey lazily only on Waa Create fallback`() = runBlocking {
+        val keyLookups = AtomicInteger(0)
+        var attShouldSucceed = true
+        val mockHttp = OkHttpClient.Builder()
+            .addInterceptor(Interceptor { chain ->
+                val req = chain.request()
+                val path = req.url.encodedPath
+                when {
+                    path.endsWith("/att/get") && attShouldSucceed -> okResponse(
+                        req,
+                        JSONObject().put(
+                            "bgChallenge",
+                            JSONObject()
+                                .put("program", "prog_att")
+                                .put("globalName", "bgAtt")
+                                .put("interpreterUrl", "//www.gstatic.com/bg/att.js")
+                        ).toString()
+                    )
+                    path.endsWith("/att/get") -> okResponse(req, "{}", code = 404)
+                    path.endsWith("Waa/Create") -> {
+                        assertEquals("waa_lazy_key", req.header("X-Goog-Api-Key"))
+                        okResponse(
+                            req,
+                            JSONObject()
+                                .put("program", "prog_waa")
+                                .put("globalName", "bgWaa")
+                                .put("interpreterUrl", "//www.gstatic.com/bg/waa.js")
+                                .toString()
+                        )
+                    }
+                    else -> okResponse(req, "{}", code = 404)
+                }
+            })
+            .build()
+
+        val attChallenge = BotGuardProtocol.fetchChallenge(
+            httpClient = mockHttp,
+            visitorData = "vis1",
+            apiKey = "api1",
+            waaApiKeyProvider = {
+                keyLookups.incrementAndGet()
+                "waa_lazy_key"
+            },
+            region = "US",
+            language = "en"
+        )
+        assertEquals("prog_att", attChallenge.program)
+        assertEquals(0, keyLookups.get())
+
+        attShouldSucceed = false
+        val waaChallenge = BotGuardProtocol.fetchChallenge(
+            httpClient = mockHttp,
+            visitorData = "vis1",
+            apiKey = "api1",
+            waaApiKeyProvider = {
+                keyLookups.incrementAndGet()
+                "waa_lazy_key"
+            },
+            region = "US",
+            language = "en"
+        )
+        assertEquals("prog_waa", waaChallenge.program)
+        assertEquals(1, keyLookups.get())
+    }
+
+    @Test
     fun `YouTubeAccountApi updatePlaylist, fetchLikedVideos, and rateVideo send expected requests`() = runBlocking {
         val seenRequests = mutableListOf<Pair<Request, String>>()
         val mockHttp = OkHttpClient.Builder()

@@ -485,7 +485,7 @@ class InnerTubeClient(
 
         httpClient.newCall(reqBuilder.build()).execute().use { response ->
             if (!response.isSuccessful) {
-                throw InnerTubeRequestException(cleanEndpoint, clientConfig.clientName, response.code)
+                throw InnerTubeRequestException(cleanEndpoint, clientConfig.diagnosticName, response.code)
             }
             val raw = response.body?.string() ?: throw IOException("Empty response from InnerTube $cleanEndpoint")
             val json = JSONObject(raw)

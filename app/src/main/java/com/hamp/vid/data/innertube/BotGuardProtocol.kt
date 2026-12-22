@@ -14,7 +14,8 @@ import org.json.JSONObject
 import java.util.Base64
 
 /**
- * Shared BotGuard / WAA HTTP protocol helper used by [WebViewBotGuardPoTokenProvider].
+ * Shared BotGuard / WAA HTTP protocol helper used by [WebViewBotGuardPoTokenProvider]
+ * and [AndroidBotGuardPoTokenProvider].
  */
 internal object BotGuardProtocol {
 
@@ -40,7 +41,7 @@ internal object BotGuardProtocol {
         httpClient: OkHttpClient,
         visitorData: String?,
         apiKey: String?,
-        waaApiKey: String?,
+        waaApiKeyProvider: suspend () -> String?,
         region: String,
         language: String
     ): BgChallenge = withContext(Dispatchers.IO) {
@@ -52,8 +53,9 @@ internal object BotGuardProtocol {
         if (attChallenge != null) return@withContext attChallenge
 
         coroutineContext.ensureActive()
+        val waaKey = waaApiKeyProvider() ?: apiKey
         val waaChallenge = runCatching {
-            fetchChallengeViaWaaCreate(httpClient, waaApiKey ?: apiKey)
+            fetchChallengeViaWaaCreate(httpClient, waaKey)
         }.onFailure { if (it is CancellationException) throw it }
             .getOrNull()
         if (waaChallenge != null) return@withContext waaChallenge
@@ -110,7 +112,7 @@ internal object BotGuardProtocol {
         }
     }
 
-    private fun fetchChallengeViaWaaCreate(
+    private suspend fun fetchChallengeViaWaaCreate(
         httpClient: OkHttpClient,
         waaKey: String?
     ): BgChallenge? {
@@ -120,6 +122,7 @@ internal object BotGuardProtocol {
         )
         val payload = JSONArray().put(WAA_REQUEST_KEY).toString()
         for (url in endpoints) {
+            coroutineContext.ensureActive()
             val parsed = runCatching {
                 val req = Request.Builder()
                     .url(url)
@@ -140,7 +143,7 @@ internal object BotGuardProtocol {
                     val raw = resp.body?.string()?.trim() ?: return@use null
                     parseWaaCreatePayload(raw)
                 }
-            }.getOrNull()
+            }.onFailure { if (it is CancellationException) throw it }.getOrNull()
             if (parsed != null) return parsed
         }
         return null
@@ -184,6 +187,7 @@ internal object BotGuardProtocol {
 
         var lastErr: Throwable? = null
         for (url in endpoints) {
+            coroutineContext.ensureActive()
             val result = runCatching {
                 val req = Request.Builder()
                     .url(url)

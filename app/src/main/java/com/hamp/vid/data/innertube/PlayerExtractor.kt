@@ -171,6 +171,7 @@ object PlayerExtractor {
         }
         val cpn = InnerTubeConstants.generateCpn()
         val poTokensByVisitor = mutableMapOf<String, PoTokenBundle?>()
+        val poTokensByClient = mutableMapOf<String, PoTokenBundle?>()
 
         suspend fun ensureWebBootstrap(): InnerTubeBootstrap {
             val current = client.cachedBootstrapSnapshot()
@@ -227,6 +228,9 @@ object PlayerExtractor {
                 } else {
                     null to null
                 }
+                if (config.isWebLike) {
+                    poTokensByClient[config.diagnosticName] = tokens
+                }
                 JSONObject().apply {
                     put("videoId", videoId)
                     put("cpn", cpn)
@@ -256,10 +260,7 @@ object PlayerExtractor {
         ) { res, clientConfig, attemptVisitor ->
             val status = res.optJSONObject("playabilityStatus")?.optString("status")
             val activePoToken = if (clientConfig.isWebLike) {
-                val resolvedVisitorKey = (attemptVisitor?.takeIf { it.isNotBlank() }
-                    ?: client.currentWebVisitorData()
-                    ?: bootstrap.visitorData).orEmpty()
-                val bundle = poTokensByVisitor[resolvedVisitorKey]
+                val bundle = poTokensByClient[clientConfig.diagnosticName]
                 bundle?.streamingPoToken ?: bundle?.playerPoToken
             } else {
                 null
@@ -300,7 +301,7 @@ object PlayerExtractor {
                 )
             if (!hasStreams && isSabrOnlyStreamingData(streaming)) {
                 recordSabrOnlyDetection(
-                    clientName = clientConfig.clientName,
+                    clientName = clientConfig.diagnosticName,
                     hasUstreamerConfig = hasUstreamerConfig(res, streaming)
                 )
             }
@@ -365,11 +366,19 @@ object PlayerExtractor {
                 captionHeaders = partialHeaders
                 saved
             } else {
-                val hadLoginRequired = error.attempts.any { it.playabilityStatus == "LOGIN_REQUIRED" }
-                if (hadLoginRequired) {
+                val activeClients = selectClientOrder(excludeClients)
+                val webLikeNames = activeClients
+                    .filter { it.isWebLike }
+                    .flatMap { listOf(it.clientName, it.diagnosticName) }
+                    .toSet()
+                val hadWebLoginRequired = error.attempts.any {
+                    it.playabilityStatus == "LOGIN_REQUIRED" && it.client in webLikeNames
+                }
+                if (hadWebLoginRequired) {
                     client.invalidateWebSession(region)
                     poTokenProvider?.invalidateSession()
                     poTokensByVisitor.clear()
+                    poTokensByClient.clear()
                     try {
                         // Only web-like clients use invalidated visitorData/PoTokens; avoid re-hitting native clients.
                         runCascadeAttempt(selectLoginRetryClientOrder(excludeClients))
