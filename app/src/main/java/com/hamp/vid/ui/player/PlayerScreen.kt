@@ -85,7 +85,7 @@ import com.hamp.vid.domain.ContentType
 import com.hamp.vid.domain.LiveState
 import com.hamp.vid.domain.LiveVideo
 import com.hamp.vid.domain.MediaSelection
-import com.hamp.vid.domain.NetworkPolicy
+import com.hamp.vid.data.network.AndroidNetworkPolicy
 import com.hamp.vid.playback.HampVidPlaybackHost
 import com.hamp.vid.playback.HampVidPlaybackService
 import com.hamp.vid.playback.isLikelyAudioOnlyUri
@@ -638,7 +638,7 @@ fun PlayerScreen(
     LaunchedEffect(context, state.offlineOnly) {
         if (!state.offlineOnly) {
             val app = context.applicationContext as? com.hamp.vid.HampVidApplication
-            val profileFlow = app?.networkMonitor?.profile ?: NetworkPolicy.observeNetworkProfile(context)
+            val profileFlow = app?.networkMonitor?.profile ?: AndroidNetworkPolicy.observeNetworkProfile(context)
             profileFlow.collect { profile ->
                 viewModel.updateNetworkProfile(profile)
             }

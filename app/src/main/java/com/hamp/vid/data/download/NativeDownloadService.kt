@@ -17,7 +17,7 @@ import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import android.util.Log
-import com.hamp.vid.domain.NetworkPolicy
+import com.hamp.vid.data.network.AndroidNetworkPolicy
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import java.io.FileOutputStream
 import java.util.Locale
@@ -77,7 +77,7 @@ class NativeDownloadService : JobService() {
                             return@execute
                         }
                         val profile = runCatching {
-                            NetworkPolicy.currentProfile(applicationContext)
+                            AndroidNetworkPolicy.currentProfile(applicationContext)
                         }.getOrNull()
                         if (profile?.isOffline == true) {
                             downloads.lock(latestRow.name).withLockValue {

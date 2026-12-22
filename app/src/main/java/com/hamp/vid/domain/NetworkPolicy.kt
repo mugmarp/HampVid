@@ -1,18 +1,5 @@
 package com.hamp.vid.domain
 
-import android.content.Context
-import android.net.ConnectivityManager
-import android.net.Network
-import android.net.NetworkCapabilities
-import android.os.Build
-import kotlinx.coroutines.FlowPreview
-import kotlinx.coroutines.channels.awaitClose
-import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.callbackFlow
-import kotlinx.coroutines.flow.debounce
-import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.flow
-
 data class NetworkPlaybackProfile(
     val initialMaxVideoHeight: Int,
     val maxAudioBitrateBps: Long,
@@ -39,94 +26,7 @@ data class NetworkPlaybackProfile(
 
 object NetworkPolicy {
 
-    fun currentProfile(
-        context: Context,
-        preferSafeAvc: Boolean = MediaSelection.isRiskyVideoDecoder()
-    ): NetworkPlaybackProfile {
-        val cm = runCatching {
-            context.applicationContext.getSystemService(ConnectivityManager::class.java)
-        }.getOrNull() ?: return defaultProfile(preferSafeAvc)
-
-        val caps = runCatching {
-            cm.activeNetwork?.let { cm.getNetworkCapabilities(it) }
-        }.getOrNull() ?: return offlineOrUnknownProfile()
-
-        return resolveProfile(
-            hasInternet = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET),
-            isCaptivePortal = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_CAPTIVE_PORTAL),
-            isUnmeteredCapability = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED) ||
-                (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R &&
-                    caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_TEMPORARILY_NOT_METERED)),
-            isActiveNetworkMetered = cm.isActiveNetworkMetered,
-            isCellular = caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR),
-            isEthernet = caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET),
-            isWifi = caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI),
-            isVpn = caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN),
-            downstreamKbps = caps.linkDownstreamBandwidthKbps.takeIf { it > 0 } ?: 0,
-            preferSafeAvc = preferSafeAvc
-        )
-    }
-
-    @OptIn(FlowPreview::class)
-    fun observeNetworkProfile(
-        context: Context,
-        preferSafeAvc: Boolean = MediaSelection.isRiskyVideoDecoder(),
-        debounceMs: Long = 1_500L
-    ): Flow<NetworkPlaybackProfile> = flow {
-        var initialEmitted = false
-        val upstream = callbackFlow {
-            val appContext = context.applicationContext
-            val cm = runCatching {
-                appContext.getSystemService(ConnectivityManager::class.java)
-            }.getOrNull()
-
-            trySend(currentProfile(appContext, preferSafeAvc))
-            if (cm == null) {
-                awaitClose {}
-                return@callbackFlow
-            }
-
-            val callback = object : ConnectivityManager.NetworkCallback() {
-                override fun onAvailable(network: Network) {
-                    trySend(currentProfile(appContext, preferSafeAvc))
-                }
-
-                override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) {
-                    trySend(currentProfile(appContext, preferSafeAvc))
-                }
-
-                override fun onLost(network: Network) {
-                    trySend(currentProfile(appContext, preferSafeAvc))
-                }
-            }
-            val registered = runCatching {
-                cm.registerDefaultNetworkCallback(callback)
-                true
-            }.getOrDefault(false)
-
-            awaitClose {
-                if (registered) {
-                    runCatching { cm.unregisterNetworkCallback(callback) }
-                }
-            }
-        }
-            .distinctUntilChanged()
-            .debounce {
-                if (!initialEmitted) {
-                    initialEmitted = true
-                    0L
-                } else {
-                    debounceMs
-                }
-            }
-            .distinctUntilChanged()
-
-        upstream.collect { profile ->
-            emit(profile)
-        }
-    }
-
-    internal fun resolveProfile(
+    fun resolveProfile(
         hasInternet: Boolean,
         isCaptivePortal: Boolean,
         isUnmeteredCapability: Boolean,
@@ -219,7 +119,7 @@ object NetworkPolicy {
         )
     }
 
-    private fun offlineOrUnknownProfile(): NetworkPlaybackProfile =
+    fun offlineOrUnknownProfile(): NetworkPlaybackProfile =
         NetworkPlaybackProfile(
             initialMaxVideoHeight = 360,
             maxAudioBitrateBps = 72_000L,
@@ -231,7 +131,7 @@ object NetworkPolicy {
             isCaptivePortal = false
         )
 
-    private fun defaultProfile(preferSafeAvc: Boolean): NetworkPlaybackProfile =
+    fun defaultProfile(preferSafeAvc: Boolean): NetworkPlaybackProfile =
         NetworkPlaybackProfile(
             initialMaxVideoHeight = if (preferSafeAvc) 720 else 1080,
             maxAudioBitrateBps = 192_000L,

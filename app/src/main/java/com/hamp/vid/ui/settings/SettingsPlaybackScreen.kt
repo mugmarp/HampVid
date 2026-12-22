@@ -1,0 +1,281 @@
+package com.hamp.vid.ui.settings
+
+import android.Manifest
+import android.content.pm.PackageManager
+import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.PlaylistPlay
+import androidx.compose.material.icons.outlined.Fullscreen
+import androidx.compose.material.icons.outlined.Headphones
+import androidx.compose.material.icons.outlined.HighQuality
+import androidx.compose.material.icons.outlined.NotificationsActive
+import androidx.compose.material.icons.outlined.PictureInPictureAlt
+import androidx.compose.material.icons.outlined.PlayCircle
+import androidx.compose.material.icons.outlined.ScreenRotation
+import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.RadioButton
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.hamp.vid.R
+import com.hamp.vid.data.DefaultScreenOrientation
+import com.hamp.vid.data.PlaybackPreferences
+import com.hamp.vid.ui.profile.ProfileSettingsViewModel
+
+@Composable
+fun SettingsPlaybackScreen(
+    viewModel: ProfileSettingsViewModel,
+    onBack: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val autoplayNextEnabled by viewModel.autoplayNextEnabled.collectAsStateWithLifecycle()
+    val backgroundPlaybackEnabled by viewModel.backgroundPlaybackEnabled.collectAsStateWithLifecycle()
+    val autoEnterPipEnabled by viewModel.autoEnterPipEnabled.collectAsStateWithLifecycle()
+    val maxAutoQualityHeight by viewModel.maxAutoQualityHeight.collectAsStateWithLifecycle()
+    val defaultOrientation by viewModel.defaultOrientation.collectAsStateWithLifecycle()
+    val autoFullscreen by viewModel.autoFullscreen.collectAsStateWithLifecycle()
+    val showSearchSuggestions by viewModel.showSearchSuggestions.collectAsStateWithLifecycle()
+    val showRelatedContent by viewModel.showRelatedContent.collectAsStateWithLifecycle()
+    val showSubscriptionBadges by viewModel.showSubscriptionBadges.collectAsStateWithLifecycle()
+    var showQualityDialog by remember { mutableStateOf(false) }
+    var showOrientationDialog by remember { mutableStateOf(false) }
+    val context = LocalContext.current
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { /* Background playback still functions without notification permission */ }
+
+    SettingsSubScreenScaffold(
+        title = stringResource(R.string.settings_playback_title),
+        onBack = onBack,
+        backButtonTestTag = "settings_playback_back_button",
+        modifier = modifier
+    ) {
+        item(key = "playback_toggles") {
+            SettingsSection(title = "BEHAVIOR") {
+                SettingsToggleRow(
+                    icon = Icons.Outlined.PlayCircle,
+                    label = "Autoplay next video",
+                    detail = "5-second countdown after a video ends",
+                    checked = autoplayNextEnabled,
+                    onCheckedChange = { viewModel.setAutoplayNext(it) },
+                    testTag = "settings_autoplay_switch"
+                )
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant, thickness = 0.5.dp)
+                SettingsToggleRow(
+                    icon = Icons.Outlined.Headphones,
+                    label = "Background playback",
+                    detail = "Keep audio playing when switching apps",
+                    checked = backgroundPlaybackEnabled,
+                    onCheckedChange = { enabled ->
+                        viewModel.setBackgroundPlayback(enabled)
+                        if (enabled && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                            val granted = ContextCompat.checkSelfPermission(
+                                context,
+                                Manifest.permission.POST_NOTIFICATIONS
+                            ) == PackageManager.PERMISSION_GRANTED
+                            if (!granted) {
+                                notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                            }
+                        }
+                    },
+                    testTag = "settings_background_playback_switch"
+                )
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant, thickness = 0.5.dp)
+                SettingsToggleRow(
+                    icon = Icons.Outlined.PictureInPictureAlt,
+                    label = "Picture-in-Picture",
+                    detail = "Floating window when leaving the app",
+                    checked = autoEnterPipEnabled,
+                    onCheckedChange = { viewModel.setAutoEnterPip(it) },
+                    testTag = "settings_pip_switch"
+                )
+            }
+        }
+        item(key = "playback_quality") {
+            SettingsSection(title = "QUALITY") {
+                SettingsRow(
+                    icon = Icons.Outlined.HighQuality,
+                    label = stringResource(R.string.settings_max_auto_quality_title),
+                    value = PlaybackPreferences.maxAutoHeightLabel(maxAutoQualityHeight),
+                    detail = stringResource(R.string.settings_max_auto_quality_detail),
+                    onClick = { showQualityDialog = true },
+                    testTag = "settings_max_auto_quality_row"
+                )
+            }
+        }
+        item(key = "playback_display") {
+            SettingsSection(title = "DISPLAY") {
+                SettingsRow(
+                    icon = Icons.Outlined.ScreenRotation,
+                    label = "Default screen orientation",
+                    value = defaultOrientation.label,
+                    detail = "Orientation used when opening the player",
+                    onClick = { showOrientationDialog = true },
+                    testTag = "settings_default_orientation_row"
+                )
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant, thickness = 0.5.dp)
+                SettingsToggleRow(
+                    icon = Icons.Outlined.Fullscreen,
+                    label = "Auto-fullscreen",
+                    detail = "Opens videos fullscreen and hides the manual toggle",
+                    checked = autoFullscreen,
+                    onCheckedChange = { viewModel.setAutoFullscreen(it) },
+                    testTag = "settings_auto_fullscreen_switch"
+                )
+            }
+        }
+        item(key = "playback_experience") {
+            SettingsSection(title = "EXPERIENCE") {
+                SettingsToggleRow(
+                    icon = Icons.Outlined.Search,
+                    label = "Search suggestions",
+                    detail = "Show live autocomplete queries while typing",
+                    checked = showSearchSuggestions,
+                    onCheckedChange = { viewModel.setShowSearchSuggestions(it) },
+                    testTag = "settings_search_suggestions_switch"
+                )
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant, thickness = 0.5.dp)
+                SettingsToggleRow(
+                    icon = Icons.AutoMirrored.Outlined.PlaylistPlay,
+                    label = "Related videos",
+                    detail = "Show Up Next suggestions below the player",
+                    checked = showRelatedContent,
+                    onCheckedChange = { viewModel.setShowRelatedContent(it) },
+                    testTag = "settings_related_content_switch"
+                )
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant, thickness = 0.5.dp)
+                SettingsToggleRow(
+                    icon = Icons.Outlined.NotificationsActive,
+                    label = "New-video subscription badges",
+                    detail = "Highlight subscribed channels with unseen uploads",
+                    checked = showSubscriptionBadges,
+                    onCheckedChange = { viewModel.setShowSubscriptionBadges(it) },
+                    testTag = "settings_subscription_badges_switch"
+                )
+            }
+        }
+    }
+
+    if (showOrientationDialog) {
+        AlertDialog(
+            onDismissRequest = { showOrientationDialog = false },
+            containerColor = MaterialTheme.colorScheme.surface,
+            title = { Text("Default screen orientation") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    DefaultScreenOrientation.entries.forEach { option ->
+                        val selected = defaultOrientation == option
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                                .selectable(
+                                    selected = selected,
+                                    role = Role.RadioButton,
+                                    onClick = {
+                                        viewModel.setDefaultOrientation(option)
+                                        showOrientationDialog = false
+                                    }
+                                )
+                                .testTag("settings_orientation_option_${option.key}")
+                                .padding(horizontal = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            RadioButton(
+                                selected = selected,
+                                onClick = null
+                            )
+                            Text(
+                                text = option.label,
+                                style = MaterialTheme.typography.bodyLarge,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showOrientationDialog = false }) {
+                    Text(stringResource(R.string.cd_close))
+                }
+            }
+        )
+    }
+
+    if (showQualityDialog) {
+        AlertDialog(
+            onDismissRequest = { showQualityDialog = false },
+            containerColor = MaterialTheme.colorScheme.surface,
+            title = { Text(stringResource(R.string.settings_max_auto_quality_title)) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    PlaybackPreferences.MAX_AUTO_QUALITY_OPTIONS.forEach { optionHeight ->
+                        val selected = maxAutoQualityHeight == optionHeight
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                                .selectable(
+                                    selected = selected,
+                                    role = Role.RadioButton,
+                                    onClick = {
+                                        viewModel.setMaxAutoQualityHeight(optionHeight)
+                                        showQualityDialog = false
+                                    }
+                                )
+                                .testTag("max_auto_quality_option_$optionHeight")
+                                .padding(horizontal = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            RadioButton(
+                                selected = selected,
+                                onClick = null
+                            )
+                            Text(
+                                text = PlaybackPreferences.maxAutoHeightLabel(optionHeight),
+                                style = MaterialTheme.typography.bodyLarge,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showQualityDialog = false }) {
+                    Text(stringResource(R.string.cd_close))
+                }
+            }
+        )
+    }
+}

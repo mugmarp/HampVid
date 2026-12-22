@@ -14,7 +14,7 @@ import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import com.hamp.vid.HampVidApplication
-import com.hamp.vid.domain.NetworkPolicy
+import com.hamp.vid.data.network.AndroidNetworkPolicy
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import org.json.JSONObject
 import java.io.File
@@ -101,7 +101,7 @@ class NativeDownloads private constructor(private val context: Context) {
     private fun wakeNextQueuedJob() {
         if (clearing) return
         val allowMobile = allowMobileData()
-        val profile = runCatching { NetworkPolicy.currentProfile(context) }.getOrNull()
+        val profile = runCatching { AndroidNetworkPolicy.currentProfile(context) }.getOrNull()
         if (profile?.isOffline == true) return
         val isMetered = profile?.isMetered ?: false
         if (isMetered && !allowMobile) return
@@ -362,7 +362,7 @@ class NativeDownloads private constructor(private val context: Context) {
 
     fun applyNetworkPolicyChange() {
         val allowMobile = allowMobileData()
-        val profile = runCatching { NetworkPolicy.currentProfile(context) }.getOrNull()
+        val profile = runCatching { AndroidNetworkPolicy.currentProfile(context) }.getOrNull()
         val meteredNow = profile?.isMetered ?: false
         val offlineNow = profile?.isOffline ?: false
         store.rows().forEach { row ->

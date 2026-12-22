@@ -118,7 +118,7 @@ class HampVidApplication : Application(), ImageLoaderFactory {
     val subscriptionBadgeTracker: com.hamp.vid.data.SubscriptionBadgeTracker by lazy {
         com.hamp.vid.data.SharedPrefsSubscriptionBadgeTracker.create(this)
     }
-    val networkMonitor: com.hamp.vid.domain.NetworkMonitor by lazy {
-        com.hamp.vid.domain.NetworkMonitor(this, applicationScope)
+    val networkMonitor: com.hamp.vid.data.network.NetworkMonitor by lazy {
+        com.hamp.vid.data.network.NetworkMonitor(this, applicationScope)
     }
 }
