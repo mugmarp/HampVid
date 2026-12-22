@@ -178,7 +178,7 @@ internal fun VideoActionsRow(
     Column {
         LazyRow(
             contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
-            horizontalArrangement = Arrangement.spacedBy(12.dp)
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             item {
                 PlayerActionButton(
@@ -626,28 +626,25 @@ internal fun LazyListScope.playerFeedDetailsItems(
                     .padding(horizontal = 14.dp, vertical = 10.dp),
                 horizontalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                if (comment.thumbnail.isNotBlank()) {
-                    AsyncImage(
-                        model = comment.thumbnail,
-                        contentDescription = comment.author,
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier
-                            .size(34.dp)
-                            .clip(CircleShape)
-                            .background(MaterialTheme.colorScheme.surface)
+                Box(
+                    modifier = Modifier
+                        .size(34.dp)
+                        .clip(CircleShape)
+                        .background(MaterialTheme.colorScheme.surfaceVariant)
+                        .border(0.5.dp, MaterialTheme.colorScheme.outlineVariant, CircleShape),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = comment.author.trim().removePrefix("@").take(1).uppercase().ifEmpty { "?" },
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
-                } else {
-                    Box(
-                        modifier = Modifier
-                            .size(34.dp)
-                            .clip(CircleShape)
-                            .background(MaterialTheme.colorScheme.surface),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            text = comment.author.trim().take(1).uppercase().ifEmpty { "?" },
-                            style = MaterialTheme.typography.labelLarge,
-                            color = MaterialTheme.colorScheme.onBackground
+                    if (comment.thumbnail.isNotBlank()) {
+                        AsyncImage(
+                            model = comment.thumbnail,
+                            contentDescription = comment.author,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize()
                         )
                     }
                 }
@@ -810,20 +807,23 @@ internal fun LazyListScope.playerFeedDetailsItems(
                             modifier = Modifier.fillMaxSize()
                         )
                     }
-                    Box(
-                        modifier = Modifier
-                            .align(Alignment.BottomEnd)
-                            .padding(4.dp)
-                            .clip(RoundedCornerShape(3.dp))
-                            .background(HampVidColors.PlayerBadgeScrim)
-                            .padding(horizontal = 4.dp, vertical = 1.dp)
-                    ) {
-                        Text(
-                            text = rel.duration ?: "Video",
-                            color = HampVidColors.PlayerOverlayForeground,
-                            style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
-                            fontWeight = FontWeight.SemiBold
-                        )
+                    val relDuration = rel.duration?.takeIf { it.isNotBlank() }
+                    if (relDuration != null) {
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.BottomEnd)
+                                .padding(4.dp)
+                                .clip(RoundedCornerShape(3.dp))
+                                .background(HampVidColors.PlayerBadgeScrim)
+                                .padding(horizontal = 4.dp, vertical = 1.dp)
+                        ) {
+                            Text(
+                                text = relDuration,
+                                color = HampVidColors.PlayerOverlayForeground,
+                                style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
                     }
                 }
                 Column(modifier = Modifier.weight(1f)) {

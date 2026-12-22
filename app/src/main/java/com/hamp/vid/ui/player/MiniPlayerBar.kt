@@ -56,7 +56,8 @@ fun MiniPlayerBar(
     onExpand: () -> Unit,
     onTogglePlayPause: () -> Unit,
     onClose: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    shape: androidx.compose.ui.graphics.Shape = RoundedCornerShape(0.dp)
 ) {
     val safeDuration = durationMs.coerceAtLeast(1L)
     val playedFraction = if (durationMs > 0L) (positionMs.toFloat() / safeDuration.toFloat()).coerceIn(0f, 1f) else 0f
@@ -64,9 +65,11 @@ fun MiniPlayerBar(
 
     Surface(
         color = MaterialTheme.colorScheme.surface,
+        shape = shape,
         tonalElevation = 3.dp,
         modifier = modifier
             .fillMaxWidth()
+            .clip(shape)
             .testTag("mini_player_bar")
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {

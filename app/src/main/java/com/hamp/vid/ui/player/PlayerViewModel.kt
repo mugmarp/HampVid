@@ -2113,6 +2113,7 @@ class PlayerViewModel(
         val state = _uiState.value
         val targetId = state.videoId
         val wasLiked = isLiked.value
+        val wasDisliked = targetId in _dislikedVideoIds.value
         val meta = LocalVideoMetadata(state.title, state.channel, state.thumbnail)
         if (!wasLiked) {
             _dislikedVideoIds.update { it - targetId }
@@ -2124,8 +2125,12 @@ class PlayerViewModel(
                 youTubeSyncRepository.rateVideoWithSync(targetId, rating)
                     .onSuccess { msg -> _uiState.update { it.copy(feedbackMessage = msg) } }
                     .onFailure { err ->
+                        libraryRepository.toggleLike(targetId, meta, currentlyLiked = !wasLiked)
+                        if (wasDisliked) {
+                            _dislikedVideoIds.update { it + targetId }
+                        }
                         _uiState.update {
-                            it.copy(feedbackMessage = err.message ?: "Saved locally; YouTube rating sync failed.")
+                            it.copy(feedbackMessage = err.message ?: "YouTube rating sync failed.")
                         }
                     }
             }
@@ -2150,6 +2155,12 @@ class PlayerViewModel(
                 youTubeSyncRepository.rateVideoWithSync(targetId, rating)
                     .onSuccess { msg -> _uiState.update { it.copy(feedbackMessage = msg) } }
                     .onFailure { err ->
+                        _dislikedVideoIds.update { current ->
+                            if (wasDisliked) current + targetId else current - targetId
+                        }
+                        if (!wasDisliked && wasLiked) {
+                            libraryRepository.toggleLike(targetId, meta, currentlyLiked = false)
+                        }
                         _uiState.update {
                             it.copy(feedbackMessage = err.message ?: "YouTube rating sync failed.")
                         }

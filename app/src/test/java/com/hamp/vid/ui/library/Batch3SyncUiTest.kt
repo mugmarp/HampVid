@@ -194,6 +194,50 @@ class Batch3SyncUiTest {
         assertEquals(1, libraryRepository.getPlaylistItems("yt-LL").size)
     }
 
+    @Test
+    fun `syncAll degrades gracefully when Liked Videos LL fails with HTTP 500`() = runBlocking {
+        val mockHttp = OkHttpClient.Builder()
+            .addInterceptor(Interceptor { chain ->
+                val req = chain.request()
+                when {
+                    req.url.encodedPath == "/youtube/v3/subscriptions" -> okResponse(
+                        req,
+                        JSONObject().put(
+                            "items",
+                            JSONArray().put(
+                                JSONObject()
+                                    .put("id", "SUB1")
+                                    .put(
+                                        "snippet",
+                                        JSONObject()
+                                            .put("title", "Test Sub")
+                                            .put("resourceId", JSONObject().put("channelId", "UC12345678901"))
+                                    )
+                            )
+                        ).toString()
+                    )
+                    req.url.encodedPath == "/youtube/v3/playlists" -> okResponse(
+                        req,
+                        JSONObject().put("items", JSONArray()).toString()
+                    )
+                    req.url.encodedPath == "/youtube/v3/playlistItems" && req.url.queryParameter("playlistId") == "LL" -> okResponse(
+                        req,
+                        """{"error":{"message":"Internal error"}}""",
+                        code = 500
+                    )
+                    else -> okResponse(req, "{}", code = 404)
+                }
+            })
+            .build()
+
+        val syncRepo = YouTubeSyncRepository(authManager, YouTubeAccountApi(mockHttp), libraryRepository)
+        authManager.setSessionForTesting("tok-ll-500")
+
+        val summary = syncRepo.syncAll().getOrThrow()
+        assertEquals(1, summary.subscriptionCount)
+        assertEquals(0, summary.playlistCount)
+    }
+
     private fun requestBody(req: Request): String {
         val body = req.body ?: return ""
         val buffer = Buffer()

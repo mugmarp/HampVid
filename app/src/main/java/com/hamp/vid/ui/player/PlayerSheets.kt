@@ -965,28 +965,35 @@ internal fun PlayerActionButton(
     testTag: String
 ) {
     val tint = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
-    Column(
+    val bgColor = if (active) {
+        MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
+    } else {
+        MaterialTheme.colorScheme.surface
+    }
+    val borderColor = if (active) {
+        MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
+    } else {
+        MaterialTheme.colorScheme.outlineVariant
+    }
+    Box(
         modifier = Modifier
-            .widthIn(min = 64.dp)
             .minimumInteractiveComponentSize()
-            .clip(RoundedCornerShape(10.dp))
+            .size(48.dp)
+            .clip(CircleShape)
             .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
-            .padding(vertical = 4.dp, horizontal = 4.dp)
             .testTag(testTag),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(6.dp)
+        contentAlignment = Alignment.Center
     ) {
         Box(
             modifier = Modifier
-                .size(44.dp)
+                .size(42.dp)
                 .clip(CircleShape)
-                .background(MaterialTheme.colorScheme.surface)
-                .border(0.5.dp, MaterialTheme.colorScheme.outlineVariant, CircleShape),
+                .background(bgColor)
+                .border(0.75.dp, borderColor, CircleShape),
             contentAlignment = Alignment.Center
         ) {
             Icon(imageVector = icon, contentDescription = label, tint = tint, modifier = Modifier.size(20.dp))
         }
-        Text(text = label, style = MaterialTheme.typography.labelMedium, color = tint, maxLines = 1)
     }
 }
 

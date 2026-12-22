@@ -76,8 +76,8 @@ class YouTubeSyncRepository(
                     throw ce
                 } catch (expired: YouTubeAuthExpiredException) {
                     throw expired
-                } catch (apiErr: YouTubeApiException) {
-                    if (apiErr.code == 403 || apiErr.code == 404) emptyList() else throw apiErr
+                } catch (_: Exception) {
+                    emptyList()
                 }
                 if (likedItems.isNotEmpty() && playlists.none { it.playlistId == YouTubeAccountApi.LIKED_VIDEOS_PLAYLIST_ID }) {
                     playlists.add(

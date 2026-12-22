@@ -14,6 +14,7 @@ import androidx.activity.enableEdgeToEdge
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -28,6 +29,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AccountCircle
 import androidx.compose.material.icons.filled.Bookmark
@@ -529,42 +531,54 @@ private fun HampVidAppShell(widthSizeClass: WindowWidthSizeClass) {
                                         player.play()
                                     }
                                 },
-                                onClose = { closeMiniPlayer() }
+                                onClose = { closeMiniPlayer() },
+                                modifier = if (showBottomNav) {
+                                    Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                                } else {
+                                    Modifier
+                                },
+                                shape = if (showBottomNav) RoundedCornerShape(14.dp) else RoundedCornerShape(0.dp)
                             )
                         }
                     }
                     if (showBottomNav) {
-                        NavigationBar(
-                            containerColor = MaterialTheme.colorScheme.background,
-                            tonalElevation = 0.dp
+                        Surface(
+                            color = MaterialTheme.colorScheme.surface,
+                            shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp),
+                            border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant),
+                            tonalElevation = 2.dp,
+                            modifier = Modifier.fillMaxWidth()
                         ) {
-                            topLevelTabs.forEach { tab ->
-                                val selected = when (tab.route) {
-                                    is HomeRoute -> currentDest?.hasRoute<HomeRoute>() == true
-                                    is LibraryRoute -> currentDest?.hasRoute<LibraryRoute>() == true
-                                    is ProfileRoute -> currentDest?.hasRoute<ProfileRoute>() == true
-                                    else -> false
+                            NavigationBar(
+                                containerColor = Color.Transparent,
+                                tonalElevation = 0.dp
+                            ) {
+                                topLevelTabs.forEach { tab ->
+                                    val selected = when (tab.route) {
+                                        is HomeRoute -> currentDest?.hasRoute<HomeRoute>() == true
+                                        is LibraryRoute -> currentDest?.hasRoute<LibraryRoute>() == true
+                                        is ProfileRoute -> currentDest?.hasRoute<ProfileRoute>() == true
+                                        else -> false
+                                    }
+                                    val label = stringResource(tab.labelResId)
+                                    NavigationBarItem(
+                                        selected = selected,
+                                        onClick = { navigateTopLevel(tab.route) },
+                                        icon = {
+                                            Icon(
+                                                imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
+                                                contentDescription = label
+                                            )
+                                        },
+                                        alwaysShowLabel = false,
+                                        colors = NavigationBarItemDefaults.colors(
+                                            selectedIconColor = MaterialTheme.colorScheme.primary,
+                                            unselectedIconColor = HampVidSemantic.colors.foregroundMuted,
+                                            indicatorColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
+                                        ),
+                                        modifier = Modifier.testTag(tab.testTag)
+                                    )
                                 }
-                                val label = stringResource(tab.labelResId)
-                                NavigationBarItem(
-                                    selected = selected,
-                                    onClick = { navigateTopLevel(tab.route) },
-                                    icon = {
-                                        Icon(
-                                            imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
-                                            contentDescription = label
-                                        )
-                                    },
-                                    label = { Text(label, style = MaterialTheme.typography.labelMedium) },
-                                    colors = NavigationBarItemDefaults.colors(
-                                        selectedIconColor = MaterialTheme.colorScheme.primary,
-                                        selectedTextColor = MaterialTheme.colorScheme.primary,
-                                        unselectedIconColor = HampVidSemantic.colors.foregroundMuted,
-                                        unselectedTextColor = HampVidSemantic.colors.foregroundMuted,
-                                        indicatorColor = Color.Transparent
-                                    ),
-                                    modifier = Modifier.testTag(tab.testTag)
-                                )
                             }
                         }
                     }
@@ -598,12 +612,10 @@ private fun HampVidAppShell(widthSizeClass: WindowWidthSizeClass) {
                                     contentDescription = label
                                 )
                             },
-                            label = { Text(label, style = MaterialTheme.typography.labelMedium) },
+                            alwaysShowLabel = false,
                             colors = NavigationRailItemDefaults.colors(
                                 selectedIconColor = MaterialTheme.colorScheme.primary,
-                                selectedTextColor = MaterialTheme.colorScheme.primary,
                                 unselectedIconColor = HampVidSemantic.colors.foregroundMuted,
-                                unselectedTextColor = HampVidSemantic.colors.foregroundMuted,
                                 indicatorColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
                             ),
                             modifier = Modifier.testTag("${tab.testTag}_rail")

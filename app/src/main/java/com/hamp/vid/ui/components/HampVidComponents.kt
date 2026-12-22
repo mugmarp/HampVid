@@ -106,20 +106,23 @@ fun VideoCard(
                 }
             }
 
-            Surface(
-                color = HampVidColors.PlayerBadgeScrim,
-                shape = RoundedCornerShape(4.dp),
-                modifier = Modifier
-                    .align(Alignment.BottomEnd)
-                    .padding(8.dp)
-            ) {
-                Text(
-                    text = if (video.isShort) "SHORT" else (video.duration ?: "Video"),
-                    color = HampVidColors.PlayerOverlayForeground,
-                    style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
-                    fontWeight = FontWeight.SemiBold,
-                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                )
+            val badgeLabel = if (video.isShort) "SHORT" else video.duration?.takeIf { it.isNotBlank() }
+            if (badgeLabel != null) {
+                Surface(
+                    color = HampVidColors.PlayerBadgeScrim,
+                    shape = RoundedCornerShape(4.dp),
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(8.dp)
+                ) {
+                    Text(
+                        text = badgeLabel,
+                        color = HampVidColors.PlayerOverlayForeground,
+                        style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                    )
+                }
             }
 
             if (progress != null && progress > 0f) {
