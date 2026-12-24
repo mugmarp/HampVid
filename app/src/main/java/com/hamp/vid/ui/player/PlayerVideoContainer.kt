@@ -69,9 +69,13 @@ internal data class VideoContainerProps(
     val cachedRanges: List<Pair<Float, Float>> = emptyList(),
     val durationMs: Long,
     val isScrubbing: Boolean = false,
+    val isScrubCancelActive: Boolean = false,
     val scrubOriginPositionMs: Long = 0L,
     val fineScrubScale: Float = 1f,
     val isHorizontalGestureScrubbing: Boolean = false,
+    val isControlsLocked: Boolean = false,
+    val isHoldSpeedActive: Boolean = false,
+    val holdSpeedLabel: String = "2×",
     val brightness: Float,
     val brightnessOverrideApplied: Boolean,
     val captionText: String,
@@ -80,8 +84,15 @@ internal data class VideoContainerProps(
     val seekBurst: SeekBurstState?,
     val autoAdvanceSecondsLeft: Int? = null,
     val onToggleControls: () -> Unit,
+    val onUserControlInteraction: () -> Unit = {},
+    val onToggleLock: () -> Unit = {},
     val onBackOrExitFullscreen: () -> Unit,
     val onToggleAspectRatio: () -> Unit,
+    val onPinchFillScreen: (Boolean) -> Unit = {},
+    val onVerticalSwipeUp: () -> Unit = {},
+    val onVerticalSwipeDown: () -> Unit = {},
+    val onHoldSpeedStart: () -> Unit = {},
+    val onHoldSpeedEnd: () -> Unit = {},
     val onEnterPip: () -> Unit = {},
     val onVideoBoundsChanged: (Rect) -> Unit = {},
     val onToggleFullscreen: () -> Unit,
@@ -103,6 +114,7 @@ internal data class VideoContainerProps(
     val onScrubChange: (Long, Float) -> Unit,
     val onScrubFinish: () -> Unit,
     val onScrubCancel: () -> Unit = {},
+    val onScrubCancelStateChanged: (Boolean) -> Unit = {},
     val onHorizontalScrubStart: () -> Unit = {},
     val onHorizontalScrubBy: (Float) -> Unit = {},
     val onHorizontalScrubFinish: () -> Unit = {},
@@ -174,7 +186,11 @@ internal fun PlayerVideoContainer(
                         } else {
                             AspectRatioFrameLayout.RESIZE_MODE_FIT
                         }
-                        view.keepScreenOn = props.isPlaying &&
+                        val activelyBuffering = props.isBuffering &&
+                            exoPlayer.playWhenReady &&
+                            state.playbackError == null &&
+                            !props.isEnded
+                        view.keepScreenOn = (props.isPlaying || activelyBuffering) &&
                             !props.isInPipMode &&
                             !state.audioOnlyMode &&
                             props.attachVideoSurface
@@ -278,7 +294,7 @@ internal fun PlayerVideoContainer(
             )
         }
 
-        // Unified edge-safe gesture overlay (tap / cumulative double-tap seek / horizontal scrub / brightness & volume)
+        // Unified edge-safe gesture overlay (tap / double-tap seek / hold-speed / pinch zoom / vertical swipe / scrub / brightness & volume)
         PlayerGestureSurface(
             playerWidthPx = playerWidthPx,
             playerHeightPx = playerHeightPx,
@@ -286,6 +302,7 @@ internal fun PlayerVideoContainer(
             showNativeVideo = showNativeVideo,
             isSeekable = props.isSeekable,
             isFullscreen = state.isFullscreen,
+            isLocked = props.isControlsLocked,
             controlsVisible = props.showControls,
             onToggleControls = props.onToggleControls,
             onSeekBy = props.onSeekBy,
@@ -296,17 +313,29 @@ internal fun PlayerVideoContainer(
             onDragStartBrightness = props.onDragStartBrightness,
             onAdjustBrightness = props.onAdjustBrightness,
             onSyncVolumeStart = props.onSyncVolumeStart,
-            onAdjustVolume = props.onAdjustVolume
+            onAdjustVolume = props.onAdjustVolume,
+            onHoldSpeedStart = props.onHoldSpeedStart,
+            onHoldSpeedEnd = props.onHoldSpeedEnd,
+            onPinchFillScreen = props.onPinchFillScreen,
+            onVerticalSwipeUp = props.onVerticalSwipeUp,
+            onVerticalSwipeDown = props.onVerticalSwipeDown
         )
 
         // Directional seek ripple overlay on left/right zones (never overlaps center controls)
         PlayerSeekRippleOverlay(seekBurst = props.seekBurst)
 
-        // Vertical brightness / volume gauges on left/right edges (never overlaps center controls)
+        // Vertical brightness / volume gauges on opposite edges of the swipe thumb
         PlayerVerticalGaugeOverlay(
             gauge = props.verticalGauge,
             isCompactHeight = isCompactHeight,
             isFullscreen = state.isFullscreen
+        )
+
+        // Press-and-hold speed indicator pill
+        PlayerHoldSpeedOverlay(
+            visible = props.isHoldSpeedActive && !props.isControlsLocked,
+            speedLabel = props.holdSpeedLabel,
+            topPadding = if (props.showControls) (if (isCompactHeight) 46.dp else 56.dp) else 14.dp
         )
 
         // Top-center compact toast for speed, quality, aspect ratio, or subscription changes

@@ -5,7 +5,10 @@ import android.content.pm.PackageManager
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -23,12 +26,18 @@ import androidx.compose.material.icons.outlined.PictureInPictureAlt
 import androidx.compose.material.icons.outlined.PlayCircle
 import androidx.compose.material.icons.outlined.ScreenRotation
 import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material.icons.outlined.Speed
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.RadioButton
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.ui.text.font.FontWeight
+import kotlin.math.abs
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -61,11 +70,13 @@ fun SettingsPlaybackScreen(
     val maxAutoQualityHeight by viewModel.maxAutoQualityHeight.collectAsStateWithLifecycle()
     val defaultOrientation by viewModel.defaultOrientation.collectAsStateWithLifecycle()
     val autoFullscreen by viewModel.autoFullscreen.collectAsStateWithLifecycle()
+    val holdSpeed by viewModel.holdSpeed.collectAsStateWithLifecycle()
     val showSearchSuggestions by viewModel.showSearchSuggestions.collectAsStateWithLifecycle()
     val showRelatedContent by viewModel.showRelatedContent.collectAsStateWithLifecycle()
     val showSubscriptionBadges by viewModel.showSubscriptionBadges.collectAsStateWithLifecycle()
     var showQualityDialog by remember { mutableStateOf(false) }
     var showOrientationDialog by remember { mutableStateOf(false) }
+    var showHoldSpeedDialog by remember { mutableStateOf(false) }
     val context = LocalContext.current
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
@@ -115,6 +126,15 @@ fun SettingsPlaybackScreen(
                     checked = autoEnterPipEnabled,
                     onCheckedChange = { viewModel.setAutoEnterPip(it) },
                     testTag = "settings_pip_switch"
+                )
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant, thickness = 0.5.dp)
+                SettingsRow(
+                    icon = Icons.Outlined.Speed,
+                    label = "Press-and-hold speed",
+                    value = PlaybackPreferences.formatHoldSpeedLabel(holdSpeed),
+                    detail = "Temporary speed while holding anywhere on the video",
+                    onClick = { showHoldSpeedDialog = true },
+                    testTag = "settings_hold_speed_row"
                 )
             }
         }
@@ -274,6 +294,120 @@ fun SettingsPlaybackScreen(
             confirmButton = {
                 TextButton(onClick = { showQualityDialog = false }) {
                     Text(stringResource(R.string.cd_close))
+                }
+            }
+        )
+    }
+
+    if (showHoldSpeedDialog) {
+        var draftHoldSpeed by remember(showHoldSpeedDialog, holdSpeed) {
+            mutableFloatStateOf(PlaybackPreferences.sanitizeHoldSpeed(holdSpeed))
+        }
+        val presetRows = remember { PlaybackPreferences.HOLD_SPEED_PRESETS.chunked(3) }
+        AlertDialog(
+            onDismissRequest = { showHoldSpeedDialog = false },
+            containerColor = MaterialTheme.colorScheme.surface,
+            title = { Text("Press-and-hold speed") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = PlaybackPreferences.formatHoldSpeedLabel(draftHoldSpeed),
+                            style = MaterialTheme.typography.headlineSmall.copy(fontFeatureSettings = "tnum"),
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                        TextButton(
+                            onClick = {
+                                draftHoldSpeed = PlaybackPreferences.DEFAULT_HOLD_SPEED
+                                viewModel.setHoldSpeed(PlaybackPreferences.DEFAULT_HOLD_SPEED)
+                            },
+                            enabled = abs(draftHoldSpeed - PlaybackPreferences.DEFAULT_HOLD_SPEED) >= 0.01f,
+                            modifier = Modifier.testTag("settings_hold_speed_reset")
+                        ) {
+                            Text("Default (2×)")
+                        }
+                    }
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        presetRows.forEach { rowPresets ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                rowPresets.forEach { preset ->
+                                    val selected = abs(draftHoldSpeed - preset) < 0.01f
+                                    Box(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .heightIn(min = 48.dp)
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .background(
+                                                if (selected) MaterialTheme.colorScheme.primary
+                                                else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
+                                            )
+                                            .border(
+                                                width = 1.dp,
+                                                color = if (selected) MaterialTheme.colorScheme.primary
+                                                else MaterialTheme.colorScheme.outlineVariant,
+                                                shape = RoundedCornerShape(10.dp)
+                                            )
+                                            .selectable(
+                                                selected = selected,
+                                                role = Role.RadioButton,
+                                                onClick = {
+                                                    draftHoldSpeed = preset
+                                                    viewModel.setHoldSpeed(preset)
+                                                }
+                                            )
+                                            .padding(horizontal = 4.dp, vertical = 8.dp)
+                                            .testTag("settings_hold_speed_option_${(preset * 100).toInt()}"),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Text(
+                                            text = PlaybackPreferences.formatHoldSpeedLabel(preset),
+                                            color = if (selected) MaterialTheme.colorScheme.onPrimary
+                                            else MaterialTheme.colorScheme.onSurface,
+                                            style = MaterialTheme.typography.titleSmall.copy(fontFeatureSettings = "tnum"),
+                                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                            maxLines = 1,
+                                            softWrap = false
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    Slider(
+                        value = draftHoldSpeed,
+                        onValueChange = { raw ->
+                            draftHoldSpeed = PlaybackPreferences.sanitizeHoldSpeed(raw)
+                        },
+                        onValueChangeFinished = {
+                            viewModel.setHoldSpeed(draftHoldSpeed)
+                        },
+                        valueRange = PlaybackPreferences.MIN_HOLD_SPEED..PlaybackPreferences.MAX_HOLD_SPEED,
+                        colors = SliderDefaults.colors(
+                            thumbColor = MaterialTheme.colorScheme.primary,
+                            activeTrackColor = MaterialTheme.colorScheme.primary
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("settings_hold_speed_slider")
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        viewModel.setHoldSpeed(draftHoldSpeed)
+                        showHoldSpeedDialog = false
+                    }
+                ) {
+                    Text("Done")
                 }
             }
         )

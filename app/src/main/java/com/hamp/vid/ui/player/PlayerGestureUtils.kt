@@ -52,7 +52,8 @@ data class HorizontalScrubHud(
     val deltaMs: Long,
     val chapterTitle: String? = null,
     val storyboardFrame: StoryboardFrame? = null,
-    val fineScrubScale: Float = 1f
+    val fineScrubScale: Float = 1f,
+    val isCancelSeek: Boolean = false
 )
 
 @Immutable
@@ -66,6 +67,11 @@ object PlayerGestureMath {
     const val DEFAULT_SEEK_STEP_MS = 10_000L
     const val DEFAULT_BURST_WINDOW_MS = 900L
     const val DOUBLE_TAP_WINDOW_MS = 230L
+    const val HOLD_SPEED_DELAY_MS = 420L
+    const val PINCH_ZOOM_FILL_RATIO = 1.18f
+    const val PINCH_ZOOM_FIT_RATIO = 0.84f
+    const val SEEK_CANCEL_PULL_DOWN_DP = 44f
+    const val VERTICAL_NAV_SWIPE_DP = 56f
     const val MIN_BRIGHTNESS = 0.02f
     const val MAX_BRIGHTNESS = 1.0f
 
@@ -168,6 +174,53 @@ object PlayerGestureMath {
     ): Float {
         if (trackWidthPx <= 0f || durationMs <= 0L) return 0f
         return (dragAmountX / trackWidthPx) * durationMs.toFloat() * precisionScale.coerceIn(0.1f, 1.0f)
+    }
+
+    fun canStartCenterVerticalNav(
+        startX: Float,
+        startY: Float,
+        widthPx: Float,
+        heightPx: Float,
+        edgeGuardPx: Float
+    ): Boolean {
+        if (widthPx <= 0f || heightPx <= 0f) return false
+        val guard = edgeGuardPx.coerceAtLeast(0f)
+        if (startY < guard || startY > heightPx - guard) return false
+        val xRatio = startX / widthPx
+        return xRatio in 0.36f..0.64f
+    }
+
+    fun resolvePinchZoomTarget(initialSpanPx: Float, currentSpanPx: Float): Boolean? {
+        if (initialSpanPx <= 1f || currentSpanPx <= 1f) return null
+        val ratio = currentSpanPx / initialSpanPx
+        return when {
+            ratio >= PINCH_ZOOM_FILL_RATIO -> true
+            ratio <= PINCH_ZOOM_FIT_RATIO -> false
+            else -> null
+        }
+    }
+
+    fun shouldCancelSeek(
+        currentPosMs: Long,
+        originPosMs: Long,
+        durationMs: Long,
+        pullDownDp: Float,
+        hasMovedAway: Boolean
+    ): Boolean {
+        if (pullDownDp >= SEEK_CANCEL_PULL_DOWN_DP) return true
+        if (!hasMovedAway || durationMs <= 0L) return false
+        val toleranceMs = maxOf(1_500L, (durationMs * 0.015f).toLong().coerceAtMost(3_000L))
+        return abs(currentPosMs - originPosMs) <= toleranceMs
+    }
+
+    fun hasMovedAwayFromSeekOrigin(
+        currentPosMs: Long,
+        originPosMs: Long,
+        durationMs: Long
+    ): Boolean {
+        if (durationMs <= 0L) return false
+        val thresholdMs = maxOf(3_000L, (durationMs * 0.035f).toLong().coerceAtMost(8_000L))
+        return abs(currentPosMs - originPosMs) >= thresholdMs
     }
 
     fun formatSignedDeltaLabel(deltaMs: Long): String {

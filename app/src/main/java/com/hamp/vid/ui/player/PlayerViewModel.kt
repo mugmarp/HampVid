@@ -118,6 +118,7 @@ class PlayerViewModel(
             autoEnterPipEnabled = playbackPreferences.autoEnterPip.value,
             defaultOrientation = playbackPreferences.defaultOrientation.value,
             autoFullscreenEnabled = playbackPreferences.autoFullscreen.value,
+            holdSpeed = playbackPreferences.holdSpeed.value,
             showRelatedContent = playbackPreferences.showRelatedContent.value,
             sponsorBlockEnabled = playbackPreferences.sponsorBlockEnabled.value,
             sponsorBlockBehavior = playbackPreferences.sponsorBlockBehavior.value,
@@ -381,6 +382,13 @@ class PlayerViewModel(
                         autoFullscreenEnabled = enabled,
                         isFullscreen = if (enabled) true else cur.isFullscreen
                     )
+                }
+            }
+        }
+        viewModelScope.launch {
+            playbackPreferences.holdSpeed.collect { speed ->
+                _uiState.update { cur ->
+                    if (cur.holdSpeed == speed) cur else cur.copy(holdSpeed = speed)
                 }
             }
         }
@@ -772,6 +780,19 @@ class PlayerViewModel(
             it.copy(fillScreen = next)
         }
         return next
+    }
+
+    fun setFillScreen(fill: Boolean): Boolean {
+        var changed = false
+        _uiState.update { cur ->
+            if (cur.fillScreen == fill) {
+                cur
+            } else {
+                changed = true
+                cur.copy(fillScreen = fill)
+            }
+        }
+        return changed
     }
 
     override fun retryDetails(force: Boolean, preserveQuality: Boolean) {

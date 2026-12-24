@@ -98,7 +98,9 @@ internal fun PlayerSeekBar(
     enabled: Boolean,
     onScrubChange: (Long, Float) -> Unit,
     onScrubFinish: () -> Unit,
-    onScrubCancel: () -> Unit
+    onScrubCancel: () -> Unit,
+    originPositionMs: Long = positionMs,
+    onScrubCancelStateChanged: (Boolean) -> Unit = {}
 ) {
     val density = LocalDensity.current
     val horizontalPadPx = remember(density) { with(density) { 14.dp.toPx() } }
@@ -142,6 +144,8 @@ internal fun PlayerSeekBar(
     val currentOnScrubChange by rememberUpdatedState(onScrubChange)
     val currentOnScrubFinish by rememberUpdatedState(onScrubFinish)
     val currentOnScrubCancel by rememberUpdatedState(onScrubCancel)
+    val currentOriginPositionMs by rememberUpdatedState(originPositionMs)
+    val currentOnCancelStateChanged by rememberUpdatedState(onScrubCancelStateChanged)
     val haptic = LocalHapticFeedback.current
 
     Box(
@@ -177,11 +181,19 @@ internal fun PlayerSeekBar(
                         trackWidthPx = trackWidth,
                         durationMs = currentDuration
                     )
+                    val dragOriginMs = currentOriginPositionMs.coerceIn(0L, currentDuration)
                     var accumFloatMs = initialPosMs.toFloat()
                     var lastTouchX = down.position.x
                     val anchorY = down.position.y
                     var hasEnteredFineScrub = false
                     var lastPrecisionScale = 1f
+                    var hasMovedAway = PlayerGestureMath.hasMovedAwayFromSeekOrigin(
+                        currentPosMs = initialPosMs,
+                        originPosMs = dragOriginMs,
+                        durationMs = currentDuration
+                    )
+                    var inCancelZone = false
+                    currentOnCancelStateChanged(false)
                     currentOnScrubChange(initialPosMs, 1f)
 
                     var finishedCleanly = false
@@ -200,6 +212,7 @@ internal fun PlayerSeekBar(
                             change.consume()
                             val activeTrackWidth = (size.width.toFloat() - horizontalPadPx * 2f).coerceAtLeast(1f)
                             val liftDp = ((anchorY - change.position.y) / density.density).coerceAtLeast(0f)
+                            val pullDownDp = ((change.position.y - anchorY) / density.density).coerceAtLeast(0f)
                             val precisionScale = PlayerGestureMath.computeFineScrubScale(liftDp)
                             if (precisionScale != lastPrecisionScale) {
                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -230,13 +243,30 @@ internal fun PlayerSeekBar(
                                 accumFloatMs = (accumFloatMs + deltaMs).coerceIn(0f, dur.toFloat())
                                 accumFloatMs.toLong().coerceIn(0L, dur)
                             }
+                            if (!hasMovedAway && PlayerGestureMath.hasMovedAwayFromSeekOrigin(nextPosMs, dragOriginMs, dur)) {
+                                hasMovedAway = true
+                            }
+                            val shouldCancel = PlayerGestureMath.shouldCancelSeek(
+                                currentPosMs = nextPosMs,
+                                originPosMs = dragOriginMs,
+                                durationMs = dur,
+                                pullDownDp = pullDownDp,
+                                hasMovedAway = hasMovedAway
+                            )
+                            if (shouldCancel != inCancelZone) {
+                                inCancelZone = shouldCancel
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                currentOnCancelStateChanged(shouldCancel)
+                            }
                             currentOnScrubChange(nextPosMs, precisionScale)
                         }
                     } catch (ce: CancellationException) {
+                        currentOnCancelStateChanged(false)
                         currentOnScrubCancel()
                         throw ce
                     }
-                    if (finishedCleanly) {
+                    currentOnCancelStateChanged(false)
+                    if (finishedCleanly && !inCancelZone) {
                         currentOnScrubFinish()
                     } else {
                         currentOnScrubCancel()
@@ -394,12 +424,17 @@ internal fun StoryboardScrubPreviewCard(
     } else {
         if (isCompactHeight) 116.dp else 148.dp
     }
+    val borderColor = if (hud.isCancelSeek) {
+        MaterialTheme.colorScheme.error.copy(alpha = 0.85f)
+    } else {
+        Color.White.copy(alpha = 0.24f)
+    }
     Column(
         modifier = Modifier
             .width(cardWidth)
             .clip(RoundedCornerShape(10.dp))
             .background(Color.Black.copy(alpha = 0.88f))
-            .border(1.dp, Color.White.copy(alpha = 0.24f), RoundedCornerShape(10.dp))
+            .border(1.dp, borderColor, RoundedCornerShape(10.dp))
             .padding(if (isCompactHeight) 4.dp else 6.dp)
             .testTag("player_scrub_preview_card"),
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -427,7 +462,7 @@ internal fun StoryboardScrubPreviewCard(
                 fontWeight = FontWeight.Bold,
                 maxLines = 1
             )
-            if (showDeltaBadge && abs(hud.deltaMs) >= 1_000L) {
+            if (showDeltaBadge && abs(hud.deltaMs) >= 1_000L && !hud.isCancelSeek) {
                 Text(
                     text = PlayerGestureMath.formatSignedDeltaLabel(hud.deltaMs),
                     color = MaterialTheme.colorScheme.primary,
@@ -444,7 +479,16 @@ internal fun StoryboardScrubPreviewCard(
                 )
             }
         }
-        if (hud.fineScrubScale < 1f) {
+        if (hud.isCancelSeek) {
+            Text(
+                text = "Release to cancel",
+                color = MaterialTheme.colorScheme.error,
+                style = MaterialTheme.typography.labelSmall,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+                modifier = Modifier.testTag("player_scrub_cancel_label")
+            )
+        } else if (hud.fineScrubScale < 1f) {
             val precisionText = if (hud.fineScrubScale <= 0.30f) "0.25× Precision" else "0.5× Fine"
             Text(
                 text = precisionText,

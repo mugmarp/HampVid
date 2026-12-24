@@ -44,9 +44,6 @@ import androidx.compose.material.icons.outlined.Home
 import androidx.compose.material.icons.outlined.WifiOff
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.NavigationBar
-import androidx.compose.material3.NavigationBarItem
-import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.NavigationRail
 import androidx.compose.material3.NavigationRailItem
 import androidx.compose.material3.NavigationRailItemDefaults
@@ -499,8 +496,8 @@ private fun HampVidAppShell(widthSizeClass: WindowWidthSizeClass) {
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .navigationBarsPadding()
-                                    .height(54.dp)
-                                    .padding(horizontal = 12.dp),
+                                    .heightIn(min = 54.dp)
+                                    .padding(horizontal = 12.dp, vertical = 3.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
@@ -520,7 +517,7 @@ private fun HampVidAppShell(widthSizeClass: WindowWidthSizeClass) {
                                     Box(
                                         modifier = Modifier
                                             .weight(1f)
-                                            .height(48.dp)
+                                            .heightIn(min = 48.dp)
                                             .clip(RoundedCornerShape(14.dp))
                                             .clickable(role = Role.Tab) { navigateTopLevel(tab.route) }
                                             .testTag(tab.testTag),

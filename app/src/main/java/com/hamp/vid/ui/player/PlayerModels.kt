@@ -86,6 +86,7 @@ data class PlayerUiState(
     val resolvingDownload: Boolean = false,
     val feedbackMessage: String? = null,
     val playbackSpeed: Float = 1.0f,
+    val holdSpeed: Float = com.hamp.vid.data.PlaybackPreferences.DEFAULT_HOLD_SPEED,
     val isFullscreen: Boolean = false,
     val fillScreen: Boolean = false,
     val audioOnlyMode: Boolean = false,

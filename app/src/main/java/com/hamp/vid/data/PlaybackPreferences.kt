@@ -45,6 +45,8 @@ interface PlaybackPreferences {
     val themeMode: StateFlow<AppThemeMode>
     val defaultOrientation: StateFlow<DefaultScreenOrientation>
     val autoFullscreen: StateFlow<Boolean>
+    /** Temporary speed used when pressing and holding on the video player (1.0x..3.0x, default 2.0x). */
+    val holdSpeed: StateFlow<Float>
     val showSearchSuggestions: StateFlow<Boolean>
     val showRelatedContent: StateFlow<Boolean>
     val showSubscriptionBadges: StateFlow<Boolean>
@@ -67,6 +69,7 @@ interface PlaybackPreferences {
     fun setThemeMode(mode: AppThemeMode)
     fun setDefaultOrientation(orientation: DefaultScreenOrientation)
     fun setAutoFullscreen(enabled: Boolean)
+    fun setHoldSpeed(speed: Float)
     fun setShowSearchSuggestions(enabled: Boolean)
     fun setShowRelatedContent(enabled: Boolean)
     fun setShowSubscriptionBadges(enabled: Boolean)
@@ -81,6 +84,28 @@ interface PlaybackPreferences {
         val SPEED_LIMIT_OPTIONS_KBPS = listOf(0, 256, 512, 1024, 2048, 5120)
         const val MIN_CONCURRENT_DOWNLOADS = 1
         const val MAX_CONCURRENT_DOWNLOADS = 4
+        const val DEFAULT_HOLD_SPEED = 2.0f
+        const val MIN_HOLD_SPEED = 1.0f
+        const val MAX_HOLD_SPEED = 3.0f
+        val HOLD_SPEED_PRESETS = listOf(1.0f, 1.25f, 1.5f, 1.75f, 2.0f, 2.25f, 2.5f, 2.75f, 3.0f)
+
+        fun sanitizeHoldSpeed(speed: Float): Float {
+            if (!speed.isFinite()) return DEFAULT_HOLD_SPEED
+            val rounded = kotlin.math.round(speed * 20f) / 20f
+            return rounded.coerceIn(MIN_HOLD_SPEED, MAX_HOLD_SPEED)
+        }
+
+        fun formatHoldSpeedLabel(speed: Float): String {
+            val sanitized = sanitizeHoldSpeed(speed)
+            return if (sanitized == sanitized.toInt().toFloat()) {
+                "${sanitized.toInt()}×"
+            } else {
+                val text = String.format(java.util.Locale.US, "%.2f", sanitized)
+                    .trimEnd('0')
+                    .trimEnd('.')
+                "$text×"
+            }
+        }
 
         fun sanitizeMaxAutoHeight(height: Int): Int =
             if (height in MAX_AUTO_QUALITY_OPTIONS) height else 0
@@ -170,6 +195,13 @@ class SharedPrefsPlaybackPreferences(
         prefs.getBoolean(KEY_AUTO_FULLSCREEN, false)
     )
     override val autoFullscreen: StateFlow<Boolean> = _autoFullscreen.asStateFlow()
+
+    private val _holdSpeed = MutableStateFlow(
+        PlaybackPreferences.sanitizeHoldSpeed(
+            prefs.getFloat(KEY_HOLD_SPEED, PlaybackPreferences.DEFAULT_HOLD_SPEED)
+        )
+    )
+    override val holdSpeed: StateFlow<Float> = _holdSpeed.asStateFlow()
 
     private val _showSearchSuggestions = MutableStateFlow(
         prefs.getBoolean(KEY_SHOW_SEARCH_SUGGESTIONS, true)
@@ -280,6 +312,12 @@ class SharedPrefsPlaybackPreferences(
         prefs.edit().putBoolean(KEY_AUTO_FULLSCREEN, enabled).apply()
     }
 
+    override fun setHoldSpeed(speed: Float) {
+        val sanitized = PlaybackPreferences.sanitizeHoldSpeed(speed)
+        _holdSpeed.value = sanitized
+        prefs.edit().putFloat(KEY_HOLD_SPEED, sanitized).apply()
+    }
+
     override fun setShowSearchSuggestions(enabled: Boolean) {
         _showSearchSuggestions.value = enabled
         prefs.edit().putBoolean(KEY_SHOW_SEARCH_SUGGESTIONS, enabled).apply()
@@ -344,6 +382,7 @@ class SharedPrefsPlaybackPreferences(
         private const val KEY_THEME_MODE = "theme_mode"
         private const val KEY_DEFAULT_ORIENTATION = "default_orientation"
         private const val KEY_AUTO_FULLSCREEN = "auto_fullscreen"
+        private const val KEY_HOLD_SPEED = "hold_speed"
         private const val KEY_SHOW_SEARCH_SUGGESTIONS = "show_search_suggestions"
         private const val KEY_SHOW_RELATED_CONTENT = "show_related_content"
         private const val KEY_SHOW_SUBSCRIPTION_BADGES = "show_subscription_badges"
@@ -374,6 +413,7 @@ class InMemoryPlaybackPreferences(
     initialThemeMode: AppThemeMode = AppThemeMode.SYSTEM,
     initialDefaultOrientation: DefaultScreenOrientation = DefaultScreenOrientation.AUTO,
     initialAutoFullscreen: Boolean = false,
+    initialHoldSpeed: Float = PlaybackPreferences.DEFAULT_HOLD_SPEED,
     initialShowSearchSuggestions: Boolean = true,
     initialShowRelatedContent: Boolean = true,
     initialShowSubscriptionBadges: Boolean = true,
@@ -427,6 +467,9 @@ class InMemoryPlaybackPreferences(
 
     private val _autoFullscreen = MutableStateFlow(initialAutoFullscreen)
     override val autoFullscreen: StateFlow<Boolean> = _autoFullscreen.asStateFlow()
+
+    private val _holdSpeed = MutableStateFlow(PlaybackPreferences.sanitizeHoldSpeed(initialHoldSpeed))
+    override val holdSpeed: StateFlow<Float> = _holdSpeed.asStateFlow()
 
     private val _showSearchSuggestions = MutableStateFlow(initialShowSearchSuggestions)
     override val showSearchSuggestions: StateFlow<Boolean> = _showSearchSuggestions.asStateFlow()
@@ -501,6 +544,10 @@ class InMemoryPlaybackPreferences(
 
     override fun setAutoFullscreen(enabled: Boolean) {
         _autoFullscreen.value = enabled
+    }
+
+    override fun setHoldSpeed(speed: Float) {
+        _holdSpeed.value = PlaybackPreferences.sanitizeHoldSpeed(speed)
     }
 
     override fun setShowSearchSuggestions(enabled: Boolean) {

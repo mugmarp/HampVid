@@ -151,4 +151,72 @@ class PlayerGestureUtilsTest {
         assertEquals(6_000f, halfDelta, 0.01f)
         assertEquals(3_000f, quarterDelta, 0.01f)
     }
+
+    @Test
+    fun `pinch zoom and center vertical nav helpers respect thresholds and edge guards`() {
+        assertEquals(null, PlayerGestureMath.resolvePinchZoomTarget(200f, 210f))
+        assertEquals(true, PlayerGestureMath.resolvePinchZoomTarget(200f, 240f))
+        assertEquals(false, PlayerGestureMath.resolvePinchZoomTarget(200f, 160f))
+        assertEquals(null, PlayerGestureMath.resolvePinchZoomTarget(0f, 200f))
+
+        assertTrue(PlayerGestureMath.canStartCenterVerticalNav(500f, 250f, 1000f, 500f, 30f))
+        assertFalse(PlayerGestureMath.canStartCenterVerticalNav(150f, 250f, 1000f, 500f, 30f))
+        assertFalse(PlayerGestureMath.canStartCenterVerticalNav(500f, 15f, 1000f, 500f, 30f))
+        assertFalse(PlayerGestureMath.canStartCenterVerticalNav(500f, 485f, 1000f, 500f, 30f))
+    }
+
+    @Test
+    fun `cancel seek triggers on pull down or returning near origin after moving away`() {
+        assertFalse(PlayerGestureMath.hasMovedAwayFromSeekOrigin(31_000L, 30_000L, 120_000L))
+        assertTrue(PlayerGestureMath.hasMovedAwayFromSeekOrigin(45_000L, 30_000L, 120_000L))
+
+        // Before moving away, staying near origin should NOT cancel
+        assertFalse(
+            PlayerGestureMath.shouldCancelSeek(
+                currentPosMs = 30_500L,
+                originPosMs = 30_000L,
+                durationMs = 120_000L,
+                pullDownDp = 0f,
+                hasMovedAway = false
+            )
+        )
+        // After moving away, returning near origin triggers cancel
+        assertTrue(
+            PlayerGestureMath.shouldCancelSeek(
+                currentPosMs = 30_800L,
+                originPosMs = 30_000L,
+                durationMs = 120_000L,
+                pullDownDp = 0f,
+                hasMovedAway = true
+            )
+        )
+        // Explicit pull-down cancels even when far from origin
+        assertTrue(
+            PlayerGestureMath.shouldCancelSeek(
+                currentPosMs = 90_000L,
+                originPosMs = 30_000L,
+                durationMs = 120_000L,
+                pullDownDp = 48f,
+                hasMovedAway = true
+            )
+        )
+    }
+
+    @Test
+    fun `hold speed preference sanitizes within 1x to 3x and formats cleanly`() {
+        val prefs = com.hamp.vid.data.InMemoryPlaybackPreferences()
+        assertEquals(2.0f, prefs.holdSpeed.value, 0.001f)
+        assertEquals("2×", com.hamp.vid.data.PlaybackPreferences.formatHoldSpeedLabel(2.0f))
+        assertEquals("1.5×", com.hamp.vid.data.PlaybackPreferences.formatHoldSpeedLabel(1.5f))
+        assertEquals("2.75×", com.hamp.vid.data.PlaybackPreferences.formatHoldSpeedLabel(2.75f))
+
+        prefs.setHoldSpeed(0.5f)
+        assertEquals(1.0f, prefs.holdSpeed.value, 0.001f)
+        prefs.setHoldSpeed(4.5f)
+        assertEquals(3.0f, prefs.holdSpeed.value, 0.001f)
+        prefs.setHoldSpeed(Float.NaN)
+        assertEquals(2.0f, prefs.holdSpeed.value, 0.001f)
+        prefs.setHoldSpeed(1.52f)
+        assertEquals(1.5f, prefs.holdSpeed.value, 0.001f)
+    }
 }

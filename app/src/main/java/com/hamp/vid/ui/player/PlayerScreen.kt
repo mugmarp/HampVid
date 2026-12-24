@@ -45,6 +45,7 @@ import androidx.compose.material.icons.filled.FastForward
 import androidx.compose.material.icons.filled.PlayCircle
 import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material.icons.outlined.AspectRatio
+import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.PauseCircle
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
@@ -64,9 +65,18 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
@@ -176,6 +186,7 @@ fun PlayerScreen(
     }
 
     var isScrubbing by remember { mutableStateOf(false) }
+    var isScrubCancelActive by remember { mutableStateOf(false) }
     var isHorizontalGestureScrubbing by remember { mutableStateOf(false) }
     var scrubOriginPositionMs by remember { mutableLongStateOf(0L) }
     var scrubPositionMs by remember { mutableLongStateOf(0L) }
@@ -183,6 +194,9 @@ fun PlayerScreen(
     var lastLivePreviewSeekAtMs by remember { mutableLongStateOf(0L) }
     var horizontalScrubAccumFloatMs by remember { mutableFloatStateOf(0f) }
     var showControls by remember { mutableStateOf(true) }
+    var isControlsLocked by remember(state.videoId) { mutableStateOf(false) }
+    var isHoldSpeedActive by remember(state.videoId) { mutableStateOf(false) }
+    var speedBeforeHold by remember(state.videoId) { mutableFloatStateOf(1.0f) }
     var controlsInteractionToken by remember { mutableIntStateOf(0) }
     var videoBoundsHint by remember { mutableStateOf<Rect?>(null) }
     var lastFullscreenPortraitLock by remember { mutableStateOf<Boolean?>(null) }
@@ -231,6 +245,11 @@ fun PlayerScreen(
         if (entering) {
             pipDismissedPendingStop = false
             showControls = false
+            isControlsLocked = false
+            if (isHoldSpeedActive) {
+                isHoldSpeedActive = false
+                exoPlayer?.setPlaybackSpeed(speedBeforeHold)
+            }
             verticalGauge = null
             seekBurst = null
             toastHud = null
@@ -241,6 +260,15 @@ fun PlayerScreen(
 
     LaunchedEffect(isInPipMode) {
         HampVidPlaybackHost.updatePipMode(isInPipMode)
+    }
+
+    DisposableEffect(exoPlayer, state.videoId) {
+        onDispose {
+            if (isHoldSpeedActive) {
+                isHoldSpeedActive = false
+                exoPlayer?.setPlaybackSpeed(speedBeforeHold)
+            }
+        }
     }
 
     DisposableEffect(viewModel) {
@@ -305,8 +333,14 @@ fun PlayerScreen(
         }
     }
 
-    BackHandler(enabled = state.isFullscreen && !state.autoFullscreenEnabled && !isInPipMode) {
-        viewModel.setFullscreen(false)
+    BackHandler(enabled = (isControlsLocked || (state.isFullscreen && !state.autoFullscreenEnabled)) && !isInPipMode) {
+        if (isControlsLocked) {
+            isControlsLocked = false
+            showControls = true
+            controlsInteractionToken++
+        } else {
+            viewModel.setFullscreen(false)
+        }
     }
 
     // Restore brightness, orientation, and system bars when leaving the player screen
@@ -647,9 +681,10 @@ fun PlayerScreen(
         }
     }
 
-    // Auto-hide controls after 3.2s of inactivity while playing, not scrubbing, and no modal sheet open
+    // Auto-hide controls after 3.2s (or 2.4s unlock pill when locked) of inactivity
     LaunchedEffect(
         showControls,
+        isControlsLocked,
         runtime.isPlaying,
         isScrubbing,
         isHorizontalGestureScrubbing,
@@ -657,7 +692,10 @@ fun PlayerScreen(
         isInPipMode,
         controlsInteractionToken
     ) {
-        if (showControls && runtime.isPlaying && !isScrubbing && !isHorizontalGestureScrubbing && !anyModalOpen && !isInPipMode) {
+        if (showControls && isControlsLocked && !isInPipMode) {
+            delay(2400L)
+            showControls = false
+        } else if (showControls && runtime.isPlaying && !isScrubbing && !isHorizontalGestureScrubbing && !anyModalOpen && !isInPipMode) {
             delay(3200L)
             showControls = false
         }
@@ -745,9 +783,13 @@ fun PlayerScreen(
         cachedRanges = runtime.cachedRanges,
         durationMs = runtime.durationMs,
         isScrubbing = isScrubbing,
+        isScrubCancelActive = isScrubCancelActive,
         scrubOriginPositionMs = scrubOriginPositionMs,
         fineScrubScale = fineScrubScale,
         isHorizontalGestureScrubbing = isHorizontalGestureScrubbing,
+        isControlsLocked = isControlsLocked,
+        isHoldSpeedActive = isHoldSpeedActive,
+        holdSpeedLabel = com.hamp.vid.data.PlaybackPreferences.formatHoldSpeedLabel(state.holdSpeed),
         brightness = brightness,
         brightnessOverrideApplied = brightnessOverrideApplied,
         captionText = captionText,
@@ -761,6 +803,24 @@ fun PlayerScreen(
                 if (showControls) controlsInteractionToken++
             }
         },
+        onUserControlInteraction = {
+            controlsInteractionToken++
+        },
+        onToggleLock = {
+            val nextLocked = !isControlsLocked
+            isControlsLocked = nextLocked
+            if (nextLocked) {
+                showControls = false
+                if (isHoldSpeedActive) {
+                    isHoldSpeedActive = false
+                    exoPlayer?.setPlaybackSpeed(speedBeforeHold)
+                }
+                triggerToast(Icons.Outlined.Lock, "Screen locked")
+            } else {
+                showControls = true
+                controlsInteractionToken++
+            }
+        },
         onBackOrExitFullscreen = {
             controlsInteractionToken++
             if (state.isFullscreen && !state.autoFullscreenEnabled) viewModel.setFullscreen(false) else onBack()
@@ -772,6 +832,43 @@ fun PlayerScreen(
                 Icons.Outlined.AspectRatio,
                 if (nextFill) "Fill screen" else "Fit to screen"
             )
+        },
+        onPinchFillScreen = { fill ->
+            val changed = viewModel.setFillScreen(fill)
+            if (changed) {
+                triggerToast(
+                    Icons.Outlined.AspectRatio,
+                    if (fill) "Fill screen" else "Fit to screen"
+                )
+            }
+        },
+        onVerticalSwipeUp = {
+            if (!state.isFullscreen && !state.autoFullscreenEnabled) {
+                controlsInteractionToken++
+                viewModel.setFullscreen(true)
+            }
+        },
+        onVerticalSwipeDown = {
+            controlsInteractionToken++
+            if (state.isFullscreen && !state.autoFullscreenEnabled) {
+                viewModel.setFullscreen(false)
+            } else {
+                onBack()
+            }
+        },
+        onHoldSpeedStart = {
+            val player = exoPlayer
+            if (player != null && !isHoldSpeedActive) {
+                speedBeforeHold = state.playbackSpeed
+                isHoldSpeedActive = true
+                player.setPlaybackSpeed(state.holdSpeed)
+            }
+        },
+        onHoldSpeedEnd = {
+            if (isHoldSpeedActive) {
+                isHoldSpeedActive = false
+                exoPlayer?.setPlaybackSpeed(speedBeforeHold)
+            }
         },
         onEnterPip = {
             if (componentActivity != null && canEnterPipManually) {
@@ -878,6 +975,7 @@ fun PlayerScreen(
             controlsInteractionToken++
             autoAdvanceDismissedForVideo = false
             fineScrubScale = 1f
+            isScrubCancelActive = false
             if (isScrubbing) {
                 HampVidPlaybackHost.finishUserScrub(scrubPositionMs)
             }
@@ -885,10 +983,14 @@ fun PlayerScreen(
         },
         onScrubCancel = {
             fineScrubScale = 1f
+            isScrubCancelActive = false
             if (isScrubbing) {
                 HampVidPlaybackHost.finishUserScrub(scrubOriginPositionMs)
             }
             isScrubbing = false
+        },
+        onScrubCancelStateChanged = { cancelling ->
+            isScrubCancelActive = cancelling
         },
         onHorizontalScrubStart = {
             val hasStoryboard = state.details?.storyboardSpec != null
@@ -1145,10 +1247,65 @@ fun PlayerScreen(
                     }
                 }
                 else -> {
+                    val density = LocalDensity.current
+                    val minimizeThresholdPx = remember(density) { with(density) { 96.dp.toPx() } }
+                    val detailsListState = androidx.compose.foundation.lazy.rememberLazyListState()
+                    var pullDownOffsetPx by remember { mutableFloatStateOf(0f) }
+                    val animatedPullDownPx by animateFloatAsState(
+                        targetValue = pullDownOffsetPx,
+                        animationSpec = spring(),
+                        label = "player_pull_minimize"
+                    )
+                    val pullToMinimizeConnection = remember(minimizeThresholdPx, detailsListState, isControlsLocked) {
+                        object : NestedScrollConnection {
+                            override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                                if (pullDownOffsetPx > 0f && available.y < 0f) {
+                                    val consumedY = (-available.y).coerceAtMost(pullDownOffsetPx)
+                                    pullDownOffsetPx -= consumedY
+                                    return Offset(0f, -consumedY)
+                                }
+                                return Offset.Zero
+                            }
+
+                            override fun onPostScroll(
+                                consumed: Offset,
+                                available: Offset,
+                                source: NestedScrollSource
+                            ): Offset {
+                                val atTop = detailsListState.firstVisibleItemIndex == 0 &&
+                                    detailsListState.firstVisibleItemScrollOffset == 0
+                                if (!isControlsLocked && source == NestedScrollSource.UserInput && atTop && available.y > 0f) {
+                                    pullDownOffsetPx = (pullDownOffsetPx + available.y).coerceAtMost(minimizeThresholdPx * 2.2f)
+                                    return Offset(0f, available.y)
+                                }
+                                return Offset.Zero
+                            }
+
+                            override suspend fun onPreFling(available: Velocity): Velocity {
+                                val shouldMinimize = !isControlsLocked &&
+                                    (pullDownOffsetPx >= minimizeThresholdPx || (pullDownOffsetPx > minimizeThresholdPx * 0.45f && available.y > 900f))
+                                pullDownOffsetPx = 0f
+                                if (shouldMinimize) {
+                                    onBack()
+                                    return available
+                                }
+                                return Velocity.Zero
+                            }
+
+                            override suspend fun onPostFling(consumed: Velocity, available: Velocity): Velocity {
+                                pullDownOffsetPx = 0f
+                                return Velocity.Zero
+                            }
+                        }
+                    }
+
                     Column(
                         modifier = Modifier
                             .fillMaxSize()
-                            .padding(bottom = innerPadding.calculateBottomPadding()),
+                            .padding(bottom = innerPadding.calculateBottomPadding())
+                            .graphicsLayer {
+                                translationY = animatedPullDownPx * 0.45f
+                            },
                         horizontalAlignment = Alignment.CenterHorizontally
                     ) {
                         Box(
@@ -1178,10 +1335,12 @@ fun PlayerScreen(
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .weight(1f),
+                                .weight(1f)
+                                .nestedScroll(pullToMinimizeConnection),
                             contentAlignment = Alignment.TopCenter
                         ) {
                             LazyColumn(
+                                state = detailsListState,
                                 modifier = Modifier
                                     .fillMaxSize()
                                     .widthIn(max = 720.dp),

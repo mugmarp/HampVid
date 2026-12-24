@@ -23,7 +23,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -329,7 +328,7 @@ internal fun PlayerModalSheets(
                                                 onDismissSpeedSheet()
                                             }
                                         )
-                                        .padding(horizontal = 4.dp, vertical = 10.dp)
+                                        .padding(horizontal = 2.dp, vertical = 10.dp)
                                         .testTag("speed_chip_${(preset * 100).roundToInt()}"),
                                     contentAlignment = Alignment.Center
                                 ) {

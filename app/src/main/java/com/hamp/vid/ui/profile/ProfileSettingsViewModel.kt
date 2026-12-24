@@ -80,6 +80,7 @@ class ProfileSettingsViewModel(
     val themeMode: StateFlow<AppThemeMode> = playbackPreferences.themeMode
     val defaultOrientation: StateFlow<DefaultScreenOrientation> = playbackPreferences.defaultOrientation
     val autoFullscreen: StateFlow<Boolean> = playbackPreferences.autoFullscreen
+    val holdSpeed: StateFlow<Float> = playbackPreferences.holdSpeed
     val showSearchSuggestions: StateFlow<Boolean> = playbackPreferences.showSearchSuggestions
     val showRelatedContent: StateFlow<Boolean> = playbackPreferences.showRelatedContent
     val showSubscriptionBadges: StateFlow<Boolean> = playbackPreferences.showSubscriptionBadges
@@ -175,6 +176,10 @@ class ProfileSettingsViewModel(
 
     fun setAutoFullscreen(enabled: Boolean) {
         playbackPreferences.setAutoFullscreen(enabled)
+    }
+
+    fun setHoldSpeed(speed: Float) {
+        playbackPreferences.setHoldSpeed(speed)
     }
 
     fun setShowSearchSuggestions(enabled: Boolean) {

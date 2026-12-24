@@ -47,6 +47,8 @@ import androidx.compose.material.icons.filled.SkipPrevious
 import androidx.compose.material.icons.outlined.AspectRatio
 import androidx.compose.material.icons.outlined.Fullscreen
 import androidx.compose.material.icons.outlined.FullscreenExit
+import androidx.compose.material.icons.outlined.Lock
+import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material.icons.outlined.PauseCircle
 import androidx.compose.material.icons.outlined.PictureInPictureAlt
 import androidx.compose.material3.Button
@@ -226,6 +228,51 @@ internal fun BoxScope.PlayerControlsLayer(
             strokeWidth = 3.dp,
             color = Color.White.copy(alpha = 0.9f)
         )
+    }
+
+    // When locked, hide all chrome and only show a tap-to-reveal Unlock pill
+    if (props.isControlsLocked) {
+        AnimatedVisibility(
+            visible = props.showControls,
+            enter = fadeIn(tween(150)),
+            exit = fadeOut(tween(180)),
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .then(controlsCutoutPadding)
+                .padding(bottom = if (isCompactHeight) 18.dp else 28.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .minimumInteractiveComponentSize()
+                    .clip(RoundedCornerShape(24.dp))
+                    .background(Color.Black.copy(alpha = 0.86f))
+                    .border(1.dp, Color.White.copy(alpha = 0.3f), RoundedCornerShape(24.dp))
+                    .clickable(role = Role.Button, onClick = props.onToggleLock)
+                    .padding(horizontal = 18.dp, vertical = 10.dp)
+                    .testTag("player_unlock_button"),
+                contentAlignment = Alignment.Center
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.LockOpen,
+                        contentDescription = null,
+                        tint = Color.White,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Text(
+                        text = "Tap to unlock",
+                        color = Color.White,
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1
+                    )
+                }
+            }
+        }
+        return
     }
 
     // Non-overlapping Vertical Chrome Stack: Top Bar + Flexible Middle Zone + Bottom Bar
@@ -448,7 +495,8 @@ internal fun BoxScope.PlayerControlsLayer(
                     deltaMs = targetPos - props.scrubOriginPositionMs,
                     chapterTitle = chapter?.title,
                     storyboardFrame = frame,
-                    fineScrubScale = props.fineScrubScale
+                    fineScrubScale = props.fineScrubScale,
+                    isCancelSeek = props.isScrubCancelActive
                 )
                 StoryboardScrubPreviewCard(
                     hud = scrubHud,
@@ -686,7 +734,9 @@ internal fun BoxScope.PlayerControlsLayer(
                         enabled = props.durationMs > 0L,
                         onScrubChange = props.onScrubChange,
                         onScrubFinish = props.onScrubFinish,
-                        onScrubCancel = props.onScrubCancel
+                        onScrubCancel = props.onScrubCancel,
+                        originPositionMs = props.scrubOriginPositionMs,
+                        onScrubCancelStateChanged = props.onScrubCancelStateChanged
                     )
                 }
                 Row(
@@ -754,6 +804,7 @@ internal fun BoxScope.PlayerControlsLayer(
                                         role = Role.Button,
                                         onClickLabel = if (showRemainingTime) "Show elapsed time" else "Show remaining time"
                                     ) {
+                                        props.onUserControlInteraction()
                                         showRemainingTime = !showRemainingTime
                                     }
                                     .padding(horizontal = 4.dp, vertical = 4.dp)
@@ -831,6 +882,18 @@ internal fun BoxScope.PlayerControlsLayer(
                                 )
                             }
 
+                            PlayerControlPill(
+                                onClick = props.onToggleLock,
+                                testTag = "player_lock_button"
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.Lock,
+                                    contentDescription = "Lock screen",
+                                    tint = Color.White,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            }
+
                             if (!isCompactWidth && props.pipSupported) {
                                 PlayerControlPill(
                                     onClick = props.onEnterPip,
@@ -885,7 +948,8 @@ internal fun BoxScope.PlayerControlsLayer(
             deltaMs = targetPos - props.scrubOriginPositionMs,
             chapterTitle = chapter?.title,
             storyboardFrame = frame,
-            fineScrubScale = props.fineScrubScale
+            fineScrubScale = props.fineScrubScale,
+            isCancelSeek = props.isScrubCancelActive
         )
         val barOuterPadDp = if (isCompactWidth) 6.dp else 10.dp
         val previewBottomDp = if (isCompactHeight) {

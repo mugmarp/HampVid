@@ -55,6 +55,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
@@ -161,6 +162,16 @@ internal fun VideoInfoBlock(
     }
 }
 
+private data class VideoActionSpec(
+    val icon: androidx.compose.ui.graphics.vector.ImageVector,
+    val label: String,
+    val shortLabel: String,
+    val active: Boolean,
+    val enabled: Boolean = true,
+    val testTag: String,
+    val onClick: () -> Unit
+)
+
 @Composable
 internal fun VideoActionsRow(
     state: PlayerUiState,
@@ -176,32 +187,25 @@ internal fun VideoActionsRow(
     onOpenDownload: () -> Unit,
     onToggleAudioOnly: () -> Unit = {}
 ) {
-    val likeLabel = state.details?.likes?.takeIf { it.isNotBlank() && it != "0" } ?: "Like"
+    val rawLikes = state.details?.likes?.takeIf { it.isNotBlank() && it != "0" }
+    val likeShortLabel = rawLikes ?: "Like"
+    val likeContentDescription = if (rawLikes != null) "$rawLikes likes" else "Like"
     val showAudioAction = state.activeSource != null && !state.offlineOnly
-
-    data class ActionSpec(
-        val icon: androidx.compose.ui.graphics.vector.ImageVector,
-        val label: String,
-        val shortLabel: String,
-        val active: Boolean,
-        val enabled: Boolean = true,
-        val testTag: String,
-        val onClick: () -> Unit
-    )
+    val fontScale = LocalDensity.current.fontScale.coerceAtLeast(1f)
 
     val actions = buildList {
         add(
-            ActionSpec(
+            VideoActionSpec(
                 icon = if (isLiked) Icons.Filled.Favorite else Icons.Outlined.FavoriteBorder,
-                label = likeLabel,
-                shortLabel = likeLabel,
+                label = likeContentDescription,
+                shortLabel = likeShortLabel,
                 active = isLiked,
                 testTag = "player_like_button",
                 onClick = onToggleLike
             )
         )
         add(
-            ActionSpec(
+            VideoActionSpec(
                 icon = if (isDisliked) Icons.Filled.ThumbDown else Icons.Outlined.ThumbDown,
                 label = "Dislike",
                 shortLabel = "Dislike",
@@ -211,7 +215,7 @@ internal fun VideoActionsRow(
             )
         )
         add(
-            ActionSpec(
+            VideoActionSpec(
                 icon = Icons.Outlined.Share,
                 label = "Share",
                 shortLabel = "Share",
@@ -227,7 +231,7 @@ internal fun VideoActionsRow(
             )
         )
         add(
-            ActionSpec(
+            VideoActionSpec(
                 icon = if (isSaved) Icons.Filled.Bookmark else Icons.Outlined.BookmarkBorder,
                 label = "Save",
                 shortLabel = if (isSaved) "Saved" else "Save",
@@ -237,7 +241,7 @@ internal fun VideoActionsRow(
             )
         )
         add(
-            ActionSpec(
+            VideoActionSpec(
                 icon = Icons.AutoMirrored.Outlined.List,
                 label = "Playlist",
                 shortLabel = "List",
@@ -247,7 +251,7 @@ internal fun VideoActionsRow(
             )
         )
         add(
-            ActionSpec(
+            VideoActionSpec(
                 icon = if (isDownloaded) Icons.Filled.CheckCircle else Icons.Outlined.CloudDownload,
                 label = when {
                     state.resolvingDownload -> "Resolving…"
@@ -267,7 +271,7 @@ internal fun VideoActionsRow(
         )
         if (showAudioAction) {
             add(
-                ActionSpec(
+                VideoActionSpec(
                     icon = if (state.audioOnlyMode) Icons.Filled.Headphones else Icons.Outlined.Headphones,
                     label = if (state.audioOnlyMode) "Audio on" else "Play as audio",
                     shortLabel = if (state.audioOnlyMode) "On" else "Audio",
@@ -285,7 +289,8 @@ internal fun VideoActionsRow(
                 .fillMaxWidth()
                 .padding(horizontal = 6.dp, vertical = 4.dp)
         ) {
-            val fitsSingleRow = maxWidth >= (actions.size * 48).dp
+            val minItemWidthDp = 48f * fontScale
+            val fitsSingleRow = maxWidth >= (actions.size * minItemWidthDp).dp
             if (fitsSingleRow) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
