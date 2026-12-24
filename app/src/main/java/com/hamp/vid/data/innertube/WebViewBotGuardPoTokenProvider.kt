@@ -17,6 +17,7 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -105,6 +106,18 @@ class WebViewBotGuardPoTokenProvider(
         cancelAllPending()
         if (toDestroy != null) {
             cleanupScope.launch { destroyWebViewSafely(toDestroy, rendererGone = false) }
+        }
+    }
+
+    fun close() {
+        val toDestroy = cachedSession?.webView
+        cachedSession = null
+        cancelAllPending()
+        if (toDestroy != null) {
+            cleanupScope.launch { destroyWebViewSafely(toDestroy, rendererGone = false) }
+                .invokeOnCompletion { cleanupScope.cancel() }
+        } else {
+            cleanupScope.cancel()
         }
     }
 
@@ -328,7 +341,12 @@ class WebViewBotGuardPoTokenProvider(
             )
             wv
         }
-        withTimeout(PAGE_LOAD_TIMEOUT_MS) { loaded.await() }
+        try {
+            withTimeout(PAGE_LOAD_TIMEOUT_MS) { loaded.await() }
+        } catch (err: Exception) {
+            withContext(Dispatchers.Main.immediate) { destroyWebViewSafely(webView) }
+            throw err
+        }
         return webView
     }
 
@@ -609,17 +627,20 @@ class WebViewBotGuardPoTokenProvider(
             return false
         }
 
+        private val ALLOWED_BOTGUARD_HOSTS = setOf(
+            "www.youtube.com",
+            "m.youtube.com",
+            "youtube.com",
+            "jnn-pa.googleapis.com",
+            "www.gstatic.com",
+            "ssl.gstatic.com",
+            "www.google.com",
+            "google.com"
+        )
+
         internal fun isAllowedBotGuardHost(host: String?): Boolean {
             val h = host?.lowercase(Locale.US)?.trim().orEmpty()
-            if (h.isEmpty()) return false
-            return h == "www.youtube.com" ||
-                h == "youtube.com" ||
-                h.endsWith(".youtube.com") ||
-                h == "jnn-pa.googleapis.com" ||
-                h.endsWith(".googleapis.com") ||
-                h.endsWith(".gstatic.com") ||
-                h == "www.google.com" ||
-                h.endsWith(".google.com")
+            return h in ALLOWED_BOTGUARD_HOSTS
         }
 
         private fun isAllowedBotGuardUri(uri: Uri): Boolean {

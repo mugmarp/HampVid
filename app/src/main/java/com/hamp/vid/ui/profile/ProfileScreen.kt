@@ -294,9 +294,10 @@ fun ProfileScreen(
                                     style = MaterialTheme.typography.titleSmall,
                                     color = MaterialTheme.colorScheme.onBackground
                                 )
+                                val lastSyncedAt = authState.lastSyncedAt
                                 val subtitleText = when {
-                                    authState.lastSyncedAt != null ->
-                                        "Synced ${DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT).format(Date(authState.lastSyncedAt!!))}"
+                                    lastSyncedAt != null ->
+                                        "Synced ${DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT).format(Date(lastSyncedAt))}"
                                     authState.isCloudSynced -> "Backed up privately"
                                     authState.isSignedIn -> "Authorize to sync YouTube"
                                     else -> "Optional backup & YouTube sync"

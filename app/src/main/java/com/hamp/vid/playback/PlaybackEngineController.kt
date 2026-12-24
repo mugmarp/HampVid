@@ -31,7 +31,6 @@ import com.hamp.vid.data.cache.MediaPlaybackCache
 import com.hamp.vid.domain.ContentType
 import com.hamp.vid.domain.MediaSelection
 import com.hamp.vid.domain.PlaybackSource
-import com.hamp.vid.ui.player.PlayerUiState
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.Call
@@ -69,7 +68,7 @@ internal object PlaybackEngineController {
 
     fun createEngine(
         appCtx: Context,
-        state: PlayerUiState?,
+        state: PlaybackHostState?,
         forceCompat: Boolean,
         shouldAutoPlay: Boolean
     ): EngineBundle {
@@ -163,7 +162,7 @@ internal object PlaybackEngineController {
     }
 
     fun buildSourceSignature(
-        state: PlayerUiState,
+        state: PlaybackHostState,
         source: PlaybackSource,
         compat: Boolean
     ): String {
@@ -171,7 +170,7 @@ internal object PlaybackEngineController {
         return "${state.videoId}#${state.playbackSessionNonce}#${state.candidateIndex}#${source.uri}#${source.audioUri.orEmpty()}#$manifestHash#${source.contentType}#$compat"
     }
 
-    fun buildMetadata(state: PlayerUiState): MediaMetadata {
+    fun buildMetadata(state: PlaybackHostState): MediaMetadata {
         val artwork = state.thumbnail.takeIf { it.isNotBlank() }?.let { runCatching { it.toUri() }.getOrNull() }
         return MediaMetadata.Builder()
             .setTitle(state.title)
@@ -183,7 +182,7 @@ internal object PlaybackEngineController {
     suspend fun buildMediaSource(
         appCtx: Context,
         callFactory: Call.Factory,
-        state: PlayerUiState,
+        state: PlaybackHostState,
         activeSource: PlaybackSource,
         isLiveStream: Boolean
     ): MediaSourceBuildResult {
@@ -274,7 +273,7 @@ internal object PlaybackEngineController {
     fun applyTrackSelectorParameters(
         player: ExoPlayer,
         selector: DefaultTrackSelector,
-        state: PlayerUiState,
+        state: PlaybackHostState,
         memory: TrackSelectorMemory
     ): TrackSelectorUpdateResult {
         val activeSource = state.activeSource

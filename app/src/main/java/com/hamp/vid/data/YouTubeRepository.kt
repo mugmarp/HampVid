@@ -110,7 +110,7 @@ class YouTubeRepository(
                 }?.filterNot { it.isShort }
             } catch (e: CancellationException) {
                 throw e
-            } catch (e: Throwable) {
+            } catch (e: Exception) {
                 firstError = e
                 null
             }
@@ -153,7 +153,7 @@ class YouTubeRepository(
                     Result.success(items)
                 } catch (e: CancellationException) {
                     throw e
-                } catch (e: Throwable) {
+                } catch (e: Exception) {
                     Result.failure(e)
                 }
             }

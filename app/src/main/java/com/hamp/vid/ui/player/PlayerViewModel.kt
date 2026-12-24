@@ -24,7 +24,10 @@ import com.hamp.vid.domain.MediaSelection
 import com.hamp.vid.domain.NetworkPlaybackProfile
 import com.hamp.vid.domain.QualityOption
 import com.hamp.vid.domain.ResolutionPurpose
+import com.hamp.vid.playback.PlaybackHostState
+import com.hamp.vid.playback.PlaybackSessionController
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -55,10 +58,10 @@ class PlayerViewModel(
     private val playbackPreferences: PlaybackPreferences = InMemoryPlaybackPreferences(),
     private val subscriptionBadgeTracker: SubscriptionBadgeTracker? = null,
     sponsorBlockApi: SponsorBlockApi = SponsorBlockClient.shared
-) : ViewModel() {
+) : ViewModel(), PlaybackSessionController {
 
     /** Minimal HTTP call-factory contract for ExoPlayer media streaming without exposing raw OkHttpClient. */
-    val streamingCallFactory: Call.Factory
+    override val streamingCallFactory: Call.Factory
         get() = youTubeRepository.innerTube.streamingHttpClient
 
     private var activeVideoId: String = videoId
@@ -123,6 +126,12 @@ class PlayerViewModel(
         )
     )
     val uiState: StateFlow<PlayerUiState> = _uiState.asStateFlow()
+
+    override val currentPlaybackState: PlaybackHostState
+        get() = _uiState.value.toPlaybackHostState()
+
+    override val playbackStateFlow: Flow<PlaybackHostState> =
+        _uiState.map { it.toPlaybackHostState() }.distinctUntilChanged()
 
     val isLiked: StateFlow<Boolean> = combine(
         _uiState.map { it.videoId }.distinctUntilChanged(),
@@ -200,13 +209,13 @@ class PlayerViewModel(
     private var captionJob: Job? = null
     private val prefetchedVideoIds = HashSet<String>()
 
-    var savedPositionMs: Long = 0L
+    override var savedPositionMs: Long = 0L
         private set
 
-    var savedAutoPlay: Boolean = true
+    override var savedAutoPlay: Boolean = true
         private set
 
-    fun savePlaybackSnapshot(positionMs: Long, autoPlay: Boolean) {
+    override fun savePlaybackSnapshot(positionMs: Long, autoPlay: Boolean) {
         savedPositionMs = positionMs.coerceAtLeast(0L)
         savedAutoPlay = autoPlay
     }
@@ -421,29 +430,29 @@ class PlayerViewModel(
     }
 
     // --- History & progress ---
-    fun resolveHistoryResumePositionMs(durationMs: Long): Long? =
+    override fun resolveHistoryResumePositionMs(durationMs: Long): Long? =
         socialCoordinator.resolveHistoryResumePositionMs(durationMs)
 
-    fun markHistoryResumed(positionMs: Long) = socialCoordinator.markHistoryResumed(positionMs)
+    override fun markHistoryResumed(positionMs: Long) = socialCoordinator.markHistoryResumed(positionMs)
 
     fun clearHistoryResumedBanner() = socialCoordinator.clearHistoryResumedBanner()
 
     fun prepareExplicitRestart() = socialCoordinator.prepareExplicitRestart()
 
-    fun recordProgress(positionMs: Long, durationMs: Long) =
+    override fun recordProgress(positionMs: Long, durationMs: Long) =
         socialCoordinator.recordProgress(positionMs, durationMs)
 
-    fun flushProgress(positionMs: Long, durationMs: Long) =
+    override fun flushProgress(positionMs: Long, durationMs: Long) =
         socialCoordinator.flushProgress(positionMs, durationMs)
 
     // --- Queue navigation ---
-    fun playNext(): Boolean {
+    override fun playNext(): Boolean {
         val transition = queueController.computeNext(_uiState.value) ?: return false
         switchToQueueItem(transition.target, transition.nextQueue, transition.nextIndex)
         return true
     }
 
-    fun playPrevious(): Boolean {
+    override fun playPrevious(): Boolean {
         val transition = queueController.computePrevious(_uiState.value) ?: return false
         switchToQueueItem(transition.target, transition.nextQueue, transition.nextIndex)
         return true
@@ -726,22 +735,22 @@ class PlayerViewModel(
     fun selectCandidate(index: Int) =
         trackController.selectCandidate(index)
 
-    fun onActiveVideoTrackChanged(height: Int?) =
+    override fun onActiveVideoTrackChanged(height: Int?) =
         trackController.onActiveVideoTrackChanged(height)
 
-    fun onAvailableVideoTracksChanged(heights: List<Int>) =
+    override fun onAvailableVideoTracksChanged(heights: List<Int>) =
         trackController.onAvailableVideoTracksChanged(heights)
 
     fun selectAudioTrack(trackId: String) =
         trackController.selectAudioTrack(trackId)
 
-    fun switchToSafeAvcFallback(alreadyUsingCompatibilityRenderer: Boolean = false): Boolean =
+    override fun switchToSafeAvcFallback(alreadyUsingCompatibilityRenderer: Boolean): Boolean =
         trackController.switchToSafeAvcFallback(alreadyUsingCompatibilityRenderer)
 
-    fun onPlaybackStalled(): Boolean =
+    override fun onPlaybackStalled(): Boolean =
         trackController.onPlaybackStalled()
 
-    fun onPlaybackFailed(errorMessage: String?): Boolean =
+    override fun onPlaybackFailed(errorMessage: String?): Boolean =
         trackController.onPlaybackFailed(errorMessage)
 
     fun setPlaybackSpeed(speed: Float) {
@@ -765,7 +774,7 @@ class PlayerViewModel(
         return next
     }
 
-    fun retryDetails(force: Boolean = true, preserveQuality: Boolean = false) {
+    override fun retryDetails(force: Boolean, preserveQuality: Boolean) {
         if (activeOfflineOnly) return
         if (!force && detailsJob?.isActive == true) return
         val targetId = activeVideoId
@@ -981,7 +990,7 @@ class PlayerViewModel(
         _uiState.update { it.copy(feedbackMessage = null) }
     }
 
-    fun maybePrefetchNext(positionMs: Long, durationMs: Long) {
+    override fun maybePrefetchNext(positionMs: Long, durationMs: Long) {
         if (durationMs <= 0L) return
         val state = _uiState.value
         if (state.offlineOnly) return
@@ -1209,11 +1218,11 @@ class PlayerViewModel(
     }
 
     // --- SponsorBlock ---
-    fun onPlaybackPositionForSponsorBlock(
+    override fun onPlaybackPositionForSponsorBlock(
         positionMs: Long,
         durationMs: Long,
         isScrubbing: Boolean,
-        isPlaying: Boolean = true
+        isPlaying: Boolean
     ): Long? = sponsorBlockCoordinator.onPlaybackPosition(positionMs, durationMs, isScrubbing, isPlaying)
 
     fun skipActiveSponsorSegment(currentPosMs: Long, durationMs: Long): Long? =
@@ -1223,3 +1232,25 @@ class PlayerViewModel(
 
     fun dismissSponsorSkipUndo() = sponsorBlockCoordinator.dismissUndo()
 }
+
+private fun PlayerUiState.toPlaybackHostState(): PlaybackHostState = PlaybackHostState(
+    videoId = videoId,
+    title = title,
+    channel = channel,
+    thumbnail = thumbnail,
+    localUri = localUri,
+    offlineOnly = offlineOnly,
+    playbackSessionNonce = playbackSessionNonce,
+    candidateIndex = candidateIndex,
+    activeSource = activeSource,
+    isLiveStream = details?.liveState == LiveState.LIVE || details?.livestream == true,
+    hasPrevious = hasPrevious,
+    hasNext = nextQueueItem != null,
+    autoplayNextEnabled = autoplayNextEnabled,
+    audioOnlyMode = audioOnlyMode,
+    selectedQualityHeight = selectedQualityHeight,
+    autoMaxHeightCeiling = autoMaxHeightCeiling,
+    maxAudioBitrateBps = maxAudioBitrateBps,
+    initialBitrateEstimateBps = initialBitrateEstimateBps,
+    playbackSpeed = playbackSpeed
+)

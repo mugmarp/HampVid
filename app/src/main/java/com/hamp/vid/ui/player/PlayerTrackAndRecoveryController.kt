@@ -52,9 +52,10 @@ internal class PlayerTrackAndRecoveryController(
 
     fun effectiveAutoCeiling(): Int? {
         val baseCap = initialAutoCeiling()
+        val lowered = stallLoweredCeiling
         return when {
-            stallLoweredCeiling != null && baseCap != null -> minOf(stallLoweredCeiling!!, baseCap)
-            else -> baseCap ?: stallLoweredCeiling
+            lowered != null && baseCap != null -> minOf(lowered, baseCap)
+            else -> baseCap ?: lowered
         }
     }
 

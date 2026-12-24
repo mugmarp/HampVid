@@ -193,8 +193,11 @@ object MediaSelection {
             (source.container == null && (mime == "video/mp4" || mime == "audio/mp4"))
     }
 
-    private val cachedRiskyVideoDecoder: Boolean by lazy {
-        computeIsRiskyVideoDecoder()
+    @Volatile
+    private var riskyVideoDecoderProvider: () -> Boolean = { false }
+
+    fun setRiskyVideoDecoderProvider(provider: () -> Boolean) {
+        riskyVideoDecoderProvider = provider
     }
 
     private val ARC_WORD_REGEX = Regex("""\barc\b""")
@@ -210,40 +213,7 @@ object MediaSelection {
         return virtualMarkers.any { it in lower } || ARC_WORD_REGEX.containsMatchIn(lower)
     }
 
-    fun isRiskyVideoDecoder(): Boolean = cachedRiskyVideoDecoder
-
-    private fun computeIsRiskyVideoDecoder(): Boolean {
-        val fingerprint = listOf(
-            android.os.Build.FINGERPRINT,
-            android.os.Build.MODEL,
-            android.os.Build.MANUFACTURER,
-            android.os.Build.BRAND,
-            android.os.Build.BOARD,
-            android.os.Build.HARDWARE,
-            android.os.Build.DEVICE
-        ).joinToString(" ").lowercase()
-        val virtualMarkers = listOf(
-            "fydeos", "vmware", "vbox", "virtualbox", "qemu", "ranchu", "goldfish",
-            "generic", "emulator", "chromium", "sdk_gphone"
-        )
-        if (matchesVirtualFingerprint(fingerprint, virtualMarkers)) return true
-
-        val hasHardwareAvc = runCatching {
-            val list = android.media.MediaCodecList(android.media.MediaCodecList.REGULAR_CODECS)
-            list.codecInfos.any { info ->
-                val isSoftware = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
-                    info.isSoftwareOnly
-                } else {
-                    info.name.startsWith("OMX.google.", ignoreCase = true) ||
-                        info.name.startsWith("c2.android.", ignoreCase = true)
-                }
-                !info.isEncoder &&
-                    info.supportedTypes.any { it.equals("video/avc", ignoreCase = true) } &&
-                    !isSoftware
-            }
-        }.getOrNull()
-        return hasHardwareAvc == false
-    }
+    fun isRiskyVideoDecoder(): Boolean = riskyVideoDecoderProvider()
 
     private fun isAvcOrSafeProgressive(source: PlaybackSource): Boolean {
         return source.codecs.any { it.startsWith("avc1", ignoreCase = true) } ||

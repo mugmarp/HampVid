@@ -65,6 +65,12 @@ class DownloadRepository(
         }
     }
 
+    fun close() {
+        watchdogJob?.cancel()
+        watchdogJob = null
+        scope.coroutineContext[Job]?.cancel()
+    }
+
     internal fun handleNotificationRetry(jobId: Int) {
         autoRecoveryAttempts.remove(jobId)
         failedClientsByJob.remove(jobId)

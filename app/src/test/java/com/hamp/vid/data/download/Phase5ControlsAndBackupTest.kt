@@ -144,13 +144,15 @@ class Phase5ControlsAndBackupTest {
             subscriptions = listOf(BackupSubscriptionEntry("UC1", "Tech Lab", "https://img/u.jpg", 2000L)),
             likes = listOf(BackupVideoEntry("vid1", "Title 1", "Tech Lab", "", 3000L)),
             saves = listOf(BackupVideoEntry("vid2", "Title 2", "Tech Lab", "", 4000L)),
-            history = listOf(BackupVideoEntry("vid1", "Title 1", "Tech Lab", "", 5000L, 0.45f))
+            history = listOf(BackupVideoEntry("vid1", "Title 1", "Tech Lab", "", 5000L, 0.45f)),
+            dislikes = listOf(BackupVideoEntry("vid_bad", "", "", "", 6000L))
         )
         val encoded = LocalBackupCodec.encodeBackup(payload)
         val decoded = LocalBackupCodec.decodeBackup(encoded).getOrThrow()
         assertEquals(listOf("vid1", "vid2"), decoded.playlists.single().videoIds)
         assertEquals("Tech Lab", decoded.subscriptions.single().name)
         assertEquals(0.45f, decoded.history.single().progress, 0.001f)
+        assertEquals(listOf("vid_bad"), decoded.dislikes.map { it.videoId })
 
         assertTrue(LocalBackupCodec.decodeBackup("not-json").isFailure)
         assertTrue(LocalBackupCodec.decodeBackup("""{"app":"HampVid","schemaVersion":99}""").isFailure)
@@ -218,12 +220,14 @@ class Phase5ControlsAndBackupTest {
                 subscriptions = listOf(BackupSubscriptionEntry("UCabc", "Maker", "", 200L)),
                 likes = listOf(BackupVideoEntry("new_like", "New Like", "Maker", "", 300L)),
                 saves = listOf(BackupVideoEntry("new_save", "New Save", "Maker", "", 400L)),
-                history = listOf(BackupVideoEntry("hist_1", "Watched", "Maker", "", 500L, 0.7f))
+                history = listOf(BackupVideoEntry("hist_1", "Watched", "Maker", "", 500L, 0.7f)),
+                dislikes = listOf(BackupVideoEntry("new_dislike", "", "", "", 600L))
             )
             val summary = repo.importBackupMerge(backup)
             assertEquals(1, summary.playlistsMerged)
             assertEquals(1, summary.subscriptionsMerged)
             assertEquals(1, summary.likesMerged)
+            assertEquals(1, summary.dislikesMerged)
             assertEquals(1, summary.savesMerged)
             assertEquals(1, summary.historyMerged)
 
@@ -232,6 +236,7 @@ class Phase5ControlsAndBackupTest {
             assertEquals(0, repeatSummary.playlistsMerged)
             assertEquals(0, repeatSummary.subscriptionsMerged)
             assertEquals(0, repeatSummary.likesMerged)
+            assertEquals(0, repeatSummary.dislikesMerged)
             assertEquals(0, repeatSummary.savesMerged)
             assertEquals(0, repeatSummary.historyMerged)
 

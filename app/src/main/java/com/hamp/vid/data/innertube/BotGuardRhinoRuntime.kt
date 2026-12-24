@@ -213,8 +213,10 @@ internal object BotGuardRhinoRuntime {
                     }
                     continue
                 }
-                while (timers.isNotEmpty() && timers.peek()!!.id in cancelledIds) {
-                    cancelledIds.remove(timers.poll()!!.id)
+                while (true) {
+                    val head = timers.peek() ?: break
+                    if (head.id !in cancelledIds) break
+                    timers.poll()?.let { cancelledIds.remove(it.id) }
                 }
                 val nextTimer = timers.peek() ?: break
                 val now = System.currentTimeMillis()

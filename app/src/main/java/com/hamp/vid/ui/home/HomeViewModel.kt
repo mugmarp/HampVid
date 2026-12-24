@@ -129,7 +129,7 @@ class HomeViewModel(
                 }
             } catch (e: CancellationException) {
                 throw e
-            } catch (err: Throwable) {
+            } catch (err: Exception) {
                 val msg = err.message ?: "Could not load videos."
                 _uiState.update { current ->
                     val keepItems = asPullToRefresh && current.videos.isNotEmpty()

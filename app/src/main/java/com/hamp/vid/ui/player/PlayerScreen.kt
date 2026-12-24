@@ -691,9 +691,10 @@ fun PlayerScreen(
         }
     }
 
+    val activeSeekBurst = seekBurst
     val displayedPositionMs = when {
         isScrubbing || isHorizontalGestureScrubbing -> scrubPositionMs
-        seekBurst != null -> seekBurst!!.targetPositionMs
+        activeSeekBurst != null -> activeSeekBurst.targetPositionMs
         else -> runtime.positionMs
     }
     val captionText = remember(displayedPositionMs, state.captionCues, state.selectedCaptionTrackId) {

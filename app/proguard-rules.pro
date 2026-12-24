@@ -24,3 +24,11 @@
 -keep class com.hamp.vid.data.download.DownloadControlReceiver { *; }
 -keep class androidx.credentials.playservices.** { *; }
 
+# Keep headless BotGuard WebView JavaScript bridge methods
+-keepattributes JavascriptInterface
+-keepclassmembers class com.hamp.vid.data.innertube.WebViewBotGuardPoTokenProvider$BotGuardBridge {
+    @android.webkit.JavascriptInterface <methods>;
+}
+-keepclassmembers class * {
+    @android.webkit.JavascriptInterface <methods>;
+}

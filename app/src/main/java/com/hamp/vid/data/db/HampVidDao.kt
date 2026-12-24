@@ -332,6 +332,7 @@ interface HampVidDao {
         var playlistsMerged = 0
         var subsMerged = 0
         var likesMerged = 0
+        var dislikesMerged = 0
         var savesMerged = 0
         val catalogEntries = mutableListOf<VideoCatalogEntity>()
 
@@ -401,6 +402,19 @@ interface HampVidDao {
             }
         }
 
+        val existingDislikes = getDislikesOnce().associateBy { it.videoId }
+        for (dislike in payload.dislikes) {
+            if (dislike.videoId !in existingDislikes) {
+                upsertDislike(
+                    DislikedVideoEntity(
+                        videoId = dislike.videoId,
+                        dislikedAt = dislike.timestampMs
+                    )
+                )
+                dislikesMerged++
+            }
+        }
+
         val existingSaves = getSavesOnce().associateBy { it.videoId }
         for (save in payload.saves) {
             val safeThumb = LocalBackupCodec.sanitizeHttpsUrl(save.thumbnail)
@@ -450,7 +464,7 @@ interface HampVidDao {
         pruneHistory()
         val survivingHistoryIds = if (touchedHistory.isEmpty()) emptySet() else getHistoryOnce().mapTo(HashSet()) { it.videoId }
         val historyMerged = touchedHistory.count { it in survivingHistoryIds }
-        return BackupImportSummary(playlistsMerged, subsMerged, likesMerged, savesMerged, historyMerged)
+        return BackupImportSummary(playlistsMerged, subsMerged, likesMerged, savesMerged, historyMerged, dislikesMerged)
     }
 
     @Transaction

@@ -191,6 +191,24 @@ test("LibraryItem mirrors Kotlin creates, partial updates (history/like/save), e
     })
   );
 
+  // Partial dislike toggle update
+  await assertSucceeds(
+    aliceItems.doc("dQw4w9WgXcQ").update({
+      disliked: true,
+      dislikedAtMs: 1700000006500,
+      updatedAt: pastDate(800),
+    })
+  );
+
+  // Reject negative dislikedAtMs
+  await assertFails(
+    aliceItems.doc("dQw4w9WgXcQ").update({
+      disliked: true,
+      dislikedAtMs: -1,
+      updatedAt: pastDate(700),
+    })
+  );
+
   // Reject out-of-range progress (> 1.0)
   await assertFails(
     aliceItems.doc("dQw4w9WgXcQ").update({

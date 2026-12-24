@@ -300,11 +300,25 @@ class NativeDownloads private constructor(private val context: Context) {
                     cleanup(row)
                     store.remove(row.id)
                 }
+                cancelledJobIds.remove(row.id)
+                missingSince.remove(row.id)
                 dismissStoppedNotification(row.id)
             }
+            pruneInactiveLocks()
             notifyChanged()
         } finally {
             if (acquired) operations.withLock { clearing = false }
+        }
+    }
+
+    private fun pruneInactiveLocks() {
+        val activeNames = runCatching { store.rows().mapTo(HashSet()) { it.name } }.getOrNull() ?: return
+        val iter = locks.entries.iterator()
+        while (iter.hasNext()) {
+            val (name, lock) = iter.next()
+            if (name !in activeNames && !lock.isLocked && !lock.hasQueuedThreads()) {
+                locks.remove(name, lock)
+            }
         }
     }
 
@@ -497,6 +511,9 @@ class NativeDownloads private constructor(private val context: Context) {
             cleanup(row)
             store.remove(row.id)
         }
+        cancelledJobIds.remove(row.id)
+        missingSince.remove(row.id)
+        pruneInactiveLocks()
         dismissStoppedNotification(row.id)
         notifyChanged()
     }

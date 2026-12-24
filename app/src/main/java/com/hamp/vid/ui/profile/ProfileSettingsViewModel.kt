@@ -242,7 +242,7 @@ class ProfileSettingsViewModel(
                 }
             } catch (e: CancellationException) {
                 throw e
-            } catch (_: Throwable) {
+            } catch (_: Exception) {
                 _updateState.value = AppUpdateState.Error("Couldn't check for updates right now.")
             }
         }
@@ -281,7 +281,7 @@ class ProfileSettingsViewModel(
                                         return@withPermit
                                     }
                                     throw e
-                                } catch (_: Throwable) {
+                                } catch (_: Exception) {
                                     failedCount.incrementAndGet()
                                     return@withPermit
                                 }
@@ -390,7 +390,7 @@ class ProfileSettingsViewModel(
                 libraryRepository.importBackupMerge(payload)
             }.onSuccess { summary ->
                 val added = summary.playlistsMerged + summary.subscriptionsMerged +
-                    summary.likesMerged + summary.savesMerged + summary.historyMerged
+                    summary.likesMerged + summary.dislikesMerged + summary.savesMerged + summary.historyMerged
                 _backupStatusMessage.value = "Backup merged ($added new or updated entries)."
             }.onFailure { err ->
                 _backupErrorMessage.value = err.message ?: "Backup restore failed."

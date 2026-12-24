@@ -34,10 +34,11 @@ data class HampVidBackupPayload(
     val subscriptions: List<BackupSubscriptionEntry>,
     val likes: List<BackupVideoEntry>,
     val saves: List<BackupVideoEntry>,
-    val history: List<BackupVideoEntry>
+    val history: List<BackupVideoEntry>,
+    val dislikes: List<BackupVideoEntry> = emptyList()
 ) {
     val totalItemCount: Int
-        get() = playlists.size + subscriptions.size + likes.size + saves.size + history.size
+        get() = playlists.size + subscriptions.size + likes.size + saves.size + history.size + dislikes.size
 
     companion object {
         const val CURRENT_SCHEMA_VERSION = 1
@@ -49,7 +50,8 @@ data class BackupImportSummary(
     val subscriptionsMerged: Int,
     val likesMerged: Int,
     val savesMerged: Int,
-    val historyMerged: Int
+    val historyMerged: Int,
+    val dislikesMerged: Int = 0
 )
 
 /**
@@ -95,6 +97,7 @@ object LocalBackupCodec {
                 }
             })
             put("likes", encodeVideoList(payload.likes, includeProgress = false))
+            put("dislikes", encodeVideoList(payload.dislikes, includeProgress = false))
             put("saves", encodeVideoList(payload.saves, includeProgress = false))
             put("history", encodeVideoList(payload.history, includeProgress = true))
         }
@@ -172,7 +175,8 @@ object LocalBackupCodec {
             subscriptions = subscriptions,
             likes = decodeVideoList(root.optJSONArray("likes")),
             saves = decodeVideoList(root.optJSONArray("saves")),
-            history = decodeVideoList(root.optJSONArray("history"))
+            history = decodeVideoList(root.optJSONArray("history")),
+            dislikes = decodeVideoList(root.optJSONArray("dislikes"))
         )
     }
 

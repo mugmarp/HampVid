@@ -574,8 +574,8 @@ internal object PlayerJsParser {
                     }
                 }
                 val f = solvedF ?: continue
-                val arg1 = lit1 ?: (f xor xor1!!)
-                val arg2 = lit2 ?: (f xor xor2!!)
+                val arg1 = lit1 ?: (f xor (xor1 ?: continue))
+                val arg2 = lit2 ?: (f xor (xor2 ?: continue))
                 val fnStmt = index[fnName]?.text ?: continue
                 val guards = findGuardStatements(js, fnStmt, index)
                 val prelude = buildPreludeFromIndex(

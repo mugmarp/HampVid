@@ -73,6 +73,10 @@
           "type": "boolean",
           "description": "Whether the video is liked by the user."
         },
+        "disliked": {
+          "type": "boolean",
+          "description": "Optional flag indicating whether the video is disliked by the user."
+        },
         "saved": {
           "type": "boolean",
           "description": "Whether the video is saved to Watch Later / Saved."
@@ -88,6 +92,10 @@
         "likedAtMs": {
           "type": "integer",
           "description": "Optional epoch milliseconds when liked."
+        },
+        "dislikedAtMs": {
+          "type": "integer",
+          "description": "Optional epoch milliseconds when disliked."
         },
         "savedAtMs": {
           "type": "integer",

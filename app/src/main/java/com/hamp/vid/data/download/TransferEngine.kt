@@ -255,9 +255,10 @@ class TransferEngine(
             val seconds = value.trim().toLongOrNull()
             if (seconds != null) return seconds.coerceIn(0, 86400) * 1000
             return try {
-                (SimpleDateFormat("EEE, dd MMM yyyy HH:mm:ss zzz", Locale.US).apply {
+                val parsedDate = SimpleDateFormat("EEE, dd MMM yyyy HH:mm:ss zzz", Locale.US).apply {
                     timeZone = TimeZone.getTimeZone("GMT")
-                }.parse(value)!!.time - now).coerceIn(0, 86400000)
+                }.parse(value) ?: return 0
+                (parsedDate.time - now).coerceIn(0, 86400000)
             } catch (_: Exception) {
                 0
             }

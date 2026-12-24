@@ -51,6 +51,9 @@ class HampVidApplication : Application(), ImageLoaderFactory {
 
     override fun onCreate() {
         super.onCreate()
+        com.hamp.vid.domain.MediaSelection.setRiskyVideoDecoderProvider(
+            com.hamp.vid.data.device.AndroidVideoDecoderProbe::isRiskyVideoDecoder
+        )
         CipherDecipherer.initDiskCache(cacheDir)
         applicationScope.launch {
             try {
@@ -60,7 +63,7 @@ class HampVidApplication : Application(), ImageLoaderFactory {
                 }
             } catch (ce: kotlinx.coroutines.CancellationException) {
                 throw ce
-            } catch (_: Throwable) {
+            } catch (_: Exception) {
                 // Keep app startup resilient when auth/network stack is unavailable
             }
         }

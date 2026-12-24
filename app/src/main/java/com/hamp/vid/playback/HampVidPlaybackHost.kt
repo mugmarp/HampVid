@@ -16,8 +16,6 @@ import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
 import com.hamp.vid.data.cache.MediaPlaybackCache
 import com.hamp.vid.domain.LiveState
 import com.hamp.vid.domain.MediaSelection
-import com.hamp.vid.ui.player.PlayerUiState
-import com.hamp.vid.ui.player.PlayerViewModel
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -66,7 +64,7 @@ object HampVidPlaybackHost {
     var isInPipMode: Boolean = false
         private set
 
-    private var boundViewModel: PlayerViewModel? = null
+    private var boundViewModel: PlaybackSessionController? = null
     private var boundViewModelId: Int? = null
     private var boundAppContext: Context? = null
 
@@ -162,7 +160,7 @@ object HampVidPlaybackHost {
         pipDismissedPendingStop = false
     }
 
-    fun onHostStart(context: Context, viewModel: PlayerViewModel): ExoPlayer {
+    fun onHostStart(context: Context, viewModel: PlaybackSessionController): ExoPlayer {
         isUiInForeground = true
         keepAliveInBackground = false
         return bindViewModel(context, viewModel)
@@ -185,7 +183,7 @@ object HampVidPlaybackHost {
         isChangingConfigurations: Boolean,
         activityInPipMode: Boolean,
         backgroundEnabled: Boolean,
-        viewModel: PlayerViewModel
+        viewModel: PlaybackSessionController
     ) {
         if (isChangingConfigurations) return
         isUiInForeground = false
@@ -240,7 +238,7 @@ object HampVidPlaybackHost {
         return stayAlive
     }
 
-    fun togglePlayPause(context: Context, viewModel: PlayerViewModel) {
+    fun togglePlayPause(context: Context, viewModel: PlaybackSessionController) {
         val player = exoPlayer ?: bindViewModel(context, viewModel)
         if (player.isPlaying) {
             shouldAutoPlay = false
@@ -254,13 +252,13 @@ object HampVidPlaybackHost {
         }
     }
 
-    fun retryPlayback(viewModel: PlayerViewModel) {
+    fun retryPlayback(viewModel: PlaybackSessionController) {
         shouldAutoPlay = true
         exoPlayer?.playWhenReady = true
         viewModel.retryDetails()
     }
 
-    fun closeSession(viewModel: PlayerViewModel?, onStopService: () -> Unit) {
+    fun closeSession(viewModel: PlaybackSessionController?, onStopService: () -> Unit) {
         if (viewModel != null) {
             val dur = _runtimeState.value.durationMs
             val pos = snapshotCurrentPosition()
@@ -274,19 +272,20 @@ object HampVidPlaybackHost {
 
     fun bindViewModel(
         context: Context,
-        viewModel: PlayerViewModel
+        viewModel: PlaybackSessionController
     ): ExoPlayer {
         val appCtx = context.applicationContext
         val vmId = System.identityHashCode(viewModel)
         boundAppContext = appCtx
 
         val engineWasAbsent = exoPlayer == null
+        val curState = viewModel.currentPlaybackState
         if (boundViewModelId != vmId) {
             boundViewModel = viewModel
             boundViewModelId = vmId
             loadedSourceSignature = null
-            loadedSessionNonce = viewModel.uiState.value.playbackSessionNonce
-            loadedVideoId = viewModel.uiState.value.videoId
+            loadedSessionNonce = curState.playbackSessionNonce
+            loadedVideoId = curState.videoId
             useCompatibilityRenderer = false
             shouldAutoPlay = viewModel.savedAutoPlay
             pendingRestorePositionMs = viewModel.savedPositionMs
@@ -294,7 +293,7 @@ object HampVidPlaybackHost {
             pausedByLifecycle = false
             _runtimeState.value = PlayerRuntimeSnapshot(
                 positionMs = viewModel.savedPositionMs,
-                hasVideoTrack = !isLikelyAudioOnlyUri(viewModel.uiState.value.localUri),
+                hasVideoTrack = !isLikelyAudioOnlyUri(curState.localUri),
                 useCompatibilityRenderer = false
             )
         } else if (engineWasAbsent) {
@@ -304,8 +303,8 @@ object HampVidPlaybackHost {
             pausedByLifecycle = false
         }
 
-        val player = ensureEngine(appCtx, viewModel.uiState.value, forceCompat = useCompatibilityRenderer)
-        _activeVideoIdFlow.value = viewModel.uiState.value.videoId
+        val player = ensureEngine(appCtx, curState, forceCompat = useCompatibilityRenderer)
+        _activeVideoIdFlow.value = curState.videoId
         startStateCollection(appCtx, viewModel)
         return player
     }
@@ -316,14 +315,14 @@ object HampVidPlaybackHost {
         if (existingSession != null && exoPlayer != null) {
             return existingSession
         }
-        val state = boundViewModel?.uiState?.value
+        val state = boundViewModel?.currentPlaybackState
         ensureEngine(appCtx, state, forceCompat = useCompatibilityRenderer)
         return requireNotNull(sessionPlayer)
     }
 
     private fun ensureEngine(
         appCtx: Context,
-        state: PlayerUiState?,
+        state: PlaybackHostState?,
         forceCompat: Boolean
     ): ExoPlayer {
         val current = exoPlayer
@@ -348,8 +347,8 @@ object HampVidPlaybackHost {
 
         val wrapper = HampVidSessionPlayer(
             delegatePlayer = player,
-            canSkipPrevious = { boundViewModel?.uiState?.value?.hasPrevious == true },
-            canSkipNext = { boundViewModel?.uiState?.value?.nextQueueItem != null },
+            canSkipPrevious = { boundViewModel?.currentPlaybackState?.hasPrevious == true },
+            canSkipNext = { boundViewModel?.currentPlaybackState?.hasNext == true },
             onSkipPrevious = {
                 boundViewModel?.let { vm ->
                     prepareForFreshPlayback(autoPlay = true)
@@ -401,7 +400,7 @@ object HampVidPlaybackHost {
         }
 
         override fun onRenderedFirstFrame() {
-            val audioOnly = boundViewModel?.uiState?.value?.audioOnlyMode == true
+            val audioOnly = boundViewModel?.currentPlaybackState?.audioOnlyMode == true
             _runtimeState.update {
                 it.copy(
                     posterVisible = false,
@@ -412,7 +411,7 @@ object HampVidPlaybackHost {
 
         override fun onVideoSizeChanged(videoSize: VideoSize) {
             if (videoSize.width > 0 && videoSize.height > 0) {
-                val audioOnly = boundViewModel?.uiState?.value?.audioOnlyMode == true
+                val audioOnly = boundViewModel?.currentPlaybackState?.audioOnlyMode == true
                 _runtimeState.update {
                     it.copy(
                         videoWidth = videoSize.width,
@@ -440,8 +439,9 @@ object HampVidPlaybackHost {
                     it.copy(videoWidth = activeFormat.width, videoHeight = activeFormat.height)
                 }
             }
-            if (tracks.groups.isNotEmpty() && !vm.uiState.value.audioOnlyMode) {
-                val uriAudioOnly = isLikelyAudioOnlyUri(vm.uiState.value.localUri)
+            val curState = vm.currentPlaybackState
+            if (tracks.groups.isNotEmpty() && !curState.audioOnlyMode) {
+                val uriAudioOnly = isLikelyAudioOnlyUri(curState.localUri)
                 _runtimeState.update {
                     it.copy(hasVideoTrack = hasAnyVideoTrack && !uriAudioOnly)
                 }
@@ -461,7 +461,7 @@ object HampVidPlaybackHost {
             }
             vm.onAvailableVideoTracksChanged(supportedHeights)
             vm.onActiveVideoTrackChanged(activeHeight)
-            applyTrackSelectorParameters(vm.uiState.value)
+            applyTrackSelectorParameters(vm.currentPlaybackState)
             _runtimeState.update { it.copy(tracksGeneration = it.tracksGeneration + 1) }
         }
 
@@ -504,11 +504,11 @@ object HampVidPlaybackHost {
             if (ended) {
                 onSeekBurstInvalidate?.invoke()
                 val vm = boundViewModel
-                val curState = vm?.uiState?.value
+                val curState = vm?.currentPlaybackState
                 val shouldAutoAdvanceDirect = isInPipMode || !isPlayerScreenVisible || (!isUiInForeground && keepAliveInBackground)
                 if (shouldAutoAdvanceDirect &&
                     vm != null && curState != null &&
-                    curState.autoplayNextEnabled && curState.nextQueueItem != null
+                    curState.autoplayNextEnabled && curState.hasNext
                 ) {
                     prepareForFreshPlayback(autoPlay = true)
                     vm.playNext()
@@ -549,7 +549,7 @@ object HampVidPlaybackHost {
                         bufferedPositionMs = player.bufferedPosition.coerceAtLeast(finalPos)
                     )
                 }
-                boundViewModel?.uiState?.value?.playbackSpeed?.let { speed ->
+                boundViewModel?.currentPlaybackState?.playbackSpeed?.let { speed ->
                     player.setPlaybackSpeed(speed)
                 }
             }
@@ -568,8 +568,9 @@ object HampVidPlaybackHost {
                 vm.switchToSafeAvcFallback(alreadyUsingCompatibilityRenderer = false)
                 val appCtx = boundAppContext
                 if (appCtx != null) {
-                    val rebuilt = ensureEngine(appCtx, vm.uiState.value, forceCompat = true)
-                    triggerSourceLoad(appCtx, vm, rebuilt, vm.uiState.value)
+                    val latest = vm.currentPlaybackState
+                    val rebuilt = ensureEngine(appCtx, latest, forceCompat = true)
+                    triggerSourceLoad(appCtx, vm, rebuilt, latest)
                 }
                 return
             }
@@ -636,7 +637,7 @@ object HampVidPlaybackHost {
     }
 
     private fun refreshCachedRangesAsync(force: Boolean) {
-        val activeState = boundViewModel?.uiState?.value ?: return
+        val activeState = boundViewModel?.currentPlaybackState ?: return
         val appCtx = boundAppContext ?: return
         if (activeState.offlineOnly) {
             if (_runtimeState.value.cachedRanges.isNotEmpty()) {
@@ -688,7 +689,7 @@ object HampVidPlaybackHost {
     private fun maybeStartStallWatchdog() {
         val player = exoPlayer ?: return
         val vm = boundViewModel ?: return
-        val state = vm.uiState.value
+        val state = vm.currentPlaybackState
         val snap = _runtimeState.value
         if (state.activeSource == null || !snap.isBuffering || !shouldAutoPlay || state.offlineOnly) {
             return
@@ -705,7 +706,8 @@ object HampVidPlaybackHost {
             while (isActive && _runtimeState.value.isBuffering && shouldAutoPlay && exoPlayer === player) {
                 delay(pollIntervalMs)
                 val curVm = boundViewModel ?: break
-                if (curVm.uiState.value.offlineOnly || curVm.uiState.value.activeSource == null) break
+                val latestState = curVm.currentPlaybackState
+                if (latestState.offlineOnly || latestState.activeSource == null) break
                 val curPosMs = player.currentPosition.coerceAtLeast(0L)
                 val curBufMs = player.bufferedPosition.coerceAtLeast(curPosMs)
                 _runtimeState.update { it.copy(bufferedPositionMs = curBufMs) }
@@ -735,9 +737,9 @@ object HampVidPlaybackHost {
                 val stallThresholdMs = if (posterStillVisible) 12_000L else 16_000L
                 val trickleCapMs = if (posterStillVisible) 24_000L else 32_000L
                 if (stalledIdleMs >= stallThresholdMs || totalBufferingWaitMs >= trickleCapMs) {
-                    val beforeCandidateIdx = curVm.uiState.value.candidateIndex
+                    val beforeCandidateIdx = curVm.currentPlaybackState.candidateIndex
                     val switched = curVm.onPlaybackStalled()
-                    val afterCandidateIdx = curVm.uiState.value.candidateIndex
+                    val afterCandidateIdx = curVm.currentPlaybackState.candidateIndex
                     if (switched && afterCandidateIdx != beforeCandidateIdx && curPosMs > 0L && !player.isCurrentMediaItemLive) {
                         requestRestoreAt(curPosMs)
                     }
@@ -755,10 +757,10 @@ object HampVidPlaybackHost {
         stallWatchdogJob = null
     }
 
-    private fun startStateCollection(appCtx: Context, viewModel: PlayerViewModel) {
+    private fun startStateCollection(appCtx: Context, viewModel: PlaybackSessionController) {
         observerJob?.cancel()
         observerJob = hostScope.launch {
-            viewModel.uiState.collect { state ->
+            viewModel.playbackStateFlow.collect { state ->
                 val player = exoPlayer ?: return@collect
 
                 if (state.playbackSessionNonce != loadedSessionNonce || state.videoId != loadedVideoId) {
@@ -789,7 +791,7 @@ object HampVidPlaybackHost {
                 _activeVideoIdFlow.value = state.videoId
                 player.playlistMetadata = PlaybackEngineController.buildMetadata(state)
 
-                val cmdFlags = state.hasPrevious to (state.nextQueueItem != null)
+                val cmdFlags = state.hasPrevious to state.hasNext
                 if (cmdFlags != lastCommandFlags) {
                     lastCommandFlags = cmdFlags
                     sessionPlayer?.notifyCommandsChanged()
@@ -828,9 +830,9 @@ object HampVidPlaybackHost {
 
     private fun triggerSourceLoad(
         appCtx: Context,
-        viewModel: PlayerViewModel,
+        viewModel: PlaybackSessionController,
         player: ExoPlayer,
-        state: PlayerUiState
+        state: PlaybackHostState
     ) {
         val activeSource = state.activeSource ?: return
         if (!state.offlineOnly && !MediaSelection.isFreshRemoteSource(activeSource)) {
@@ -847,7 +849,7 @@ object HampVidPlaybackHost {
         sourceLoadJob = hostScope.launch {
             try {
                 val hadMediaLoaded = player.mediaItemCount > 0 && sameVideoReload
-                val isLiveStream = state.details?.liveState == LiveState.LIVE || state.details?.livestream == true
+                val isLiveStream = state.isLiveStream
                 val rawPlayerDuration = if (sameVideoReload) {
                     player.duration.takeIf { it != C.TIME_UNSET && it > 0L } ?: _runtimeState.value.durationMs
                 } else {
@@ -908,11 +910,11 @@ object HampVidPlaybackHost {
                     loadedSourceSignature = null
                 }
                 throw ce
-            } catch (t: Throwable) {
+            } catch (e: Exception) {
                 if (loadedSourceSignature == sig) {
                     loadedSourceSignature = null
                 }
-                viewModel.onPlaybackFailed(t.localizedMessage ?: "Failed to prepare media source.")
+                viewModel.onPlaybackFailed(e.localizedMessage ?: "Failed to prepare media source.")
             }
         }
     }
@@ -989,7 +991,7 @@ object HampVidPlaybackHost {
         }
     }
 
-    fun applyTrackSelectorParameters(state: PlayerUiState) {
+    fun applyTrackSelectorParameters(state: PlaybackHostState) {
         val player = exoPlayer ?: return
         val selector = trackSelector ?: return
         val result = PlaybackEngineController.applyTrackSelectorParameters(
@@ -1046,7 +1048,7 @@ object HampVidPlaybackHost {
         releaseEngineOnly()
     }
 
-    fun releaseIfOwner(viewModel: PlayerViewModel) {
+    fun releaseIfOwner(viewModel: PlaybackSessionController) {
         val vmId = System.identityHashCode(viewModel)
         if (boundViewModelId != vmId) return
         viewModel.savePlaybackSnapshot(

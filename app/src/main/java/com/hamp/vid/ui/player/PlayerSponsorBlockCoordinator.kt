@@ -137,7 +137,7 @@ internal class PlayerSponsorBlockCoordinator(
                 }
             } catch (e: CancellationException) {
                 throw e
-            } catch (_: Throwable) {
+            } catch (_: Exception) {
                 // SponsorBlock is optional; ignore transient lookup failures silently.
             }
         }

@@ -268,7 +268,7 @@ fun LibraryScreen(
                         )
                     }
                     Text(
-                        text = selectedPlaylist!!.name,
+                        text = selectedPlaylist?.name.orEmpty(),
                         style = MaterialTheme.typography.titleLarge,
                         color = MaterialTheme.colorScheme.onBackground,
                         maxLines = 1,

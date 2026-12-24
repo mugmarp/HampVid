@@ -92,7 +92,7 @@ class SearchViewModel(
                     youTubeRepository.fetchSearchSuggestions(normalized)
                 } catch (e: CancellationException) {
                     throw e
-                } catch (_: Throwable) {
+                } catch (_: Exception) {
                     emptyList()
                 }
                 if (_uiState.value.query.trim() == normalized && playbackPreferences.showSearchSuggestions.value) {
@@ -230,7 +230,7 @@ class SearchViewModel(
             }
         } catch (e: CancellationException) {
             throw e
-        } catch (err: Throwable) {
+        } catch (err: Exception) {
             if (_uiState.value.query.trim() != normalized) return
             val msg = err.message ?: "Could not search YouTube."
             _uiState.update { current ->

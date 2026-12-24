@@ -337,7 +337,7 @@ object CaptionsService {
                 }
             } catch (ce: kotlinx.coroutines.CancellationException) {
                 throw ce
-            } catch (err: Throwable) {
+            } catch (err: Exception) {
                 lastError = err
             }
         }

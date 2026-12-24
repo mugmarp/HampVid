@@ -56,6 +56,7 @@ service cloud.firestore {
              data.thumbnail is string &&
              data.thumbnail.size() <= 512 &&
              data.liked is bool &&
+             (!('disliked' in data) || data.disliked is bool) &&
              data.saved is bool &&
              data.watchProgress is number &&
              data.watchProgress >= 0 &&
@@ -63,6 +64,7 @@ service cloud.firestore {
              data.lastWatchedAtMs is int &&
              data.lastWatchedAtMs >= 0 &&
              (!('likedAtMs' in data) || (data.likedAtMs is int && data.likedAtMs >= 0)) &&
+             (!('dislikedAtMs' in data) || (data.dislikedAtMs is int && data.dislikedAtMs >= 0)) &&
              (!('savedAtMs' in data) || (data.savedAtMs is int && data.savedAtMs >= 0)) &&
              data.createdAt is timestamp &&
              data.createdAt <= request.time &&
@@ -142,7 +144,7 @@ service cloud.firestore {
         allow create: if isOwner(userId) &&
                          isValidId(videoId) &&
                          incoming().keys().hasAll(['userId', 'videoId', 'title', 'channel', 'thumbnail', 'liked', 'saved', 'watchProgress', 'lastWatchedAtMs', 'createdAt', 'updatedAt']) &&
-                         incoming().keys().hasOnly(['userId', 'videoId', 'title', 'channel', 'thumbnail', 'liked', 'saved', 'watchProgress', 'lastWatchedAtMs', 'likedAtMs', 'savedAtMs', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['userId', 'videoId', 'title', 'channel', 'thumbnail', 'liked', 'disliked', 'saved', 'watchProgress', 'lastWatchedAtMs', 'likedAtMs', 'dislikedAtMs', 'savedAtMs', 'createdAt', 'updatedAt']) &&
                          isValidLibraryItem(incoming(), userId, videoId);
 
         allow update: if isOwner(userId) &&
@@ -154,8 +156,9 @@ service cloud.firestore {
                          (
                            incoming().diff(existing()).affectedKeys().hasOnly(['title', 'channel', 'thumbnail', 'watchProgress', 'lastWatchedAtMs', 'updatedAt']) ||
                            incoming().diff(existing()).affectedKeys().hasOnly(['title', 'channel', 'thumbnail', 'liked', 'likedAtMs', 'updatedAt']) ||
+                           incoming().diff(existing()).affectedKeys().hasOnly(['title', 'channel', 'thumbnail', 'disliked', 'dislikedAtMs', 'updatedAt']) ||
                            incoming().diff(existing()).affectedKeys().hasOnly(['title', 'channel', 'thumbnail', 'saved', 'savedAtMs', 'updatedAt']) ||
-                           incoming().diff(existing()).affectedKeys().hasOnly(['title', 'channel', 'thumbnail', 'liked', 'saved', 'watchProgress', 'lastWatchedAtMs', 'likedAtMs', 'savedAtMs', 'updatedAt'])
+                           incoming().diff(existing()).affectedKeys().hasOnly(['title', 'channel', 'thumbnail', 'liked', 'disliked', 'saved', 'watchProgress', 'lastWatchedAtMs', 'likedAtMs', 'dislikedAtMs', 'savedAtMs', 'updatedAt'])
                          );
 
         allow delete: if isOwner(userId) && isValidId(videoId);

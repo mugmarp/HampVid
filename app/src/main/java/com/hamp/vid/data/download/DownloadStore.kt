@@ -100,8 +100,7 @@ internal class DownloadStore(context: Context) : SQLiteOpenHelper(context, "hamp
 
     @Synchronized
     fun epoch(): Long = readableDatabase.rawQuery("SELECT epoch FROM control", null).use {
-        it.moveToFirst()
-        it.getLong(0)
+        if (it.moveToFirst()) it.getLong(0) else 0L
     }
 
     @Synchronized
@@ -120,11 +119,17 @@ internal class DownloadStore(context: Context) : SQLiteOpenHelper(context, "hamp
                     return if (c.isNull(idx)) null else c.getString(idx)
                 }
                 fun number(key: String): Long = c.getLong(c.getColumnIndexOrThrow(key))
+                val parsedData = try {
+                    JSONObject(text("data"))
+                } catch (e: org.json.JSONException) {
+                    android.util.Log.w("DownloadStore", "Skipping corrupt download row id=${number("id")}", e)
+                    continue
+                }
                 result.add(
                     DownloadRow(
                         id = number("id").toInt(),
                         name = text("name"),
-                        data = JSONObject(text("data")),
+                        data = parsedData,
                         status = text("status"),
                         checkpoint = TransferCheckpoint(
                             bytes = number("bytes"),

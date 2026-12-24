@@ -36,10 +36,12 @@ data class CloudLibraryItem(
     val channel: String = "",
     val thumbnail: String = "",
     val liked: Boolean = false,
+    val disliked: Boolean = false,
     val saved: Boolean = false,
     val watchProgress: Double = 0.0,
     val lastWatchedAtMs: Long = 0L,
     val likedAtMs: Long? = null,
+    val dislikedAtMs: Long? = null,
     val savedAtMs: Long? = null,
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null

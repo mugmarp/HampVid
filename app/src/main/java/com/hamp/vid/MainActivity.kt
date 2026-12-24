@@ -198,13 +198,10 @@ private fun HampVidAppShell(widthSizeClass: WindowWidthSizeClass) {
     val backgroundEnabled by app.playbackPreferences.backgroundPlayback.collectAsStateWithLifecycle()
     val firebaseAvailable = remember(context) { FirebaseApp.getApps(context.applicationContext).isNotEmpty() }
     val firebaseAuth = remember(firebaseAvailable) { if (firebaseAvailable) Firebase.auth else null }
-    val currentUser = if (firebaseAuth != null) {
-        val stateUser by firebaseAuth.authStateFlow()
-            .collectAsStateWithLifecycle(initialValue = firebaseAuth.currentUser)
-        stateUser
-    } else {
-        null
+    val authUserFlow = remember(firebaseAuth) {
+        firebaseAuth?.authStateFlow() ?: kotlinx.coroutines.flow.flowOf(null)
     }
+    val currentUser by authUserFlow.collectAsStateWithLifecycle(initialValue = firebaseAuth?.currentUser)
     var cloudSyncError by remember { mutableStateOf<String?>(null) }
 
     LaunchedEffect(activity) {
