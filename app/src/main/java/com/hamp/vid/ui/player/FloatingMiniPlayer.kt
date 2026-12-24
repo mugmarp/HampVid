@@ -15,7 +15,6 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Box
@@ -70,6 +69,10 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
@@ -152,6 +155,7 @@ fun FloatingMiniPlayer(
         var isDismissing by remember { mutableStateOf(false) }
         var controlsVisible by remember { mutableStateOf(true) }
         var controlsToken by remember { mutableIntStateOf(0) }
+        var singleTapCancelToken by remember { mutableIntStateOf(0) }
 
         val clampedWidthPx = targetWidthPx.coerceIn(minWidthPx, maxWidthPx)
         val targetHeightPx = FloatingMiniPlayerMath.computeHeightPx(clampedWidthPx, videoWidth, videoHeight)
@@ -258,8 +262,12 @@ fun FloatingMiniPlayer(
         val currentSafeMinY by rememberUpdatedState(safeMinY)
         val currentSafeMaxY by rememberUpdatedState(safeMaxY)
         val currentContainerW by rememberUpdatedState(containerWidthPx)
+        val currentContainerH by rememberUpdatedState(containerHeightPx)
+        val currentVideoW by rememberUpdatedState(videoWidth)
+        val currentVideoH by rememberUpdatedState(videoHeight)
         val currentPeekW by rememberUpdatedState(peekWidthPx)
         val currentDismissThreshold by rememberUpdatedState(dismissThresholdPx)
+        val currentSingleTapCancelToken by rememberUpdatedState(singleTapCancelToken)
 
         val windowWidthDp = with(density) { animatedWidthPx.toDp() }
         val windowHeightDp = with(density) { animatedHeightPx.toDp() }
@@ -412,15 +420,17 @@ fun FloatingMiniPlayer(
                                         val span = hypot(p1.x - p0.x, p1.y - p0.y)
                                         if (lastPinchSpan > 1f && span > 1f) {
                                             val prevW = currentWidthState
+                                            val prevH = FloatingMiniPlayerMath.computeHeightPx(prevW, currentVideoW, currentVideoH)
                                             val nextW = FloatingMiniPlayerMath.resizeByPinch(
                                                 currentWidthPx = prevW,
                                                 zoomRatio = span / lastPinchSpan,
                                                 minWidthPx = currentMinWidthState,
                                                 maxWidthPx = currentMaxWidthState
                                             )
-                                            val dw = nextW - prevW
+                                            val nextH = FloatingMiniPlayerMath.computeHeightPx(nextW, currentVideoW, currentVideoH)
                                             targetWidthPx = nextW
-                                            targetXPx -= dw * 0.5f
+                                            targetXPx -= (nextW - prevW) * 0.5f
+                                            targetYPx -= (nextH - prevH) * 0.5f
                                         }
                                         lastPinchSpan = span
                                         pressed.forEach { it.consume() }
@@ -436,6 +446,7 @@ fun FloatingMiniPlayer(
                                     }
 
                                     if (pinchMode) {
+                                        lastPinchSpan = 0f
                                         change.consume()
                                         continue
                                     }
@@ -468,7 +479,7 @@ fun FloatingMiniPlayer(
 
                             if (pinchMode) {
                                 val nextW = currentWidthState.coerceIn(currentMinWidthState, currentMaxWidthState)
-                                val nextH = FloatingMiniPlayerMath.computeHeightPx(nextW, videoWidth, videoHeight)
+                                val nextH = FloatingMiniPlayerMath.computeHeightPx(nextW, currentVideoW, currentVideoH)
                                 val (cx, cy) = FloatingMiniPlayerMath.clampPosition(
                                     xPx = targetXPx,
                                     yPx = targetYPx,
@@ -512,12 +523,14 @@ fun FloatingMiniPlayer(
                                         minWidthPx = currentMinWidthState,
                                         maxWidthPx = currentMaxWidthState
                                     )
-                                    val nextH = FloatingMiniPlayerMath.computeHeightPx(nextW, videoWidth, videoHeight)
-                                    val centerDiff = (nextW - currentWidthState) * 0.5f
+                                    val prevH = FloatingMiniPlayerMath.computeHeightPx(currentWidthState, currentVideoW, currentVideoH)
+                                    val nextH = FloatingMiniPlayerMath.computeHeightPx(nextW, currentVideoW, currentVideoH)
+                                    val centerDiffX = (nextW - currentWidthState) * 0.5f
+                                    val centerDiffY = (nextH - prevH) * 0.5f
                                     targetWidthPx = nextW
                                     val (cx, cy) = FloatingMiniPlayerMath.clampPosition(
-                                        xPx = targetXPx - centerDiff,
-                                        yPx = targetYPx,
+                                        xPx = targetXPx - centerDiffX,
+                                        yPx = targetYPx - centerDiffY,
                                         widthPx = nextW,
                                         heightPx = nextH,
                                         minX = currentSafeMinX,
@@ -531,11 +544,14 @@ fun FloatingMiniPlayer(
                                     controlsToken++
                                 } else {
                                     lastTapAtMs = now
+                                    val expectedCancelToken = currentSingleTapCancelToken
                                     pendingSingleTapJob?.cancel()
                                     pendingSingleTapJob = scope.launch {
                                         delay(FloatingMiniPlayerMath.DOUBLE_TAP_WINDOW_MS)
                                         lastTapAtMs = 0L
-                                        currentOnExpand()
+                                        if (currentSingleTapCancelToken == expectedCancelToken && !isDismissing) {
+                                            currentOnExpand()
+                                        }
                                     }
                                 }
                                 return@awaitEachGesture
@@ -556,7 +572,7 @@ fun FloatingMiniPlayer(
                                 )
                             ) {
                                 isDismissing = true
-                                targetYPx = containerHeightPx + curH * 0.4f
+                                targetYPx = currentContainerH + curH * 0.4f
                                 scope.launch {
                                     delay(160L)
                                     currentOnClose()
@@ -617,6 +633,7 @@ fun FloatingMiniPlayer(
                 ) {
                     IconButton(
                         onClick = {
+                            singleTapCancelToken++
                             controlsToken++
                             controlsVisible = true
                             onTogglePlayPause()
@@ -703,7 +720,7 @@ fun FloatingMiniPlayer(
                     }
                 }
             } else {
-                // Edge-tucked pull handle / chevron tab
+                // Edge-tucked pull handle / chevron tab (visual indicator + accessibility action; parent pointerInput handles both tap & drag inward)
                 val isLeft = tuckedEdge == MiniPlayerEdge.LEFT
                 Surface(
                     color = MaterialTheme.colorScheme.surface.copy(alpha = 0.94f),
@@ -711,10 +728,10 @@ fun FloatingMiniPlayer(
                         .fillMaxHeight()
                         .width(FloatingMiniPlayerMath.TUCK_PEEK_WIDTH_DP.dp)
                         .align(if (isLeft) Alignment.CenterEnd else Alignment.CenterStart)
-                        .clickable(
-                            role = Role.Button,
-                            onClickLabel = stringResource(R.string.cd_mini_player_expand),
-                            onClick = {
+                        .semantics {
+                            role = Role.Button
+                            contentDescription = "Restore miniplayer"
+                            onClick(label = "Restore miniplayer") {
                                 tuckedEdge = MiniPlayerEdge.NONE
                                 targetXPx = if (isLeft) {
                                     safeMinX
@@ -723,14 +740,15 @@ fun FloatingMiniPlayer(
                                 }
                                 controlsVisible = true
                                 controlsToken++
+                                true
                             }
-                        )
+                        }
                         .testTag("floating_mini_player_untuck_tab")
                 ) {
                     Box(contentAlignment = Alignment.Center) {
                         Icon(
                             imageVector = if (isLeft) Icons.Filled.ChevronRight else Icons.Filled.ChevronLeft,
-                            contentDescription = "Restore miniplayer",
+                            contentDescription = null,
                             tint = MaterialTheme.colorScheme.onSurface,
                             modifier = Modifier.size(20.dp)
                         )

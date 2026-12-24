@@ -87,7 +87,8 @@ internal fun PlayerGestureSurface(
     onHoldSpeedEnd: () -> Unit = {},
     onPinchFillScreen: (Boolean) -> Unit = {},
     onVerticalSwipeUp: () -> Unit = {},
-    onVerticalSwipeDown: () -> Unit = {}
+    onVerticalSwipeDown: () -> Unit = {},
+    seekStepMs: Long = PlayerGestureMath.DEFAULT_SEEK_STEP_MS
 ) {
     val density = LocalDensity.current
     val haptic = LocalHapticFeedback.current
@@ -122,6 +123,7 @@ internal fun PlayerGestureSurface(
     val currentPinchFillScreen by rememberUpdatedState(onPinchFillScreen)
     val currentSwipeUp by rememberUpdatedState(onVerticalSwipeUp)
     val currentSwipeDown by rememberUpdatedState(onVerticalSwipeDown)
+    val currentSeekStepMs by rememberUpdatedState(seekStepMs.coerceAtLeast(1_000L))
 
     Box(
         modifier = Modifier
@@ -398,9 +400,9 @@ internal fun PlayerGestureSurface(
                             lastTapZone = zone
                             currentSeekBy(
                                 if (zone == PlayerTapZone.LEFT) {
-                                    -PlayerGestureMath.DEFAULT_SEEK_STEP_MS
+                                    -currentSeekStepMs
                                 } else {
-                                    PlayerGestureMath.DEFAULT_SEEK_STEP_MS
+                                    currentSeekStepMs
                                 }
                             )
                         } else if (lastTapZone == zone && (now - lastTapAtMs) <= PlayerGestureMath.DOUBLE_TAP_WINDOW_MS) {
@@ -411,9 +413,9 @@ internal fun PlayerGestureSurface(
                             lastTapAtMs = now
                             currentSeekBy(
                                 if (zone == PlayerTapZone.LEFT) {
-                                    -PlayerGestureMath.DEFAULT_SEEK_STEP_MS
+                                    -currentSeekStepMs
                                 } else {
-                                    PlayerGestureMath.DEFAULT_SEEK_STEP_MS
+                                    currentSeekStepMs
                                 }
                             )
                         } else {

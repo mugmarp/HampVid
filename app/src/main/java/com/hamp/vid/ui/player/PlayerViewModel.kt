@@ -85,7 +85,12 @@ class PlayerViewModel(
         val decoderCap = if (MediaSelection.isRiskyVideoDecoder()) 720 else 1080
         val netCap = initialNetworkProfile.initialMaxVideoHeight
         val userMaxCap = playbackPreferences.maxAutoQualityHeight.value.takeIf { it > 0 }
-        listOfNotNull(decoderCap, netCap, userMaxCap).minOrNull()
+        val dataSaverCap = if (playbackPreferences.dataSaverMode.value && initialNetworkProfile.isMetered) {
+            PlaybackPreferences.DATA_SAVER_MAX_HEIGHT
+        } else {
+            null
+        }
+        listOfNotNull(decoderCap, netCap, userMaxCap, dataSaverCap).minOrNull()
     }
 
     private val _uiState = MutableStateFlow(
@@ -119,6 +124,9 @@ class PlayerViewModel(
             defaultOrientation = playbackPreferences.defaultOrientation.value,
             autoFullscreenEnabled = playbackPreferences.autoFullscreen.value,
             holdSpeed = playbackPreferences.holdSpeed.value,
+            seekIntervalSeconds = playbackPreferences.seekIntervalSeconds.value,
+            accessibilityPlayerEnabled = playbackPreferences.accessibilityPlayerEnabled.value,
+            controlsTimeoutSeconds = playbackPreferences.controlsTimeoutSeconds.value,
             showRelatedContent = playbackPreferences.showRelatedContent.value,
             sponsorBlockEnabled = playbackPreferences.sponsorBlockEnabled.value,
             sponsorBlockBehavior = playbackPreferences.sponsorBlockBehavior.value,
@@ -386,9 +394,42 @@ class PlayerViewModel(
             }
         }
         viewModelScope.launch {
+            playbackPreferences.dataSaverMode.collect {
+                val effectiveCap = trackController.effectiveAutoCeiling()
+                _uiState.update { cur ->
+                    if (cur.selectedQualityHeight != null || cur.autoMaxHeightCeiling == effectiveCap) {
+                        cur
+                    } else {
+                        cur.copy(autoMaxHeightCeiling = effectiveCap)
+                    }
+                }
+            }
+        }
+        viewModelScope.launch {
             playbackPreferences.holdSpeed.collect { speed ->
                 _uiState.update { cur ->
                     if (cur.holdSpeed == speed) cur else cur.copy(holdSpeed = speed)
+                }
+            }
+        }
+        viewModelScope.launch {
+            playbackPreferences.seekIntervalSeconds.collect { seconds ->
+                _uiState.update { cur ->
+                    if (cur.seekIntervalSeconds == seconds) cur else cur.copy(seekIntervalSeconds = seconds)
+                }
+            }
+        }
+        viewModelScope.launch {
+            playbackPreferences.accessibilityPlayerEnabled.collect { enabled ->
+                _uiState.update { cur ->
+                    if (cur.accessibilityPlayerEnabled == enabled) cur else cur.copy(accessibilityPlayerEnabled = enabled)
+                }
+            }
+        }
+        viewModelScope.launch {
+            playbackPreferences.controlsTimeoutSeconds.collect { seconds ->
+                _uiState.update { cur ->
+                    if (cur.controlsTimeoutSeconds == seconds) cur else cur.copy(controlsTimeoutSeconds = seconds)
                 }
             }
         }

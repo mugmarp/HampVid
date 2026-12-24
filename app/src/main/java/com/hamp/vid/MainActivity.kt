@@ -141,7 +141,6 @@ import com.hamp.vid.domain.LiveState
 import com.hamp.vid.playback.isLikelyAudioOnlyUri
 import com.hamp.vid.ui.player.FloatingMiniPlayer
 import com.hamp.vid.ui.player.PipControlBroadcastEffect
-import com.hamp.vid.ui.player.PlayerGestureMath
 import com.hamp.vid.ui.player.PlayerPipMath
 import com.hamp.vid.ui.player.PlayerScreen
 import com.hamp.vid.ui.player.PlayerViewModel
@@ -224,6 +223,8 @@ private fun HampVidAppShell(widthSizeClass: WindowWidthSizeClass) {
     val playbackRuntime by HampVidPlaybackHost.runtimeState.collectAsStateWithLifecycle()
     val backgroundEnabled by app.playbackPreferences.backgroundPlayback.collectAsStateWithLifecycle()
     val autoEnterPipPref by app.playbackPreferences.autoEnterPip.collectAsStateWithLifecycle()
+    val seekIntervalSecondsPref by app.playbackPreferences.seekIntervalSeconds.collectAsStateWithLifecycle()
+    var playerAnyModalOpen by remember { mutableStateOf(false) }
     var pipSourceRectHint by remember { mutableStateOf<Rect?>(null) }
     val isInPipMode = rememberPipModeState(componentActivity) { entering ->
         HampVidPlaybackHost.updatePipMode(entering, updateDismissPending = true)
@@ -360,7 +361,8 @@ private fun HampVidAppShell(widthSizeClass: WindowWidthSizeClass) {
                     initialPlaylistId = playlistId,
                     initialQueueIndex = startIndex,
                     queueOfflineDownloads = queueOfflineDownloads,
-                    playbackPreferences = app.playbackPreferences
+                    playbackPreferences = app.playbackPreferences,
+                    subscriptionBadgeTracker = app.subscriptionBadgeTracker
                 )
             }
             HampVidPlaybackHost.bindViewModel(context, created)
@@ -414,6 +416,7 @@ private fun HampVidAppShell(widthSizeClass: WindowWidthSizeClass) {
     val hasVideoTrack = playbackRuntime.hasVideoTrack &&
         !isLikelyAudioOnlyUri(activeMiniState?.localUri) &&
         activeMiniState?.audioOnlyMode != true
+    val isOnPlayerRouteForPip = currentDest?.hasRoute<PlayerRoute>() == true
     val globalCanAutoEnterPip = PlayerPipMath.canAutoEnterPip(
         pipSupported = pipSupported,
         autoEnterPipEnabled = autoEnterPipPref,
@@ -422,9 +425,9 @@ private fun HampVidAppShell(widthSizeClass: WindowWidthSizeClass) {
         hasActiveSource = activeMiniState?.activeSource != null,
         hasVideoTrack = hasVideoTrack,
         hasPlaybackError = activeMiniState?.playbackError != null,
-        anyModalOpen = false
+        anyModalOpen = isOnPlayerRouteForPip && playerAnyModalOpen
     )
-    LaunchedEffect(globalCanAutoEnterPip) {
+    LaunchedEffect(globalCanAutoEnterPip, isOnPlayerRouteForPip) {
         HampVidPlaybackHost.setCanAutoEnterPip(globalCanAutoEnterPip)
     }
     val globalPipParams = remember(
@@ -437,7 +440,8 @@ private fun HampVidAppShell(widthSizeClass: WindowWidthSizeClass) {
         activeMiniState?.hasAnyAdjacentTrack,
         activeMiniState?.hasPrevious,
         activeMiniState?.nextQueueItem,
-        isPipSeekable
+        isPipSeekable,
+        seekIntervalSecondsPref
     ) {
         buildPipParams(
             context = context,
@@ -449,7 +453,8 @@ private fun HampVidAppShell(widthSizeClass: WindowWidthSizeClass) {
             hasQueueNavigation = activeMiniState?.hasAnyAdjacentTrack == true,
             hasPrevious = activeMiniState?.hasPrevious == true,
             hasNext = activeMiniState?.nextQueueItem != null,
-            isSeekable = isPipSeekable
+            isSeekable = isPipSeekable,
+            seekIntervalSeconds = seekIntervalSecondsPref
         )
     }
     val latestGlobalCanAutoEnterPip by rememberUpdatedState(globalCanAutoEnterPip)
@@ -520,15 +525,17 @@ private fun HampVidAppShell(widthSizeClass: WindowWidthSizeClass) {
         onRewind = {
             val player = activeExoPlayer
             if (player != null && isPipSeekable) {
-                val next = (player.currentPosition - PlayerGestureMath.DEFAULT_SEEK_STEP_MS).coerceAtLeast(0L)
+                val stepMs = seekIntervalSecondsPref.coerceAtLeast(5) * 1000L
+                val next = (player.currentPosition - stepMs).coerceAtLeast(0L)
                 HampVidPlaybackHost.performUserSeek(next, fastKeyFrame = false)
             }
         },
         onForward = {
             val player = activeExoPlayer
             if (player != null && isPipSeekable) {
+                val stepMs = seekIntervalSecondsPref.coerceAtLeast(5) * 1000L
                 val maxDur = player.duration.takeIf { it > 0L } ?: playbackRuntime.durationMs.takeIf { it > 0L } ?: Long.MAX_VALUE
-                val next = (player.currentPosition + PlayerGestureMath.DEFAULT_SEEK_STEP_MS).coerceAtMost(maxDur)
+                val next = (player.currentPosition + stepMs).coerceAtMost(maxDur)
                 HampVidPlaybackHost.performUserSeek(next, fastKeyFrame = false)
             }
         }
@@ -1017,6 +1024,9 @@ private fun HampVidAppShell(widthSizeClass: WindowWidthSizeClass) {
                                     if (bounds != pipSourceRectHint) {
                                         pipSourceRectHint = bounds
                                     }
+                                },
+                                onExternalAnyModalOpenChanged = { modalOpen ->
+                                    playerAnyModalOpen = modalOpen
                                 }
                             )
                         }

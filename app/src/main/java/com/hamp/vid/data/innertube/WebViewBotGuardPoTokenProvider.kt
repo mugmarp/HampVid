@@ -348,11 +348,7 @@ class WebViewBotGuardPoTokenProvider(
                     view: WebView?,
                     detail: RenderProcessGoneDetail?
                 ): Boolean {
-                    val didCrash = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                        detail?.didCrash() == true
-                    } else {
-                        true
-                    }
+                    val didCrash = detail?.didCrash() == true
                     val reason = if (didCrash) {
                         "WebView renderer crashed while running BotGuard."
                     } else {

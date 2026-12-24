@@ -133,7 +133,7 @@ fun SettingsStorageScreen(
                 SettingsToggleRow(
                     icon = Icons.Outlined.DataSaverOn,
                     label = "Data-saver mode",
-                    detail = "Skip remote thumbnails & avatars on mobile data",
+                    detail = "Cap auto quality to 480p & skip thumbnails on mobile data",
                     checked = dataSaverMode,
                     onCheckedChange = { viewModel.setDataSaverMode(it) },
                     testTag = "settings_data_saver_toggle"

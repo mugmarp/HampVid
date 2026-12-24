@@ -18,6 +18,9 @@ import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.PlaylistPlay
+import androidx.compose.material.icons.outlined.AccessibilityNew
+import androidx.compose.material.icons.outlined.DataSaverOn
+import androidx.compose.material.icons.outlined.FastForward
 import androidx.compose.material.icons.outlined.Fullscreen
 import androidx.compose.material.icons.outlined.Headphones
 import androidx.compose.material.icons.outlined.HighQuality
@@ -27,6 +30,7 @@ import androidx.compose.material.icons.outlined.PlayCircle
 import androidx.compose.material.icons.outlined.ScreenRotation
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Speed
+import androidx.compose.material.icons.outlined.Timer
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
@@ -79,12 +83,18 @@ fun SettingsPlaybackScreen(
     val defaultOrientation by viewModel.defaultOrientation.collectAsStateWithLifecycle()
     val autoFullscreen by viewModel.autoFullscreen.collectAsStateWithLifecycle()
     val holdSpeed by viewModel.holdSpeed.collectAsStateWithLifecycle()
+    val seekIntervalSeconds by viewModel.seekIntervalSeconds.collectAsStateWithLifecycle()
+    val accessibilityPlayerEnabled by viewModel.accessibilityPlayerEnabled.collectAsStateWithLifecycle()
+    val controlsTimeoutSeconds by viewModel.controlsTimeoutSeconds.collectAsStateWithLifecycle()
+    val dataSaverMode by viewModel.dataSaverMode.collectAsStateWithLifecycle()
     val showSearchSuggestions by viewModel.showSearchSuggestions.collectAsStateWithLifecycle()
     val showRelatedContent by viewModel.showRelatedContent.collectAsStateWithLifecycle()
     val showSubscriptionBadges by viewModel.showSubscriptionBadges.collectAsStateWithLifecycle()
     var showQualityDialog by remember { mutableStateOf(false) }
     var showOrientationDialog by remember { mutableStateOf(false) }
     var showHoldSpeedDialog by remember { mutableStateOf(false) }
+    var showSeekIntervalDialog by remember { mutableStateOf(false) }
+    var showTimeoutDialog by remember { mutableStateOf(false) }
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val pipSupported = remember(context) { context.isPipSupported() }
@@ -174,6 +184,15 @@ fun SettingsPlaybackScreen(
                     onClick = { showHoldSpeedDialog = true },
                     testTag = "settings_hold_speed_row"
                 )
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant, thickness = 0.5.dp)
+                SettingsRow(
+                    icon = Icons.Outlined.FastForward,
+                    label = "Double-tap to seek",
+                    value = PlaybackPreferences.formatSecondsLabel(seekIntervalSeconds),
+                    detail = "Jump interval for double-tap, buttons, and PiP skip",
+                    onClick = { showSeekIntervalDialog = true },
+                    testTag = "settings_seek_interval_row"
+                )
             }
         }
         item(key = "playback_quality") {
@@ -185,6 +204,47 @@ fun SettingsPlaybackScreen(
                     detail = stringResource(R.string.settings_max_auto_quality_detail),
                     onClick = { showQualityDialog = true },
                     testTag = "settings_max_auto_quality_row"
+                )
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant, thickness = 0.5.dp)
+                SettingsToggleRow(
+                    icon = Icons.Outlined.DataSaverOn,
+                    label = "Data-saver mode",
+                    detail = "Cap auto quality to 480p & skip thumbnails on mobile data",
+                    checked = dataSaverMode,
+                    onCheckedChange = { viewModel.setDataSaverMode(it) },
+                    testTag = "settings_playback_data_saver_toggle"
+                )
+            }
+        }
+        item(key = "playback_accessibility") {
+            SettingsSection(title = "ACCESSIBILITY") {
+                SettingsToggleRow(
+                    icon = Icons.Outlined.AccessibilityNew,
+                    label = "Accessibility player",
+                    detail = "Keep player controls visible until you tap to hide them",
+                    checked = accessibilityPlayerEnabled,
+                    onCheckedChange = { viewModel.setAccessibilityPlayerEnabled(it) },
+                    testTag = "settings_accessibility_player_switch"
+                )
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant, thickness = 0.5.dp)
+                SettingsRow(
+                    icon = Icons.Outlined.Timer,
+                    label = "Hide player controls",
+                    value = if (accessibilityPlayerEnabled) {
+                        "Manual"
+                    } else {
+                        PlaybackPreferences.formatSecondsLabel(controlsTimeoutSeconds)
+                    },
+                    detail = if (accessibilityPlayerEnabled) {
+                        "Disabled while Accessibility player is on"
+                    } else {
+                        "Auto-hide delay while video is playing"
+                    },
+                    onClick = if (!accessibilityPlayerEnabled) {
+                        { showTimeoutDialog = true }
+                    } else null,
+                    dimmed = accessibilityPlayerEnabled,
+                    testTag = "settings_controls_timeout_row"
                 )
             }
         }
@@ -446,6 +506,96 @@ fun SettingsPlaybackScreen(
                     }
                 ) {
                     Text("Done")
+                }
+            }
+        )
+    }
+
+    if (showSeekIntervalDialog) {
+        AlertDialog(
+            onDismissRequest = { showSeekIntervalDialog = false },
+            containerColor = MaterialTheme.colorScheme.surface,
+            title = { Text("Double-tap to seek") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    PlaybackPreferences.SEEK_INTERVAL_OPTIONS_SECONDS.forEach { seconds ->
+                        val selected = seekIntervalSeconds == seconds
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                                .selectable(
+                                    selected = selected,
+                                    role = Role.RadioButton,
+                                    onClick = {
+                                        viewModel.setSeekIntervalSeconds(seconds)
+                                        showSeekIntervalDialog = false
+                                    }
+                                )
+                                .testTag("settings_seek_interval_option_$seconds")
+                                .padding(horizontal = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            RadioButton(selected = selected, onClick = null)
+                            Text(
+                                text = "$seconds seconds",
+                                style = MaterialTheme.typography.bodyLarge,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showSeekIntervalDialog = false }) {
+                    Text(stringResource(R.string.cd_close))
+                }
+            }
+        )
+    }
+
+    if (showTimeoutDialog) {
+        AlertDialog(
+            onDismissRequest = { showTimeoutDialog = false },
+            containerColor = MaterialTheme.colorScheme.surface,
+            title = { Text("Hide player controls") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    PlaybackPreferences.CONTROLS_TIMEOUT_OPTIONS_SECONDS.forEach { seconds ->
+                        val selected = controlsTimeoutSeconds == seconds
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                                .selectable(
+                                    selected = selected,
+                                    role = Role.RadioButton,
+                                    onClick = {
+                                        viewModel.setControlsTimeoutSeconds(seconds)
+                                        showTimeoutDialog = false
+                                    }
+                                )
+                                .testTag("settings_controls_timeout_option_$seconds")
+                                .padding(horizontal = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            RadioButton(selected = selected, onClick = null)
+                            Text(
+                                text = "$seconds seconds",
+                                style = MaterialTheme.typography.bodyLarge,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showTimeoutDialog = false }) {
+                    Text(stringResource(R.string.cd_close))
                 }
             }
         )

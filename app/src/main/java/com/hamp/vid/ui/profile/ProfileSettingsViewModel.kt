@@ -81,6 +81,9 @@ class ProfileSettingsViewModel(
     val defaultOrientation: StateFlow<DefaultScreenOrientation> = playbackPreferences.defaultOrientation
     val autoFullscreen: StateFlow<Boolean> = playbackPreferences.autoFullscreen
     val holdSpeed: StateFlow<Float> = playbackPreferences.holdSpeed
+    val seekIntervalSeconds: StateFlow<Int> = playbackPreferences.seekIntervalSeconds
+    val accessibilityPlayerEnabled: StateFlow<Boolean> = playbackPreferences.accessibilityPlayerEnabled
+    val controlsTimeoutSeconds: StateFlow<Int> = playbackPreferences.controlsTimeoutSeconds
     val showSearchSuggestions: StateFlow<Boolean> = playbackPreferences.showSearchSuggestions
     val showRelatedContent: StateFlow<Boolean> = playbackPreferences.showRelatedContent
     val showSubscriptionBadges: StateFlow<Boolean> = playbackPreferences.showSubscriptionBadges
@@ -180,6 +183,18 @@ class ProfileSettingsViewModel(
 
     fun setHoldSpeed(speed: Float) {
         playbackPreferences.setHoldSpeed(speed)
+    }
+
+    fun setSeekIntervalSeconds(seconds: Int) {
+        playbackPreferences.setSeekIntervalSeconds(seconds)
+    }
+
+    fun setAccessibilityPlayerEnabled(enabled: Boolean) {
+        playbackPreferences.setAccessibilityPlayerEnabled(enabled)
+    }
+
+    fun setControlsTimeoutSeconds(seconds: Int) {
+        playbackPreferences.setControlsTimeoutSeconds(seconds)
     }
 
     fun setShowSearchSuggestions(enabled: Boolean) {

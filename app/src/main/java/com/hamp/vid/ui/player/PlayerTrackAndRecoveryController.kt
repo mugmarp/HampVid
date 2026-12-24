@@ -47,7 +47,12 @@ internal class PlayerTrackAndRecoveryController(
         val decoderCap = if (preferSafeAvc) 720 else 1080
         val netCap = networkProfile.initialMaxVideoHeight
         val userMaxCap = playbackPreferences.maxAutoQualityHeight.value.takeIf { it > 0 }
-        return listOfNotNull(decoderCap, netCap, userMaxCap).minOrNull()
+        val dataSaverCap = if (playbackPreferences.dataSaverMode.value && networkProfile.isMetered) {
+            PlaybackPreferences.DATA_SAVER_MAX_HEIGHT
+        } else {
+            null
+        }
+        return listOfNotNull(decoderCap, netCap, userMaxCap, dataSaverCap).minOrNull()
     }
 
     fun effectiveAutoCeiling(): Int? {

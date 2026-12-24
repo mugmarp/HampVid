@@ -88,20 +88,25 @@ jobs:
           RELEASE_KEY_ALIAS: ${{ secrets.RELEASE_KEY_ALIAS }}
           RELEASE_KEY_PASSWORD: ${{ secrets.RELEASE_KEY_PASSWORD }}
         run: |
-          echo "$RELEASE_KEYSTORE_BASE64" | tr -d '\n\r ' | base64 --decode > "$RUNNER_TEMP/hampvid-release.jks"
+          if [ -z "$RELEASE_KEYSTORE_BASE64" ]; then
+            echo "::error::RELEASE_KEYSTORE_BASE64 secret is not set."
+            exit 1
+          fi
+          KEYSTORE_PATH="$RUNNER_TEMP/hampvid-release.jks"
+          trap 'rm -f "$KEYSTORE_PATH"' EXIT
+          printf '%s' "$RELEASE_KEYSTORE_BASE64" | tr -d '\n\r ' | base64 --decode > "$KEYSTORE_PATH"
           INPUT_APK=$(find app/build/outputs/apk/release -name "*.apk" | head -n 1)
           test -n "$INPUT_APK"
           APKSIGNER=$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -n 1)
           mkdir -p dist
           "$APKSIGNER" sign \
-            --ks "$RUNNER_TEMP/hampvid-release.jks" \
+            --ks "$KEYSTORE_PATH" \
             --ks-key-alias "$RELEASE_KEY_ALIAS" \
             --ks-pass "env:RELEASE_KEYSTORE_PASSWORD" \
             --key-pass "env:RELEASE_KEY_PASSWORD" \
             --out dist/hampvid-release-signed.apk \
             "$INPUT_APK"
           "$APKSIGNER" verify --print-certs dist/hampvid-release-signed.apk
-          rm -f "$RUNNER_TEMP/hampvid-release.jks"
 
       - name: Upload signed Release APK artifact
         uses: actions/upload-artifact@v6

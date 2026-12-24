@@ -318,7 +318,8 @@ internal fun PlayerVideoContainer(
             onHoldSpeedEnd = props.onHoldSpeedEnd,
             onPinchFillScreen = props.onPinchFillScreen,
             onVerticalSwipeUp = props.onVerticalSwipeUp,
-            onVerticalSwipeDown = props.onVerticalSwipeDown
+            onVerticalSwipeDown = props.onVerticalSwipeDown,
+            seekStepMs = state.seekIntervalSeconds * 1000L
         )
 
         // Directional seek ripple overlay on left/right zones (never overlaps center controls)

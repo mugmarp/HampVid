@@ -47,6 +47,12 @@ interface PlaybackPreferences {
     val autoFullscreen: StateFlow<Boolean>
     /** Temporary speed used when pressing and holding on the video player (1.0x..3.0x, default 2.0x). */
     val holdSpeed: StateFlow<Float>
+    /** Custom double-tap and transport seek jump interval in seconds (5, 10, 15, 20, 30, or 60). */
+    val seekIntervalSeconds: StateFlow<Int>
+    /** Keep player overlay controls visible until manually hidden for improved accessibility. */
+    val accessibilityPlayerEnabled: StateFlow<Boolean>
+    /** Auto-hide delay for player controls in seconds (3, 5, 10, or 30) when accessibility player is off. */
+    val controlsTimeoutSeconds: StateFlow<Int>
     val showSearchSuggestions: StateFlow<Boolean>
     val showRelatedContent: StateFlow<Boolean>
     val showSubscriptionBadges: StateFlow<Boolean>
@@ -70,6 +76,9 @@ interface PlaybackPreferences {
     fun setDefaultOrientation(orientation: DefaultScreenOrientation)
     fun setAutoFullscreen(enabled: Boolean)
     fun setHoldSpeed(speed: Float)
+    fun setSeekIntervalSeconds(seconds: Int)
+    fun setAccessibilityPlayerEnabled(enabled: Boolean)
+    fun setControlsTimeoutSeconds(seconds: Int)
     fun setShowSearchSuggestions(enabled: Boolean)
     fun setShowRelatedContent(enabled: Boolean)
     fun setShowSubscriptionBadges(enabled: Boolean)
@@ -88,6 +97,19 @@ interface PlaybackPreferences {
         const val MIN_HOLD_SPEED = 1.0f
         const val MAX_HOLD_SPEED = 3.0f
         val HOLD_SPEED_PRESETS = listOf(1.0f, 1.25f, 1.5f, 1.75f, 2.0f, 2.25f, 2.5f, 2.75f, 3.0f)
+        const val DEFAULT_SEEK_INTERVAL_SECONDS = 10
+        val SEEK_INTERVAL_OPTIONS_SECONDS = listOf(5, 10, 15, 20, 30, 60)
+        const val DEFAULT_CONTROLS_TIMEOUT_SECONDS = 3
+        val CONTROLS_TIMEOUT_OPTIONS_SECONDS = listOf(3, 5, 10, 30)
+        const val DATA_SAVER_MAX_HEIGHT = 480
+
+        fun sanitizeSeekIntervalSeconds(seconds: Int): Int =
+            if (seconds in SEEK_INTERVAL_OPTIONS_SECONDS) seconds else DEFAULT_SEEK_INTERVAL_SECONDS
+
+        fun sanitizeControlsTimeoutSeconds(seconds: Int): Int =
+            if (seconds in CONTROLS_TIMEOUT_OPTIONS_SECONDS) seconds else DEFAULT_CONTROLS_TIMEOUT_SECONDS
+
+        fun formatSecondsLabel(seconds: Int): String = "${seconds}s"
 
         fun sanitizeHoldSpeed(speed: Float): Float {
             if (!speed.isFinite()) return DEFAULT_HOLD_SPEED
@@ -202,6 +224,25 @@ class SharedPrefsPlaybackPreferences(
         )
     )
     override val holdSpeed: StateFlow<Float> = _holdSpeed.asStateFlow()
+
+    private val _seekIntervalSeconds = MutableStateFlow(
+        PlaybackPreferences.sanitizeSeekIntervalSeconds(
+            prefs.getInt(KEY_SEEK_INTERVAL_SECONDS, PlaybackPreferences.DEFAULT_SEEK_INTERVAL_SECONDS)
+        )
+    )
+    override val seekIntervalSeconds: StateFlow<Int> = _seekIntervalSeconds.asStateFlow()
+
+    private val _accessibilityPlayerEnabled = MutableStateFlow(
+        prefs.getBoolean(KEY_ACCESSIBILITY_PLAYER_ENABLED, false)
+    )
+    override val accessibilityPlayerEnabled: StateFlow<Boolean> = _accessibilityPlayerEnabled.asStateFlow()
+
+    private val _controlsTimeoutSeconds = MutableStateFlow(
+        PlaybackPreferences.sanitizeControlsTimeoutSeconds(
+            prefs.getInt(KEY_CONTROLS_TIMEOUT_SECONDS, PlaybackPreferences.DEFAULT_CONTROLS_TIMEOUT_SECONDS)
+        )
+    )
+    override val controlsTimeoutSeconds: StateFlow<Int> = _controlsTimeoutSeconds.asStateFlow()
 
     private val _showSearchSuggestions = MutableStateFlow(
         prefs.getBoolean(KEY_SHOW_SEARCH_SUGGESTIONS, true)
@@ -318,6 +359,23 @@ class SharedPrefsPlaybackPreferences(
         prefs.edit().putFloat(KEY_HOLD_SPEED, sanitized).apply()
     }
 
+    override fun setSeekIntervalSeconds(seconds: Int) {
+        val sanitized = PlaybackPreferences.sanitizeSeekIntervalSeconds(seconds)
+        _seekIntervalSeconds.value = sanitized
+        prefs.edit().putInt(KEY_SEEK_INTERVAL_SECONDS, sanitized).apply()
+    }
+
+    override fun setAccessibilityPlayerEnabled(enabled: Boolean) {
+        _accessibilityPlayerEnabled.value = enabled
+        prefs.edit().putBoolean(KEY_ACCESSIBILITY_PLAYER_ENABLED, enabled).apply()
+    }
+
+    override fun setControlsTimeoutSeconds(seconds: Int) {
+        val sanitized = PlaybackPreferences.sanitizeControlsTimeoutSeconds(seconds)
+        _controlsTimeoutSeconds.value = sanitized
+        prefs.edit().putInt(KEY_CONTROLS_TIMEOUT_SECONDS, sanitized).apply()
+    }
+
     override fun setShowSearchSuggestions(enabled: Boolean) {
         _showSearchSuggestions.value = enabled
         prefs.edit().putBoolean(KEY_SHOW_SEARCH_SUGGESTIONS, enabled).apply()
@@ -383,6 +441,9 @@ class SharedPrefsPlaybackPreferences(
         private const val KEY_DEFAULT_ORIENTATION = "default_orientation"
         private const val KEY_AUTO_FULLSCREEN = "auto_fullscreen"
         private const val KEY_HOLD_SPEED = "hold_speed"
+        private const val KEY_SEEK_INTERVAL_SECONDS = "seek_interval_seconds"
+        private const val KEY_ACCESSIBILITY_PLAYER_ENABLED = "accessibility_player_enabled"
+        private const val KEY_CONTROLS_TIMEOUT_SECONDS = "controls_timeout_seconds"
         private const val KEY_SHOW_SEARCH_SUGGESTIONS = "show_search_suggestions"
         private const val KEY_SHOW_RELATED_CONTENT = "show_related_content"
         private const val KEY_SHOW_SUBSCRIPTION_BADGES = "show_subscription_badges"
@@ -414,6 +475,9 @@ class InMemoryPlaybackPreferences(
     initialDefaultOrientation: DefaultScreenOrientation = DefaultScreenOrientation.AUTO,
     initialAutoFullscreen: Boolean = false,
     initialHoldSpeed: Float = PlaybackPreferences.DEFAULT_HOLD_SPEED,
+    initialSeekIntervalSeconds: Int = PlaybackPreferences.DEFAULT_SEEK_INTERVAL_SECONDS,
+    initialAccessibilityPlayerEnabled: Boolean = false,
+    initialControlsTimeoutSeconds: Int = PlaybackPreferences.DEFAULT_CONTROLS_TIMEOUT_SECONDS,
     initialShowSearchSuggestions: Boolean = true,
     initialShowRelatedContent: Boolean = true,
     initialShowSubscriptionBadges: Boolean = true,
@@ -470,6 +534,19 @@ class InMemoryPlaybackPreferences(
 
     private val _holdSpeed = MutableStateFlow(PlaybackPreferences.sanitizeHoldSpeed(initialHoldSpeed))
     override val holdSpeed: StateFlow<Float> = _holdSpeed.asStateFlow()
+
+    private val _seekIntervalSeconds = MutableStateFlow(
+        PlaybackPreferences.sanitizeSeekIntervalSeconds(initialSeekIntervalSeconds)
+    )
+    override val seekIntervalSeconds: StateFlow<Int> = _seekIntervalSeconds.asStateFlow()
+
+    private val _accessibilityPlayerEnabled = MutableStateFlow(initialAccessibilityPlayerEnabled)
+    override val accessibilityPlayerEnabled: StateFlow<Boolean> = _accessibilityPlayerEnabled.asStateFlow()
+
+    private val _controlsTimeoutSeconds = MutableStateFlow(
+        PlaybackPreferences.sanitizeControlsTimeoutSeconds(initialControlsTimeoutSeconds)
+    )
+    override val controlsTimeoutSeconds: StateFlow<Int> = _controlsTimeoutSeconds.asStateFlow()
 
     private val _showSearchSuggestions = MutableStateFlow(initialShowSearchSuggestions)
     override val showSearchSuggestions: StateFlow<Boolean> = _showSearchSuggestions.asStateFlow()
@@ -548,6 +625,18 @@ class InMemoryPlaybackPreferences(
 
     override fun setHoldSpeed(speed: Float) {
         _holdSpeed.value = PlaybackPreferences.sanitizeHoldSpeed(speed)
+    }
+
+    override fun setSeekIntervalSeconds(seconds: Int) {
+        _seekIntervalSeconds.value = PlaybackPreferences.sanitizeSeekIntervalSeconds(seconds)
+    }
+
+    override fun setAccessibilityPlayerEnabled(enabled: Boolean) {
+        _accessibilityPlayerEnabled.value = enabled
+    }
+
+    override fun setControlsTimeoutSeconds(seconds: Int) {
+        _controlsTimeoutSeconds.value = PlaybackPreferences.sanitizeControlsTimeoutSeconds(seconds)
     }
 
     override fun setShowSearchSuggestions(enabled: Boolean) {

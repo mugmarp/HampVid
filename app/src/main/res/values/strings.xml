@@ -5,7 +5,6 @@
     <string name="tab_profile">Profile</string>
 
     <string name="cd_search_videos">Search videos</string>
-    <string name="cd_open_profile">Open profile</string>
     <string name="cd_clear_search">Clear search</string>
     <string name="cd_open_settings">Open settings</string>
     <string name="cd_back">Back</string>
@@ -39,8 +38,8 @@
     <string name="pip_action_pause">Pause</string>
     <string name="pip_action_previous">Previous</string>
     <string name="pip_action_next">Next</string>
-    <string name="pip_action_rewind">Rewind 10 seconds</string>
-    <string name="pip_action_forward">Forward 10 seconds</string>
+    <string name="pip_action_rewind">Rewind %1$d seconds</string>
+    <string name="pip_action_forward">Forward %1$d seconds</string>
 
     <string name="offline_banner_message">You’re offline · showing saved options</string>
     <string name="offline_banner_captive_portal">Sign in required on this Wi-Fi network</string>
@@ -48,10 +47,8 @@
     <string name="settings_max_auto_quality_title">Max auto quality</string>
     <string name="settings_max_auto_quality_detail">Limit resolution used by Auto mode</string>
 
-    <string name="player_audio_only_label">Audio</string>
     <string name="player_audio_only_active_badge">Audio only · saves video data</string>
     <string name="player_audio_only_same_data_badge">Audio only · same data for this format</string>
-    <string name="player_switch_to_video">Switch to video</string>
     <string name="cd_mini_player_expand">Expand player</string>
     <string name="cd_mini_player_play">Play</string>
     <string name="cd_mini_player_pause">Pause</string>

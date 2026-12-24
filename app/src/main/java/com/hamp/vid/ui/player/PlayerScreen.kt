@@ -114,6 +114,7 @@ fun PlayerScreen(
     manageLifecycleInternally: Boolean = true,
     externalInPipMode: Boolean? = null,
     onExternalVideoBoundsChanged: ((Rect) -> Unit)? = null,
+    onExternalAnyModalOpenChanged: ((Boolean) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
@@ -457,8 +458,14 @@ fun PlayerScreen(
         anyModalOpen = anyModalOpen
     )
 
-    LaunchedEffect(canAutoEnterPip) {
-        HampVidPlaybackHost.setCanAutoEnterPip(canAutoEnterPip)
+    LaunchedEffect(anyModalOpen, onExternalAnyModalOpenChanged) {
+        onExternalAnyModalOpenChanged?.invoke(anyModalOpen)
+    }
+
+    LaunchedEffect(canAutoEnterPip, manageLifecycleInternally) {
+        if (manageLifecycleInternally) {
+            HampVidPlaybackHost.setCanAutoEnterPip(canAutoEnterPip)
+        }
     }
 
     val currentActiveSource by rememberUpdatedState(activeSource)
@@ -478,7 +485,8 @@ fun PlayerScreen(
         state.hasAnyAdjacentTrack,
         state.hasPrevious,
         state.nextQueueItem,
-        isSeekable
+        isSeekable,
+        state.seekIntervalSeconds
     ) {
         buildPipParams(
             context = context,
@@ -490,7 +498,8 @@ fun PlayerScreen(
             hasQueueNavigation = state.hasAnyAdjacentTrack,
             hasPrevious = state.hasPrevious,
             hasNext = state.nextQueueItem != null,
-            isSeekable = isSeekable
+            isSeekable = isSeekable,
+            seekIntervalSeconds = state.seekIntervalSeconds
         )
     }
     val updatedPipParams by rememberUpdatedState(currentPipParams)
@@ -542,7 +551,7 @@ fun PlayerScreen(
 
     val performSeekBy = { deltaMs: Long ->
         val player = exoPlayer
-        if (player != null && (!isLiveStream || runtime.durationMs <= 0L)) {
+        if (player != null && isSeekable) {
             autoAdvanceDismissedForVideo = false
             if (showControls) controlsInteractionToken++
             val maxDur = player.duration.takeIf { it > 0L }
@@ -593,8 +602,8 @@ fun PlayerScreen(
         onPlayPause = performPlayPause,
         onNext = { performNext() },
         onPrevious = { performPrevious() },
-        onRewind = { performSeekBy(-PlayerGestureMath.DEFAULT_SEEK_STEP_MS) },
-        onForward = { performSeekBy(PlayerGestureMath.DEFAULT_SEEK_STEP_MS) }
+        onRewind = { performSeekBy(-(state.seekIntervalSeconds * 1000L)) },
+        onForward = { performSeekBy(state.seekIntervalSeconds * 1000L) }
     )
 
     LaunchedEffect(
@@ -700,7 +709,7 @@ fun PlayerScreen(
         }
     }
 
-    // Auto-hide controls after 3.2s (or 2.4s unlock pill when locked) of inactivity
+    // Auto-hide controls after configured timeout (disabled when accessibility player is enabled)
     LaunchedEffect(
         showControls,
         isControlsLocked,
@@ -709,13 +718,23 @@ fun PlayerScreen(
         isHorizontalGestureScrubbing,
         anyModalOpen,
         isInPipMode,
-        controlsInteractionToken
+        controlsInteractionToken,
+        state.accessibilityPlayerEnabled,
+        state.controlsTimeoutSeconds
     ) {
         if (showControls && isControlsLocked && !isInPipMode) {
             delay(2400L)
             showControls = false
-        } else if (showControls && runtime.isPlaying && !isScrubbing && !isHorizontalGestureScrubbing && !anyModalOpen && !isInPipMode) {
-            delay(3200L)
+        } else if (
+            showControls &&
+            !state.accessibilityPlayerEnabled &&
+            runtime.isPlaying &&
+            !isScrubbing &&
+            !isHorizontalGestureScrubbing &&
+            !anyModalOpen &&
+            !isInPipMode
+        ) {
+            delay(state.controlsTimeoutSeconds.coerceAtLeast(3) * 1000L)
             showControls = false
         }
     }

@@ -134,8 +134,10 @@ internal fun buildPipParams(
     hasQueueNavigation: Boolean,
     hasPrevious: Boolean,
     hasNext: Boolean,
-    isSeekable: Boolean
+    isSeekable: Boolean,
+    seekIntervalSeconds: Int = 10
 ): PictureInPictureParams {
+    val safeSeekSeconds = seekIntervalSeconds.coerceAtLeast(1)
     val actions = buildList {
         if (hasQueueNavigation) {
             if (hasPrevious) {
@@ -154,7 +156,8 @@ internal fun buildPipParams(
                     context = context,
                     iconRes = android.R.drawable.ic_media_rew,
                     titleRes = R.string.pip_action_rewind,
-                    controlType = PlayerPipActions.CONTROL_REWIND
+                    controlType = PlayerPipActions.CONTROL_REWIND,
+                    formatArg = safeSeekSeconds
                 )
             )
         }
@@ -189,7 +192,8 @@ internal fun buildPipParams(
                     context = context,
                     iconRes = android.R.drawable.ic_media_ff,
                     titleRes = R.string.pip_action_forward,
-                    controlType = PlayerPipActions.CONTROL_FORWARD
+                    controlType = PlayerPipActions.CONTROL_FORWARD,
+                    formatArg = safeSeekSeconds
                 )
             )
         }
@@ -214,9 +218,14 @@ private fun createPipRemoteAction(
     context: Context,
     iconRes: Int,
     titleRes: Int,
-    controlType: Int
+    controlType: Int,
+    formatArg: Int? = null
 ): RemoteAction {
-    val label = context.getString(titleRes)
+    val label = if (formatArg != null) {
+        context.getString(titleRes, formatArg)
+    } else {
+        context.getString(titleRes)
+    }
     val intent = Intent(PlayerPipActions.ACTION_PIP_CONTROL)
         .setPackage(context.packageName)
         .putExtra(PlayerPipActions.EXTRA_CONTROL_TYPE, controlType)

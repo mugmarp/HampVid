@@ -619,13 +619,13 @@ internal fun BoxScope.PlayerControlsLayer(
                                 }
                             } else {
                                 IconButton(
-                                    onClick = { props.onSeekBy(-PlayerGestureMath.DEFAULT_SEEK_STEP_MS) },
+                                    onClick = { props.onSeekBy(-(state.seekIntervalSeconds * 1000L)) },
                                     enabled = isSeekable,
                                     modifier = Modifier.testTag("player_rewind_button")
                                 ) {
                                     Icon(
                                         imageVector = Icons.Filled.FastRewind,
-                                        contentDescription = "Rewind 10 seconds",
+                                        contentDescription = "Rewind ${state.seekIntervalSeconds} seconds",
                                         tint = if (isSeekable) Color.White else Color.White.copy(alpha = 0.35f),
                                         modifier = Modifier.size(seekIconSize)
                                     )
@@ -682,13 +682,13 @@ internal fun BoxScope.PlayerControlsLayer(
                                 }
                             } else {
                                 IconButton(
-                                    onClick = { props.onSeekBy(PlayerGestureMath.DEFAULT_SEEK_STEP_MS) },
+                                    onClick = { props.onSeekBy(state.seekIntervalSeconds * 1000L) },
                                     enabled = isSeekable,
                                     modifier = Modifier.testTag("player_forward_button")
                                 ) {
                                     Icon(
                                         imageVector = Icons.Filled.FastForward,
-                                        contentDescription = "Forward 10 seconds",
+                                        contentDescription = "Forward ${state.seekIntervalSeconds} seconds",
                                         tint = if (isSeekable) Color.White else Color.White.copy(alpha = 0.35f),
                                         modifier = Modifier.size(seekIconSize)
                                     )

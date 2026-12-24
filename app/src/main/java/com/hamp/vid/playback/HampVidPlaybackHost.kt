@@ -190,7 +190,7 @@ object HampVidPlaybackHost {
         val player = exoPlayer ?: return
         val inPipOrTransition = activityInPipMode ||
             isInPipMode ||
-            (isPlayerScreenVisible && canAutoEnterPip)
+            canAutoEnterPip
         val keepAudio = backgroundEnabled && (player.isPlaying || player.playWhenReady)
         val wasAutoPlay = shouldAutoPlay || player.playWhenReady
         val snapPos = snapshotCurrentPosition()
