@@ -45,7 +45,8 @@ class TransferEngine(
         saved: TransferCheckpoint,
         active: () -> Boolean,
         checkpoint: (TransferCheckpoint) -> Unit,
-        rateLimiter: TokenBucketRateLimiter? = null
+        rateLimiter: TokenBucketRateLimiter? = null,
+        onProgress: ((bytes: Long, total: Long) -> Unit)? = null
     ): TransferCheckpoint {
         var state = saved
         val hasValidator = strongEtag(state.etag) != null || state.modified != null
@@ -169,6 +170,8 @@ class TransferEngine(
                 var written = state.bytes
                 var committed = written
                 var lastCommit = System.nanoTime()
+                var lastProgressEmit = lastCommit
+                onProgress?.invoke(written, state.total)
                 FileOutputStream(file, true).use { output ->
                     val input = body.byteStream()
                     val buffer = ByteArray(64 * 1024)
@@ -188,12 +191,17 @@ class TransferEngine(
                             output.write(buffer, 0, count)
                             written += count
                             rateLimiter?.acquire(count, active)
-                            if (written - committed >= 1024 * 1024 || System.nanoTime() - lastCommit >= 1_000_000_000L) {
+                            val nowNanos = System.nanoTime()
+                            if (onProgress != null && nowNanos - lastProgressEmit >= 250_000_000L) {
+                                onProgress.invoke(written, state.total)
+                                lastProgressEmit = nowNanos
+                            }
+                            if (written - committed >= 1024 * 1024 || nowNanos - lastCommit >= 1_000_000_000L) {
                                 if (!active()) throw TransferStopped()
                                 state = state.copy(bytes = written)
                                 checkpoint(state)
                                 committed = written
-                                lastCommit = System.nanoTime()
+                                lastCommit = nowNanos
                             }
                         }
                     } finally {

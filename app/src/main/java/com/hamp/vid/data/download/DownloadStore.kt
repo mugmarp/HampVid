@@ -41,8 +41,27 @@ data class OfflineDownloadItem(
     val uri: String?,
     val error: String?,
     val nextRetryAt: Long,
-    val processing: Boolean
+    val processing: Boolean,
+    val downloadedAt: Long = 0L,
+    val resolutionHeight: Int? = null,
+    val audioBitrateKbps: Int? = null,
+    val audioLanguage: String? = null,
+    val audioTrackKey: String? = null,
+    val audioTrackLabel: String? = null,
+    val hasCaptions: Boolean = false,
+    val displayTitle: String? = null,
+    val phase: String? = null,
+    val speedBytesPerSec: Long = 0L,
+    val etaSeconds: Long? = null,
+    val targetFormatId: String? = null,
+    val includeCaptions: Boolean = true,
+    val captionTrackIds: List<String> = emptyList(),
+    val saveComments: Boolean = true,
+    val isIndeterminateProgress: Boolean = false
 ) {
+    val effectiveTitle: String
+        get() = displayTitle?.takeIf { it.isNotBlank() } ?: title
+
     val fileSizeFormatted: String?
         get() {
             val bytesToShow = sizeBytes ?: total.takeIf { it > 0 } ?: return null
@@ -313,25 +332,45 @@ internal class DownloadStore(context: Context) : SQLiteOpenHelper(context, "hamp
     fun processed(row: DownloadRow) = File(root, ".job-${row.id}.processed.part")
     fun output(row: DownloadRow) = File(root, "job-${row.id}-${row.name}")
 
-    fun snapshot(row: DownloadRow): OfflineDownloadItem {
+    fun snapshot(row: DownloadRow, liveMetrics: LiveTransferMetrics? = null): OfflineDownloadItem {
         val meta = row.data.optJSONObject("catalogue") ?: JSONObject()
-        fun optMeta(key: String): String? = if (meta.has(key) && !meta.isNull(key)) meta.optString(key).takeIf { it.isNotBlank() } else null
+        fun optMeta(key: String): String? =
+            if (meta.has(key) && !meta.isNull(key)) meta.optString(key).takeIf { it.isNotBlank() } else null
+        fun optMetaInt(key: String): Int? =
+            if (meta.has(key) && !meta.isNull(key)) meta.optInt(key, -1).takeIf { it > 0 } else null
+        val captionIds = buildList {
+            val arr = meta.optJSONArray("captionTrackIds")
+            if (arr != null) {
+                for (i in 0 until arr.length()) {
+                    val v = arr.optString(i).takeIf { it.isNotBlank() }
+                    if (v != null) add(v)
+                }
+            }
+        }
         val processingMode = row.data.optString("processing")
         val isMux = processingMode == "mux-av"
-        val combinedBytes = if (isMux) row.checkpoint.bytes + row.audioCheckpoint.bytes else row.checkpoint.bytes
-        val combinedTotal = if (isMux) {
-            if (row.checkpoint.total > 0 && row.audioCheckpoint.total > 0) {
-                row.checkpoint.total + row.audioCheckpoint.total
-            } else {
-                -1L
-            }
+        val computed = DownloadProgressCalculator.compute(
+            status = row.status,
+            isMux = isMux,
+            videoBytes = row.checkpoint.bytes,
+            videoTotal = row.checkpoint.total,
+            audioBytes = row.audioCheckpoint.bytes,
+            audioTotal = row.audioCheckpoint.total
+        )
+        val isLive = row.status in setOf("downloading", "processing", "publishing")
+        val liveSpeed = if (isLive) liveMetrics?.speedBytesPerSec ?: 0L else 0L
+        val liveEta = if (isLive) liveMetrics?.etaSeconds else null
+        val livePhase = if (isLive) liveMetrics?.phase else null
+        val effectiveBytes = if (isLive && liveMetrics != null && liveMetrics.bytes > computed.bytes) {
+            liveMetrics.bytes
         } else {
-            row.checkpoint.total
+            computed.bytes
         }
-        val progress = when {
-            row.status == "completed" -> 1f
-            combinedTotal > 0 -> (combinedBytes.toFloat() / combinedTotal).coerceIn(0f, 0.99f)
-            else -> 0f
+        val effectiveTotal = if (computed.total > 0L) computed.total else if (isLive) (liveMetrics?.total ?: -1L) else -1L
+        val effectiveProgress = if (isLive && !isMux && effectiveTotal > 0L && effectiveBytes > computed.bytes) {
+            (effectiveBytes.toFloat() / effectiveTotal.toFloat()).coerceIn(0f, 0.99f)
+        } else {
+            computed.progress
         }
         return OfflineDownloadItem(
             id = row.id,
@@ -344,14 +383,30 @@ internal class DownloadStore(context: Context) : SQLiteOpenHelper(context, "hamp
             format = optMeta("format") ?: if (row.name.endsWith(".m4a")) "audio" else "mp4",
             mimeType = optMeta("mimeType"),
             status = row.status,
-            progress = progress,
-            bytes = combinedBytes,
-            total = combinedTotal,
+            progress = effectiveProgress,
+            bytes = effectiveBytes,
+            total = effectiveTotal,
             sizeBytes = if (row.status == "completed") row.outputSize else null,
             uri = if (row.status == "completed") Uri.fromFile(output(row)).toString() else null,
             error = row.error,
             nextRetryAt = row.nextRetry,
-            processing = processingMode in setOf("extract-audio", "mux-av")
+            processing = processingMode in setOf("extract-audio", "mux-av"),
+            downloadedAt = meta.optLong("downloadedAt", 0L).coerceAtLeast(0L),
+            resolutionHeight = optMetaInt("resolutionHeight"),
+            audioBitrateKbps = optMetaInt("audioBitrateKbps"),
+            audioLanguage = optMeta("audioLanguage"),
+            audioTrackKey = optMeta("audioTrackKey"),
+            audioTrackLabel = optMeta("audioTrackLabel"),
+            hasCaptions = meta.optBoolean("hasCaptions", false),
+            displayTitle = optMeta("displayTitle"),
+            phase = livePhase,
+            speedBytesPerSec = liveSpeed,
+            etaSeconds = liveEta,
+            targetFormatId = optMeta("targetFormatId"),
+            includeCaptions = if (meta.has("includeCaptions")) meta.optBoolean("includeCaptions", true) else true,
+            captionTrackIds = captionIds,
+            saveComments = if (meta.has("saveComments")) meta.optBoolean("saveComments", true) else true,
+            isIndeterminateProgress = computed.indeterminate
         )
     }
 }

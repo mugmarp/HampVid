@@ -8,7 +8,9 @@ import androidx.core.content.FileProvider
 import com.hamp.vid.BuildConfig
 import java.io.File
 import com.hamp.vid.data.YouTubeRepository
+import com.hamp.vid.domain.AudioTrackSupport
 import com.hamp.vid.domain.DownloadFormat
+import com.hamp.vid.domain.DownloadRequestSpec
 import com.hamp.vid.domain.DownloadSourceSelection
 import com.hamp.vid.domain.LiveVideoDetails
 import com.hamp.vid.domain.MediaSelection
@@ -27,6 +29,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
+import org.json.JSONArray
 import org.json.JSONObject
 import java.util.concurrent.ConcurrentHashMap
 
@@ -157,6 +160,17 @@ class DownloadRepository(
 
     private suspend fun recoverSourceForJob(item: OfflineDownloadItem, userInitiated: Boolean): Boolean {
         val format = DownloadFormat.fromKey(item.format)
+        val spec = DownloadRequestSpec(
+            format = format,
+            targetHeight = item.resolutionHeight,
+            preferredFormatId = item.targetFormatId,
+            audioTrackKey = item.audioTrackKey,
+            audioLanguage = item.audioLanguage,
+            audioBitrateKbps = item.audioBitrateKbps,
+            includeCaptions = item.includeCaptions,
+            captionTrackIds = item.captionTrackIds,
+            saveComments = item.saveComments
+        )
         val excluded = failedClientsByJob[item.id]?.toSet().orEmpty()
         val details = runCatching {
             youTubeRepository.fetchYouTubeVideo(
@@ -167,7 +181,7 @@ class DownloadRepository(
             )
         }.getOrNull() ?: return false
 
-        val plan = resolveTransferPlan(item.videoId, details, format) ?: return false
+        val plan = resolveTransferPlan(item.videoId, details, spec) ?: return false
         return runCatching {
             native.replaceSource(item.id, plan.toSourceMap(), userInitiated = userInitiated)
             true
@@ -187,7 +201,13 @@ class DownloadRepository(
         val audioHeaders: Map<String, String> = emptyMap(),
         val audioExpiresAt: Long? = null,
         val audioExpectedMimeType: String? = null,
-        val audioExpectedBytes: Long? = null
+        val audioExpectedBytes: Long? = null,
+        val resolutionHeight: Int? = null,
+        val audioBitrateKbps: Int? = null,
+        val audioLanguage: String? = null,
+        val audioTrackKey: String? = null,
+        val audioTrackLabel: String? = null,
+        val targetFormatId: String? = null
     ) {
         fun toSourceMap(): Map<String, Any?> = mapOf(
             "uri" to uri,
@@ -207,13 +227,20 @@ class DownloadRepository(
     private suspend fun resolveTransferPlan(
         videoId: String,
         initialDetails: LiveVideoDetails,
-        format: DownloadFormat
+        spec: DownloadRequestSpec
     ): TransferPlan? {
+        val format = spec.format
+        val requestedAudioKey = spec.audioTrackKey?.takeIf { it.isNotBlank() }
+            ?: spec.audioLanguage?.takeIf { it.isNotBlank() }
         val now = System.currentTimeMillis()
         var selection: DownloadSourceSelection? = MediaSelection.selectDownloadSource(
-            initialDetails.nativePlaybackCandidates,
-            format,
-            now = now
+            sources = initialDetails.nativePlaybackCandidates,
+            format = format,
+            now = now,
+            targetHeight = spec.targetHeight,
+            preferredFormatId = spec.preferredFormatId,
+            preferredAudioTrackKey = requestedAudioKey,
+            targetAudioBitrateKbps = spec.audioBitrateKbps
         )
         var latestDetails = initialDetails
         fun isExpiringWithin(sel: DownloadSourceSelection?, windowMs: Long): Boolean {
@@ -227,6 +254,8 @@ class DownloadRepository(
         val onlyLowResProgressive = selection != null &&
             format == DownloadFormat.MP4 &&
             !selection.requiresMux &&
+            (spec.targetHeight == null || spec.targetHeight > 360) &&
+            spec.preferredFormatId == null &&
             (selection.source.height ?: 0) <= 360
 
         if (selection == null || isExpiringSoon || onlyLowResProgressive) {
@@ -239,7 +268,14 @@ class DownloadRepository(
                 youTubeRepository.fetchYouTubeVideo(videoId, purpose, forceRefresh = true)
             }.getOrNull()
             if (fetched != null) {
-                val refreshedSelection = MediaSelection.selectDownloadSource(fetched.nativePlaybackCandidates, format)
+                val refreshedSelection = MediaSelection.selectDownloadSource(
+                    sources = fetched.nativePlaybackCandidates,
+                    format = format,
+                    targetHeight = spec.targetHeight,
+                    preferredFormatId = spec.preferredFormatId,
+                    preferredAudioTrackKey = requestedAudioKey,
+                    targetAudioBitrateKbps = spec.audioBitrateKbps
+                )
                 if (refreshedSelection != null &&
                     (selection == null || isExpiringSoon || refreshedSelection.requiresMux ||
                         (refreshedSelection.source.height ?: 0) > (selection.source.height ?: 0))
@@ -258,10 +294,24 @@ class DownloadRepository(
             val ext = selection.extension
             val expectedBytes = selection.source.contentLength?.toLongOrNull()?.takeIf { it > 0 }
             val pairedAudio = selection.audioSource
+            val audioMetaSource = if (format == DownloadFormat.AUDIO) selection.source else pairedAudio
+            val resolvedHeight = if (format == DownloadFormat.MP4) selection.source.height ?: spec.targetHeight else null
+            val resolvedKbps = audioMetaSource?.bitrate?.takeIf { it > 0L }?.let { (it / 1000L).toInt().coerceAtLeast(1) }
+                ?: spec.audioBitrateKbps
+            val resolvedAudioLang = audioMetaSource?.audioLanguage ?: spec.audioLanguage
+            val resolvedAudioKey = audioMetaSource?.let { AudioTrackSupport.trackKey(it) } ?: spec.audioTrackKey
+            val resolvedAudioLabel = audioMetaSource?.audioTrackDisplayName
+            val resolvedFileName = suggestQualifiedFileName(
+                videoId = videoId,
+                extension = ext,
+                height = resolvedHeight,
+                audioBitrateKbps = if (format == DownloadFormat.AUDIO) resolvedKbps else null,
+                audioLang = resolvedAudioLang
+            )
             if (selection.requiresMux && pairedAudio != null) {
                 val audioBytes = pairedAudio.contentLength?.toLongOrNull()?.takeIf { it > 0 }
                 return TransferPlan(
-                    fileName = suggestFileName(videoId, ext),
+                    fileName = resolvedFileName,
                     uri = selection.source.uri,
                     headers = selection.source.headers,
                     expiresAt = selection.source.expiresAt,
@@ -273,29 +323,51 @@ class DownloadRepository(
                     audioHeaders = pairedAudio.headers,
                     audioExpiresAt = pairedAudio.expiresAt,
                     audioExpectedMimeType = pairedAudio.mimeType ?: "audio/mp4",
-                    audioExpectedBytes = audioBytes
+                    audioExpectedBytes = audioBytes,
+                    resolutionHeight = resolvedHeight,
+                    audioBitrateKbps = resolvedKbps,
+                    audioLanguage = resolvedAudioLang,
+                    audioTrackKey = resolvedAudioKey,
+                    audioTrackLabel = resolvedAudioLabel,
+                    targetFormatId = selection.source.formatId ?: spec.preferredFormatId
                 )
             }
             return TransferPlan(
-                fileName = suggestFileName(videoId, ext),
+                fileName = resolvedFileName,
                 uri = selection.source.uri,
                 headers = selection.source.headers,
                 expiresAt = selection.source.expiresAt,
                 expectedMimeType = selection.mimeType,
                 expectedBytes = expectedBytes,
                 processing = null,
-                catalogueMimeType = selection.mimeType
+                catalogueMimeType = selection.mimeType,
+                resolutionHeight = resolvedHeight,
+                audioBitrateKbps = resolvedKbps,
+                audioLanguage = resolvedAudioLang,
+                audioTrackKey = resolvedAudioKey,
+                audioTrackLabel = resolvedAudioLabel,
+                targetFormatId = selection.source.formatId ?: spec.preferredFormatId
             )
         }
 
         if (format == DownloadFormat.AUDIO) {
-            var mp4 = MediaSelection.selectDownloadSource(latestDetails.nativePlaybackCandidates, DownloadFormat.MP4)
+            var mp4 = MediaSelection.selectDownloadSource(
+                sources = latestDetails.nativePlaybackCandidates,
+                format = DownloadFormat.MP4,
+                preferredAudioTrackKey = requestedAudioKey,
+                targetAudioBitrateKbps = spec.audioBitrateKbps
+            )
             if (mp4 == null || isExpiringWithin(mp4, 60_000L)) {
                 val refreshed = runCatching {
                     youTubeRepository.fetchYouTubeVideo(videoId, ResolutionPurpose.DOWNLOAD_VIDEO, forceRefresh = true)
                 }.getOrNull()
                 if (refreshed != null) {
-                    val freshMp4 = MediaSelection.selectDownloadSource(refreshed.nativePlaybackCandidates, DownloadFormat.MP4)
+                    val freshMp4 = MediaSelection.selectDownloadSource(
+                        sources = refreshed.nativePlaybackCandidates,
+                        format = DownloadFormat.MP4,
+                        preferredAudioTrackKey = requestedAudioKey,
+                        targetAudioBitrateKbps = spec.audioBitrateKbps
+                    )
                     if (freshMp4 != null) mp4 = freshMp4
                 }
             }
@@ -303,15 +375,28 @@ class DownloadRepository(
                 val audioOnlyCandidate = mp4.audioSource ?: mp4.source
                 val usesDirectAudio = mp4.audioSource != null
                 val expectedBytes = audioOnlyCandidate.contentLength?.toLongOrNull()?.takeIf { it > 0 }
+                val resolvedKbps = audioOnlyCandidate.bitrate?.takeIf { it > 0L }?.let { (it / 1000L).toInt().coerceAtLeast(1) }
+                    ?: spec.audioBitrateKbps
+                val resolvedAudioLang = audioOnlyCandidate.audioLanguage ?: spec.audioLanguage
                 return TransferPlan(
-                    fileName = "$videoId.m4a",
+                    fileName = suggestQualifiedFileName(
+                        videoId = videoId,
+                        extension = "m4a",
+                        audioBitrateKbps = resolvedKbps,
+                        audioLang = resolvedAudioLang
+                    ),
                     uri = audioOnlyCandidate.uri,
                     headers = audioOnlyCandidate.headers,
                     expiresAt = audioOnlyCandidate.expiresAt,
                     expectedMimeType = if (usesDirectAudio) (audioOnlyCandidate.mimeType ?: "audio/mp4") else "video/mp4",
                     expectedBytes = expectedBytes,
                     processing = if (usesDirectAudio) null else "extract-audio",
-                    catalogueMimeType = "audio/mp4"
+                    catalogueMimeType = "audio/mp4",
+                    audioBitrateKbps = resolvedKbps,
+                    audioLanguage = resolvedAudioLang,
+                    audioTrackKey = AudioTrackSupport.trackKey(audioOnlyCandidate),
+                    audioTrackLabel = audioOnlyCandidate.audioTrackDisplayName,
+                    targetFormatId = audioOnlyCandidate.formatId ?: spec.preferredFormatId
                 )
             }
         }
@@ -319,9 +404,13 @@ class DownloadRepository(
     }
 
     suspend fun startDownload(details: LiveVideoDetails, format: DownloadFormat): Result<OfflineDownloadItem> =
+        startDownload(details, DownloadRequestSpec(format = format))
+
+    suspend fun startDownload(details: LiveVideoDetails, spec: DownloadRequestSpec): Result<OfflineDownloadItem> =
         withContext(Dispatchers.IO) {
             runCatching {
-                val plan = resolveTransferPlan(details.id, details, format)
+                val format = spec.format
+                val plan = resolveTransferPlan(details.id, details, spec)
                     ?: error(
                         "No compatible ${if (format == DownloadFormat.AUDIO) "audio file" else "MP4 with audio"} source was resolved. Please retry."
                     )
@@ -352,6 +441,17 @@ class DownloadRepository(
                             put("format", format.key)
                             put("mimeType", plan.catalogueMimeType)
                             put("downloadedAt", System.currentTimeMillis())
+                            plan.resolutionHeight?.let { put("resolutionHeight", it) }
+                            plan.audioBitrateKbps?.let { put("audioBitrateKbps", it) }
+                            plan.audioLanguage?.takeIf { it.isNotBlank() }?.let { put("audioLanguage", it) }
+                            plan.audioTrackKey?.takeIf { it.isNotBlank() }?.let { put("audioTrackKey", it) }
+                            plan.audioTrackLabel?.takeIf { it.isNotBlank() }?.let { put("audioTrackLabel", it) }
+                            plan.targetFormatId?.takeIf { it.isNotBlank() }?.let { put("targetFormatId", it) }
+                            put("includeCaptions", spec.includeCaptions)
+                            if (spec.captionTrackIds.isNotEmpty()) {
+                                put("captionTrackIds", JSONArray(spec.captionTrackIds))
+                            }
+                            put("saveComments", spec.saveComments)
                         }
                     )
                 }
@@ -366,6 +466,24 @@ class DownloadRepository(
     suspend fun pauseDownload(id: Int) = withContext(Dispatchers.IO) {
         native.pause(id)
         refreshDownloadsInternal()
+    }
+
+    suspend fun pauseAllDownloads(): Int = withContext(Dispatchers.IO) {
+        val paused = native.pauseAll()
+        refreshDownloadsInternal()
+        paused
+    }
+
+    suspend fun clearQueueDownloads(): Int = withContext(Dispatchers.IO) {
+        val cleared = native.clearQueue()
+        refreshDownloadsInternal()
+        cleared
+    }
+
+    suspend fun renameDownloadTitle(id: Int, newTitle: String): Boolean = withContext(Dispatchers.IO) {
+        val updated = native.renameDisplayTitle(id, newTitle)
+        if (updated) refreshDownloadsInternal()
+        updated
     }
 
     suspend fun resumeOrRetryDownload(item: OfflineDownloadItem) = withContext(Dispatchers.IO) {
@@ -442,7 +560,7 @@ class DownloadRepository(
             if (item.mimeType?.startsWith("audio/") == true) "m4a" else "mp4"
         }
         return buildReadableExportFileName(
-            title = item.title,
+            title = item.effectiveTitle,
             channel = item.channel,
             fallbackId = item.videoId,
             extension = ext
@@ -497,7 +615,7 @@ class DownloadRepository(
         val shareIntent = Intent(Intent.ACTION_SEND).apply {
             type = mime
             putExtra(Intent.EXTRA_STREAM, contentUri)
-            putExtra(Intent.EXTRA_SUBJECT, item.title)
+            putExtra(Intent.EXTRA_SUBJECT, item.effectiveTitle)
             putExtra(Intent.EXTRA_TITLE, exportName)
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
@@ -590,6 +708,39 @@ class DownloadRepository(
             extension == "audio" -> "$videoId.m4a"
             extension in setOf("m4a", "webm", "mp3", "ogg") -> "$videoId.$extension"
             else -> "$videoId.mp4"
+        }
+
+        fun suggestQualifiedFileName(
+            videoId: String,
+            extension: String,
+            height: Int? = null,
+            audioBitrateKbps: Int? = null,
+            audioLang: String? = null
+        ): String {
+            val safeId = videoId.replace(Regex("[^A-Za-z0-9_-]"), "").take(20).ifBlank { "media" }
+            val ext = when {
+                extension == "audio" -> "m4a"
+                extension in setOf("m4a", "webm", "mp3", "ogg", "mp4") -> extension
+                else -> "mp4"
+            }
+            val safeLang = audioLang
+                ?.let { AudioTrackSupport.baseLanguage(it) ?: it }
+                ?.lowercase()
+                ?.replace(Regex("[^a-z0-9-]"), "")
+                ?.replace('-', '_')
+                ?.take(12)
+                ?.takeIf { it.isNotBlank() }
+            val parts = mutableListOf(safeId)
+            if (height != null && height > 0) {
+                parts.add("${height}p")
+            } else if (audioBitrateKbps != null && audioBitrateKbps > 0) {
+                parts.add("a${audioBitrateKbps}k")
+            }
+            if (safeLang != null) {
+                parts.add(safeLang)
+            }
+            val base = parts.joinToString("_").take(170).trimEnd('_', '.', '-')
+            return "$base.$ext"
         }
     }
 }

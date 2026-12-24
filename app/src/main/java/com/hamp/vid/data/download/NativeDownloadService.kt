@@ -156,24 +156,45 @@ class NativeDownloadService : JobService() {
                         var lastNotifyAtMs = 0L
                         var lastNotifyPercent = -2
 
+                        var lastProgressEmitAtMs = 0L
+
                         fun currentProgress(): Pair<Int?, String> {
-                            val done = if (processing == "mux-av") latestVideoState.bytes + latestAudioState.bytes else latestVideoState.bytes
-                            val total = if (processing == "mux-av") {
-                                if (latestVideoState.total > 0 && latestAudioState.total > 0) {
-                                    latestVideoState.total + latestAudioState.total
-                                } else {
-                                    -1L
-                                }
+                            val computed = DownloadProgressCalculator.compute(
+                                status = "downloading",
+                                isMux = processing == "mux-av",
+                                videoBytes = latestVideoState.bytes,
+                                videoTotal = latestVideoState.total,
+                                audioBytes = latestAudioState.bytes,
+                                audioTotal = latestAudioState.total
+                            )
+                            val pct = if (computed.indeterminate) {
+                                null
                             } else {
-                                latestVideoState.total
+                                (computed.progress * 100f).toInt().coerceIn(0, 100)
                             }
-                            val pct = computeProgressPercent(done, total)
                             val text = if (pct != null) {
                                 "$pct% downloaded"
                             } else {
-                                "${formatBytesCompact(done)} downloaded"
+                                "${formatBytesCompact(computed.bytes)} downloaded"
                             }
                             return pct to text
+                        }
+
+                        fun recordLiveProgress(phase: String, videoBytes: Long, videoTotal: Long, audioBytes: Long, audioTotal: Long) {
+                            val computed = DownloadProgressCalculator.compute(
+                                status = "downloading",
+                                isMux = processing == "mux-av",
+                                videoBytes = videoBytes,
+                                videoTotal = videoTotal,
+                                audioBytes = audioBytes,
+                                audioTotal = audioTotal
+                            )
+                            downloads.metrics.recordBytes(id, phase, computed.bytes, computed.total)
+                            val now = SystemClock.elapsedRealtime()
+                            if (now - lastProgressEmitAtMs >= 350L) {
+                                lastProgressEmitAtMs = now
+                                downloads.notifyChanged()
+                            }
                         }
 
                         fun postProgressThrottled(force: Boolean = false) {
@@ -196,6 +217,7 @@ class NativeDownloadService : JobService() {
                             )
                         }
 
+                        downloads.metrics.setPhase(id, activeStageLabel)
                         latestVideoState = work.engine.transfer(
                             source = source,
                             file = downloads.store.part(current),
@@ -204,7 +226,25 @@ class NativeDownloadService : JobService() {
                             checkpoint = { state ->
                                 latestVideoState = state
                                 downloads.store.checkpoint(id, current.run, state)
+                                recordLiveProgress(
+                                    phase = activeStageLabel,
+                                    videoBytes = state.bytes,
+                                    videoTotal = state.total,
+                                    audioBytes = latestAudioState.bytes,
+                                    audioTotal = latestAudioState.total
+                                )
                                 downloads.notifyChanged()
+                                postProgressThrottled()
+                            },
+                            onProgress = { bytes, total ->
+                                latestVideoState = latestVideoState.copy(bytes = bytes, total = total)
+                                recordLiveProgress(
+                                    phase = activeStageLabel,
+                                    videoBytes = bytes,
+                                    videoTotal = total,
+                                    audioBytes = latestAudioState.bytes,
+                                    audioTotal = latestAudioState.total
+                                )
                                 postProgressThrottled()
                             },
                             rateLimiter = downloads.sharedRateLimiter
@@ -231,6 +271,7 @@ class NativeDownloadService : JobService() {
                                 expectedBytes = data.optLong("audioExpectedBytes", -1),
                                 mime = data.optString("audioExpectedMimeType").takeIf { it.isNotBlank() && it != "null" }
                             )
+                            downloads.metrics.setPhase(id, "audio")
                             latestAudioState = work.engine.transfer(
                                 source = audioSource,
                                 file = audioPartFile,
@@ -239,7 +280,25 @@ class NativeDownloadService : JobService() {
                                 checkpoint = { audioState ->
                                     latestAudioState = audioState
                                     downloads.store.audioCheckpoint(id, current.run, audioState)
+                                    recordLiveProgress(
+                                        phase = "audio",
+                                        videoBytes = latestVideoState.bytes,
+                                        videoTotal = latestVideoState.total,
+                                        audioBytes = audioState.bytes,
+                                        audioTotal = audioState.total
+                                    )
                                     downloads.notifyChanged()
+                                    postProgressThrottled()
+                                },
+                                onProgress = { bytes, total ->
+                                    latestAudioState = latestAudioState.copy(bytes = bytes, total = total)
+                                    recordLiveProgress(
+                                        phase = "audio",
+                                        videoBytes = latestVideoState.bytes,
+                                        videoTotal = latestVideoState.total,
+                                        audioBytes = bytes,
+                                        audioTotal = total
+                                    )
                                     postProgressThrottled()
                                 },
                                 rateLimiter = downloads.sharedRateLimiter
@@ -255,6 +314,7 @@ class NativeDownloadService : JobService() {
                                 }
                                 downloads.store.state(id, "processing")
                             }
+                            downloads.metrics.setPhase(id, "muxing")
                             downloads.notifyChanged()
                             val statusText = if (processing == "mux-av") "Muxing video and audio" else "Processing audio"
                             notify(params, current, statusText, ongoing = true, work = work, indeterminate = true, actionMode = NotificationActionMode.ACTIVE)
@@ -272,12 +332,15 @@ class NativeDownloadService : JobService() {
                             }
                             publish = output
                         }
+                        downloads.metrics.setPhase(id, "validating")
+                        downloads.notifyChanged()
                         MediaValidation.check(
                             publish,
                             data.optJSONObject("catalogue")?.optString("format") == "audio",
                             data.optJSONObject("catalogue")?.optString("mimeType")
                         )
                         FileOutputStream(publish, true).use { it.fd.sync() }
+                        downloads.metrics.setPhase(id, "publishing")
                         downloads.withItemLock(latestRow.name) {
                             if (work.stopped.get() || !downloads.store.owns(id, current.run)) {
                                 throw TransferStopped()
@@ -294,6 +357,7 @@ class NativeDownloadService : JobService() {
                             check(publish.renameTo(target)) { "Could not publish offline media." }
                             downloads.store.complete(id)
                         }
+                        downloads.metrics.clear(id)
                         downloads.notifyChanged()
                         downloads.store.part(current).delete()
                         downloads.store.audioPart(current).delete()
@@ -391,6 +455,7 @@ class NativeDownloadService : JobService() {
             } catch (_: InterruptedException) {
                 retry = false
             } finally {
+                downloads.metrics.clear(id)
                 downloads.releaseTransferSlot(id)
                 work.thread = null
                 downloads.running.remove(id, work)

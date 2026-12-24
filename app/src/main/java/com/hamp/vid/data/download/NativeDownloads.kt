@@ -46,6 +46,7 @@ internal class RunningTransfer {
 class NativeDownloads private constructor(private val context: Context) {
     internal val store = DownloadStore(context)
     internal val running = ConcurrentHashMap<Int, RunningTransfer>()
+    internal val metrics = DownloadTransferMetrics()
     private val operations = ReentrantLock()
 
     @Volatile
@@ -323,8 +324,10 @@ class NativeDownloads private constructor(private val context: Context) {
                 }
                 cancelledJobIds.remove(row.id)
                 missingSince.remove(row.id)
+                metrics.clear(row.id)
                 dismissStoppedNotification(row.id)
             }
+            metrics.clearAll()
             notifyChanged()
         } finally {
             if (acquired) operations.withLock { clearing = false }
@@ -345,6 +348,7 @@ class NativeDownloads private constructor(private val context: Context) {
             }
             running[id]?.stop()
             scheduler().cancel(schedulerId(id))
+            metrics.clear(id)
         }
         dismissStoppedNotification(id)
         notifyChanged()
@@ -353,8 +357,58 @@ class NativeDownloads private constructor(private val context: Context) {
     fun pause(id: Int) {
         requestPause(id)
         awaitStopped(id)
+        metrics.clear(id)
         dismissStoppedNotification(id)
         notifyChanged()
+    }
+
+    fun pauseAll(): Int {
+        val targets = store.rows().filter { it.status in ACTIVE_STATUSES }
+        var paused = 0
+        targets.forEach { row ->
+            withItemLock(row.name) {
+                val current = store.row(row.id) ?: return@withItemLock
+                if (current.status in ACTIVE_STATUSES) {
+                    store.state(row.id, "paused")
+                    running[row.id]?.stop()
+                    scheduler().cancel(schedulerId(row.id))
+                    metrics.clear(row.id)
+                    paused++
+                }
+            }
+        }
+        if (paused > 0) {
+            targets.forEach { row ->
+                runCatching { awaitStopped(row.id) }
+                dismissStoppedNotification(row.id)
+            }
+            notifyChanged()
+        }
+        return paused
+    }
+
+    fun clearQueue(): Int {
+        val rows = store.rows().filter { it.status != "completed" }
+        rows.forEach { row ->
+            remove(row.name)
+        }
+        return rows.size
+    }
+
+    fun renameDisplayTitle(id: Int, newTitle: String): Boolean {
+        val cleaned = newTitle.trim().take(180)
+        if (cleaned.isEmpty()) return false
+        val row = store.row(id) ?: return false
+        return withItemLock(row.name) {
+            val current = store.row(id) ?: return@withItemLock false
+            val data = JSONObject(current.data.toString())
+            val catalogue = data.optJSONObject("catalogue") ?: JSONObject()
+            catalogue.put("displayTitle", cleaned)
+            data.put("catalogue", catalogue)
+            store.update(id, ContentValues().apply { put("data", data.toString()) })
+            notifyChanged()
+            true
+        }
     }
 
     internal fun dismissStoppedNotification(id: Int) {
@@ -522,6 +576,7 @@ class NativeDownloads private constructor(private val context: Context) {
         }
         cancelledJobIds.remove(row.id)
         missingSince.remove(row.id)
+        metrics.clear(row.id)
         dismissStoppedNotification(row.id)
         notifyChanged()
     }
@@ -613,7 +668,7 @@ class NativeDownloads private constructor(private val context: Context) {
 
         if (!needsMutationCheck) {
             missingSince.remove(row.id)
-            return@mapNotNull store.snapshot(row)
+            return@mapNotNull store.snapshot(row, metrics.snapshot(row.id))
         }
 
         withItemLock(row.name) {
@@ -621,12 +676,14 @@ class NativeDownloads private constructor(private val context: Context) {
             if (current.status == "cancelled" && running[current.id] == null) {
                 cleanup(current)
                 store.remove(current.id)
+                metrics.clear(current.id)
                 return@withItemLock null
             }
             if (current.status == "completed" && (!store.output(current).isFile || store.output(current).length() != current.outputSize)) {
                 val message = "The offline file is missing or changed. Retry to repair it."
                 store.state(current.id, "failed", message)
                 current = current.copy(status = "failed", error = message)
+                metrics.clear(current.id)
             }
             if (current.status in ACTIVE_STATUSES &&
                 running[current.id] == null &&
@@ -638,11 +695,12 @@ class NativeDownloads private constructor(private val context: Context) {
                     val message = "Transfer interrupted. Tap Resume to continue."
                     store.state(current.id, "paused", message)
                     current = current.copy(status = "paused", error = message)
+                    metrics.clear(current.id)
                 }
             } else {
                 missingSince.remove(current.id)
             }
-            store.snapshot(current)
+            store.snapshot(current, metrics.snapshot(current.id))
         }
     }
 

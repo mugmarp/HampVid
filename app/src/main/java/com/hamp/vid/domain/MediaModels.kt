@@ -271,3 +271,33 @@ data class DownloadSourceSelection(
     val audioSource: PlaybackSource? = null,
     val requiresMux: Boolean = false
 )
+
+data class DownloadRequestSpec(
+    val format: DownloadFormat = DownloadFormat.MP4,
+    val targetHeight: Int? = null,
+    val preferredFormatId: String? = null,
+    val audioTrackKey: String? = null,
+    val audioLanguage: String? = null,
+    val audioBitrateKbps: Int? = null,
+    val includeCaptions: Boolean = true,
+    val captionTrackIds: List<String> = emptyList(),
+    val saveComments: Boolean = false
+)
+
+data class DownloadFormatOption(
+    val id: String,
+    val format: DownloadFormat,
+    val label: String,
+    val detail: String,
+    val codecBadge: String,
+    val extension: String,
+    val mimeType: String,
+    val height: Int? = null,
+    val fps: Int? = null,
+    val audioBitrateKbps: Int? = null,
+    val audioTrackKey: String? = null,
+    val formatId: String? = null,
+    val estimatedBytes: Long? = null,
+    val isEstimatedSize: Boolean = false,
+    val requiresMux: Boolean = false
+)

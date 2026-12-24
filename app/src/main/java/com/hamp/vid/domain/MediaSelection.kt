@@ -850,67 +850,343 @@ object MediaSelection {
         return options
     }
 
+    fun estimateSourceBytes(source: PlaybackSource, durationSeconds: Int = 0): Pair<Long?, Boolean> {
+        val exact = source.contentLength?.toLongOrNull()?.takeIf { it > 0L }
+        if (exact != null) return exact to false
+        val bitrateBps = source.bitrate?.takeIf { it > 0L } ?: return null to false
+        val durMs = (source.approxDurationMs?.takeIf { it > 0L })
+            ?: (durationSeconds.toLong().takeIf { it > 0L }?.times(1000L))
+            ?: return null to false
+        val estimated = ((bitrateBps.toDouble() * (durMs.toDouble() / 1000.0)) / 8.0).toLong()
+        return estimated.takeIf { it > 0L } to true
+    }
+
+    private fun filterPreferredAudioPool(
+        candidates: List<PlaybackSource>,
+        preferredAudioTrackKey: String?
+    ): List<PlaybackSource> {
+        if (candidates.isEmpty()) return emptyList()
+        if (!preferredAudioTrackKey.isNullOrBlank()) {
+            val exact = candidates.filter { AudioTrackSupport.trackKey(it) == preferredAudioTrackKey }
+            if (exact.isNotEmpty()) return exact
+            val targetBase = AudioTrackSupport.baseLanguage(preferredAudioTrackKey.substringBefore(':'))
+            if (!targetBase.isNullOrBlank()) {
+                val langMatch = candidates.filter {
+                    AudioTrackSupport.baseLanguage(it.audioLanguage) == targetBase
+                }
+                if (langMatch.isNotEmpty()) return langMatch
+            }
+        }
+        val originals = candidates.filter { it.isOriginalAudio && !it.isDescriptiveAudio }
+        return originals.ifEmpty {
+            candidates.filter { !it.isDescriptiveAudio }.ifEmpty { candidates }
+        }
+    }
+
+    private fun isMuxableMp4Video(candidate: PlaybackSource): Boolean {
+        val mime = candidate.mimeType?.substringBefore(';')?.trim()?.lowercase()
+        return candidate.contentType == ContentType.ADAPTIVE_VIDEO &&
+            isMp4Container(candidate) &&
+            (mime == null || mime == "video/mp4") &&
+            candidate.codecs.any {
+                it.startsWith("avc1", ignoreCase = true) ||
+                    it.startsWith("hev1", ignoreCase = true) ||
+                    it.startsWith("hvc1", ignoreCase = true)
+            }
+    }
+
+    private fun isProgressiveMp4Video(candidate: PlaybackSource): Boolean {
+        val mime = candidate.mimeType?.substringBefore(';')?.trim()?.lowercase()
+        return candidate.contentType == ContentType.PROGRESSIVE &&
+            isMp4Container(candidate) &&
+            (mime == null || mime == "video/mp4")
+    }
+
+    private fun isMuxableMp4Audio(candidate: PlaybackSource): Boolean {
+        val mime = candidate.mimeType?.substringBefore(';')?.trim()?.lowercase()
+        return candidate.contentType == ContentType.AUDIO &&
+            isMp4Container(candidate) &&
+            (mime == null || mime == "audio/mp4") &&
+            candidate.codecs.any { it.startsWith("mp4a", ignoreCase = true) }
+    }
+
+    private fun isFreshDownloadUrl(source: PlaybackSource, now: Long): Boolean {
+        return try {
+            URL(source.uri).protocol == "https" && (source.expiresAt == null || source.expiresAt > now)
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    fun buildDownloadFormatOptions(
+        sources: List<PlaybackSource>,
+        format: DownloadFormat,
+        durationSeconds: Int = 0,
+        preferredAudioTrackKey: String? = null,
+        now: Long = System.currentTimeMillis()
+    ): List<DownloadFormatOption> {
+        val valid = sources.filter { isFreshDownloadUrl(it, now) }
+        if (valid.isEmpty()) return emptyList()
+
+        if (format == DownloadFormat.MP4) {
+            val muxAudioPool = filterPreferredAudioPool(valid.filter(::isMuxableMp4Audio), preferredAudioTrackKey)
+            val bestMuxAudio = muxAudioPool.maxByOrNull { it.bitrate ?: 0L }
+            val progressives = valid.filter(::isProgressiveMp4Video)
+            val adaptiveVideos = if (bestMuxAudio != null) valid.filter(::isMuxableMp4Video) else emptyList()
+
+            val byHeight = linkedMapOf<Int, DownloadSourceSelection>()
+            val allCandidates = buildList {
+                adaptiveVideos.forEach { video ->
+                    add(
+                        DownloadSourceSelection(
+                            source = video,
+                            extension = "mp4",
+                            mimeType = "video/mp4",
+                            audioSource = bestMuxAudio,
+                            requiresMux = true
+                        )
+                    )
+                }
+                progressives.forEach { prog ->
+                    add(
+                        DownloadSourceSelection(
+                            source = prog,
+                            extension = "mp4",
+                            mimeType = "video/mp4",
+                            requiresMux = false
+                        )
+                    )
+                }
+            }
+
+            // Pick one best representative per height tier (preferring H.264, then progressive when same tier, then higher bitrate).
+            allCandidates
+                .groupBy { it.source.height ?: 0 }
+                .filterKeys { it > 0 }
+                .toSortedMap(compareByDescending { it })
+                .forEach { (height, group) ->
+                    val chosen = group.sortedWith(
+                        compareByDescending<DownloadSourceSelection> { sel ->
+                            sel.source.codecs.any { it.startsWith("avc1", ignoreCase = true) } || sel.source.codecs.isEmpty()
+                        }
+                            .thenByDescending { !it.requiresMux }
+                            .thenByDescending { it.source.fps ?: 30 }
+                            .thenByDescending { it.source.bitrate ?: 0L }
+                    ).first()
+                    byHeight[height] = chosen
+                }
+
+            return byHeight.entries.map { (height, sel) ->
+                val (vBytes, vEst) = estimateSourceBytes(sel.source, durationSeconds)
+                val (aBytes, aEst) = if (sel.requiresMux && sel.audioSource != null) {
+                    estimateSourceBytes(sel.audioSource, durationSeconds)
+                } else {
+                    0L to false
+                }
+                val combinedBytes = if (vBytes != null && (!sel.requiresMux || aBytes != null)) {
+                    vBytes + (aBytes ?: 0L)
+                } else {
+                    vBytes
+                }
+                val isEst = vEst || aEst
+                val codec = formatCodecBadge(sel.source)
+                val fpsPart = sel.source.fps?.takeIf { it > 30 }?.let { " · ${it}fps" }.orEmpty()
+                val modePart = if (sel.requiresMux) "Muxed" else "Direct"
+                val label = "${height}p"
+                DownloadFormatOption(
+                    id = "mp4_${height}_${sel.source.formatId ?: modePart.lowercase()}",
+                    format = DownloadFormat.MP4,
+                    label = label,
+                    detail = "$codec$fpsPart · $modePart",
+                    codecBadge = codec,
+                    extension = sel.extension,
+                    mimeType = sel.mimeType,
+                    height = height,
+                    fps = sel.source.fps,
+                    audioTrackKey = sel.audioSource?.let { AudioTrackSupport.trackKey(it) },
+                    formatId = sel.source.formatId,
+                    estimatedBytes = combinedBytes,
+                    isEstimatedSize = isEst,
+                    requiresMux = sel.requiresMux
+                )
+            }
+        }
+
+        data class AudioContainerSpec(
+            val container: MediaContainer,
+            val extension: String,
+            val mimeType: String,
+            val label: String
+        )
+        val specs = listOf(
+            AudioContainerSpec(MediaContainer.MP4, "m4a", "audio/mp4", "M4A"),
+            AudioContainerSpec(MediaContainer.WEBM, "webm", "audio/webm", "WebM"),
+            AudioContainerSpec(MediaContainer.MP3, "mp3", "audio/mpeg", "MP3"),
+            AudioContainerSpec(MediaContainer.OGG, "ogg", "audio/ogg", "OGG")
+        )
+        val audioRaw = filterPreferredAudioPool(
+            valid.filter { it.contentType == ContentType.AUDIO },
+            preferredAudioTrackKey
+        )
+        val options = mutableListOf<DownloadFormatOption>()
+        for (spec in specs) {
+            val matches = audioRaw.filter { candidate ->
+                val mime = candidate.mimeType?.substringBefore(';')?.trim()?.lowercase()
+                (candidate.container == spec.container || (candidate.container == null && mime == spec.mimeType)) &&
+                    (mime == null || mime == spec.mimeType)
+            }
+            if (matches.isEmpty()) continue
+            val deduped = matches
+                .groupBy { src ->
+                    val kbps = ((src.bitrate ?: 0L) / 1000L).toInt()
+                    // Bucket near-identical bitrates (e.g. 128k/129k) into a single clean choice.
+                    (kbps / 8) * 8
+                }
+                .values
+                .map { bucket ->
+                    bucket.sortedWith(
+                        compareByDescending<PlaybackSource> { src ->
+                            src.codecs.any { it.startsWith("mp4a", ignoreCase = true) }
+                        }.thenByDescending { it.bitrate ?: 0L }
+                    ).first()
+                }
+                .sortedByDescending { it.bitrate ?: 0L }
+            deduped.forEach { src ->
+                val kbps = src.bitrate?.takeIf { it > 0L }?.let { (it / 1000L).toInt().coerceAtLeast(1) }
+                val (bytes, isEst) = estimateSourceBytes(src, durationSeconds)
+                val codec = formatCodecBadge(src)
+                val label = if (kbps != null) "${kbps} kbps" else spec.label
+                options.add(
+                    DownloadFormatOption(
+                        id = "audio_${spec.extension}_${kbps ?: 0}_${src.formatId ?: "std"}",
+                        format = DownloadFormat.AUDIO,
+                        label = label,
+                        detail = "$codec · ${spec.label}",
+                        codecBadge = codec,
+                        extension = spec.extension,
+                        mimeType = spec.mimeType,
+                        audioBitrateKbps = kbps,
+                        audioTrackKey = AudioTrackSupport.trackKey(src),
+                        formatId = src.formatId,
+                        estimatedBytes = bytes,
+                        isEstimatedSize = isEst,
+                        requiresMux = false
+                    )
+                )
+            }
+        }
+        return options
+    }
+
     fun selectDownloadSource(
         sources: List<PlaybackSource>,
         format: DownloadFormat,
         now: Long = System.currentTimeMillis()
+    ): DownloadSourceSelection? = selectDownloadSource(
+        sources = sources,
+        format = format,
+        now = now,
+        targetHeight = null,
+        preferredFormatId = null,
+        preferredAudioTrackKey = null,
+        targetAudioBitrateKbps = null
+    )
+
+    fun selectDownloadSource(
+        sources: List<PlaybackSource>,
+        format: DownloadFormat,
+        now: Long = System.currentTimeMillis(),
+        targetHeight: Int? = null,
+        preferredFormatId: String? = null,
+        preferredAudioTrackKey: String? = null,
+        targetAudioBitrateKbps: Int? = null
     ): DownloadSourceSelection? {
-        val valid = sources.filter { source ->
-            try {
-                URL(source.uri).protocol == "https" && (source.expiresAt == null || source.expiresAt > now)
-            } catch (_: Exception) {
-                false
-            }
-        }
+        val valid = sources.filter { isFreshDownloadUrl(it, now) }
 
         if (format == DownloadFormat.MP4) {
-            val bestProgressive = valid
-                .filter { candidate ->
-                    val mime = candidate.mimeType?.substringBefore(';')?.trim()?.lowercase()
-                    candidate.contentType == ContentType.PROGRESSIVE &&
-                        isMp4Container(candidate) &&
-                        (mime == null || mime == "video/mp4")
+            val allProgressives = valid.filter(::isProgressiveMp4Video)
+            val allAdaptiveVideos = valid.filter(::isMuxableMp4Video)
+            val audioPool = filterPreferredAudioPool(valid.filter(::isMuxableMp4Audio), preferredAudioTrackKey)
+            val bestAudio = if (targetAudioBitrateKbps != null && targetAudioBitrateKbps > 0) {
+                audioPool.minByOrNull { kotlin.math.abs(((it.bitrate ?: 0L) / 1000L).toInt() - targetAudioBitrateKbps) }
+            } else {
+                audioPool.maxByOrNull { it.bitrate ?: 0L }
+            }
+
+            if (!preferredFormatId.isNullOrBlank()) {
+                val exactAdaptive = allAdaptiveVideos.firstOrNull { it.formatId == preferredFormatId }
+                if (exactAdaptive != null && bestAudio != null) {
+                    return DownloadSourceSelection(
+                        source = exactAdaptive,
+                        extension = "mp4",
+                        mimeType = "video/mp4",
+                        audioSource = bestAudio,
+                        requiresMux = true
+                    )
                 }
-                .sortedWith(
+                val exactProg = allProgressives.firstOrNull { it.formatId == preferredFormatId }
+                if (exactProg != null) {
+                    return DownloadSourceSelection(exactProg, "mp4", "video/mp4")
+                }
+            }
+
+            fun rankProgressives(pool: List<PlaybackSource>): PlaybackSource? =
+                pool.sortedWith(
                     compareByDescending<PlaybackSource> { it.height ?: 0 }
                         .thenByDescending { it.bitrate ?: 0L }
-                )
-                .firstOrNull()
+                ).firstOrNull()
 
-            val bestAudio = valid
-                .filter { candidate ->
-                    val mime = candidate.mimeType?.substringBefore(';')?.trim()?.lowercase()
-                    candidate.contentType == ContentType.AUDIO &&
-                        isMp4Container(candidate) &&
-                        (mime == null || mime == "audio/mp4") &&
-                        candidate.codecs.any { it.startsWith("mp4a", ignoreCase = true) }
-                }
-                .sortedWith(
-                    compareByDescending<PlaybackSource> { it.bitrate ?: 0L }
-                )
-                .firstOrNull()
-
-            val bestAdaptiveVideo = valid
-                .filter { candidate ->
-                    val mime = candidate.mimeType?.substringBefore(';')?.trim()?.lowercase()
-                    candidate.contentType == ContentType.ADAPTIVE_VIDEO &&
-                        isMp4Container(candidate) &&
-                        (mime == null || mime == "video/mp4") &&
-                        candidate.codecs.any {
-                            it.startsWith("avc1", ignoreCase = true) ||
-                                it.startsWith("hev1", ignoreCase = true) ||
-                                it.startsWith("hvc1", ignoreCase = true)
-                        }
-                }
-                .sortedWith(
+            fun rankAdaptive(pool: List<PlaybackSource>): PlaybackSource? =
+                pool.sortedWith(
                     compareByDescending<PlaybackSource> { src ->
                         src.codecs.any { it.startsWith("avc1", ignoreCase = true) }
                     }
                         .thenByDescending { (it.height ?: 0) in 1..1080 }
                         .thenByDescending { it.height ?: 0 }
                         .thenByDescending { it.bitrate ?: 0L }
-                )
-                .firstOrNull()
+                ).firstOrNull()
+
+            if (targetHeight != null && targetHeight > 0) {
+                // Honor exact requested tier first, then nearest <= target, then nearest overall.
+                val exactProg = rankProgressives(allProgressives.filter { it.height == targetHeight })
+                val exactAdaptive = rankAdaptive(allAdaptiveVideos.filter { it.height == targetHeight })
+                if (exactProg != null && exactAdaptive != null && bestAudio != null) {
+                    return DownloadSourceSelection(exactProg, "mp4", "video/mp4")
+                }
+                if (exactAdaptive != null && bestAudio != null) {
+                    return DownloadSourceSelection(
+                        source = exactAdaptive,
+                        extension = "mp4",
+                        mimeType = "video/mp4",
+                        audioSource = bestAudio,
+                        requiresMux = true
+                    )
+                }
+                if (exactProg != null) {
+                    return DownloadSourceSelection(exactProg, "mp4", "video/mp4")
+                }
+                val underCapProg = rankProgressives(allProgressives.filter { (it.height ?: 0) in 1..targetHeight })
+                val underCapAdaptive = rankAdaptive(allAdaptiveVideos.filter { (it.height ?: 0) in 1..targetHeight })
+                if (underCapAdaptive != null && bestAudio != null) {
+                    val adaptiveBeatsProg = underCapProg == null ||
+                        (underCapAdaptive.height ?: 0) > (underCapProg.height ?: 0)
+                    if (adaptiveBeatsProg) {
+                        return DownloadSourceSelection(
+                            source = underCapAdaptive,
+                            extension = "mp4",
+                            mimeType = "video/mp4",
+                            audioSource = bestAudio,
+                            requiresMux = true
+                        )
+                    }
+                }
+                if (underCapProg != null) {
+                    return DownloadSourceSelection(underCapProg, "mp4", "video/mp4")
+                }
+            }
+
+            val bestProgressive = rankProgressives(allProgressives)
+            val bestAdaptiveVideo = rankAdaptive(allAdaptiveVideos)
 
             if (bestAdaptiveVideo != null && bestAudio != null) {
                 val adaptiveBetterThanProgressive = bestProgressive == null ||
@@ -944,20 +1220,43 @@ object MediaSelection {
             OutputSpec(MediaContainer.MP3, "mp3", "audio/mpeg", ContentType.AUDIO),
             OutputSpec(MediaContainer.OGG, "ogg", "audio/ogg", ContentType.AUDIO)
         )
+        val trackFilteredValid = filterPreferredAudioPool(
+            valid.filter { it.contentType == ContentType.AUDIO },
+            preferredAudioTrackKey
+        )
+        if (!preferredFormatId.isNullOrBlank()) {
+            val exactAudio = trackFilteredValid.firstOrNull { it.formatId == preferredFormatId }
+                ?: valid.firstOrNull { it.contentType == ContentType.AUDIO && it.formatId == preferredFormatId }
+            if (exactAudio != null) {
+                val spec = outputs.firstOrNull {
+                    val mime = exactAudio.mimeType?.substringBefore(';')?.trim()?.lowercase()
+                    exactAudio.container == it.container || (exactAudio.container == null && mime == it.mimeType)
+                } ?: outputs.first()
+                return DownloadSourceSelection(exactAudio, spec.extension, spec.mimeType)
+            }
+        }
         for (output in outputs) {
-            val match = valid
-                .filter { candidate ->
-                    val mime = candidate.mimeType?.substringBefore(';')?.trim()?.lowercase()
-                    candidate.contentType == output.type &&
-                        (candidate.container == output.container || (candidate.container == null && mime == output.mimeType)) &&
-                        (mime == null || mime == output.mimeType)
-                }
-                .sortedWith(
+            val matches = trackFilteredValid.filter { candidate ->
+                val mime = candidate.mimeType?.substringBefore(';')?.trim()?.lowercase()
+                (candidate.container == output.container || (candidate.container == null && mime == output.mimeType)) &&
+                    (mime == null || mime == output.mimeType)
+            }
+            if (matches.isEmpty()) continue
+            val match = if (targetAudioBitrateKbps != null && targetAudioBitrateKbps > 0) {
+                matches.sortedWith(
+                    compareBy<PlaybackSource> {
+                        kotlin.math.abs(((it.bitrate ?: 0L) / 1000L).toInt() - targetAudioBitrateKbps)
+                    }.thenByDescending { src ->
+                        src.codecs.any { it.startsWith("mp4a", ignoreCase = true) }
+                    }
+                ).firstOrNull()
+            } else {
+                matches.sortedWith(
                     compareByDescending<PlaybackSource> { src ->
                         src.codecs.any { it.startsWith("mp4a", ignoreCase = true) }
                     }.thenByDescending { it.bitrate ?: 0L }
-                )
-                .firstOrNull()
+                ).firstOrNull()
+            }
             if (match != null) {
                 return DownloadSourceSelection(match, output.extension, output.mimeType)
             }
