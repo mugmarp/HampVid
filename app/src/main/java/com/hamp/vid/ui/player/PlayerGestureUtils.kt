@@ -100,8 +100,8 @@ object PlayerGestureMath {
         if (enforceBottomGuard && startY > heightPx - guard) return PlayerDragMode.NONE
         val xRatio = startX / widthPx
         return when {
-            xRatio < 0.44f -> PlayerDragMode.BRIGHTNESS
-            xRatio > 0.56f -> PlayerDragMode.VOLUME
+            xRatio < 0.36f -> PlayerDragMode.BRIGHTNESS
+            xRatio > 0.64f -> PlayerDragMode.VOLUME
             else -> PlayerDragMode.NONE
         }
     }

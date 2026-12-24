@@ -1,12 +1,18 @@
 package com.hamp.vid
 
 import android.app.Activity
+import android.app.PictureInPictureParams
 import android.content.ComponentName
 import android.content.Context
 import android.content.ContextWrapper
 import android.content.Intent
+import android.graphics.Rect
+import android.os.Build
 import android.os.Bundle
 import android.os.PowerManager
+import android.view.LayoutInflater
+import android.view.ViewGroup
+import android.widget.FrameLayout
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
@@ -22,11 +28,12 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -77,6 +84,9 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.ViewModel
@@ -88,6 +98,9 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
+import androidx.media3.ui.AspectRatioFrameLayout
+import androidx.media3.ui.PlayerView
+import coil.compose.AsyncImage
 import androidx.navigation.NavBackStackEntry
 import androidx.navigation.NavController
 import androidx.navigation.NavDestination.Companion.hasRoute
@@ -124,9 +137,17 @@ import com.hamp.vid.ui.navigation.SettingsRoute
 import com.hamp.vid.ui.navigation.SettingsSponsorBlockRoute
 import com.hamp.vid.ui.navigation.SettingsStorageRoute
 import com.hamp.vid.ui.navigation.SettingsSubscriptionsRoute
-import com.hamp.vid.ui.player.MiniPlayerBar
+import com.hamp.vid.domain.LiveState
+import com.hamp.vid.playback.isLikelyAudioOnlyUri
+import com.hamp.vid.ui.player.FloatingMiniPlayer
+import com.hamp.vid.ui.player.PipControlBroadcastEffect
+import com.hamp.vid.ui.player.PlayerGestureMath
+import com.hamp.vid.ui.player.PlayerPipMath
 import com.hamp.vid.ui.player.PlayerScreen
 import com.hamp.vid.ui.player.PlayerViewModel
+import com.hamp.vid.ui.player.buildPipParams
+import com.hamp.vid.ui.player.isPipSupported
+import com.hamp.vid.ui.player.rememberPipModeState
 import com.hamp.vid.ui.profile.ProfileScreen
 import com.hamp.vid.ui.profile.ProfileSettingsViewModel
 import com.hamp.vid.ui.search.SearchScreen
@@ -192,13 +213,24 @@ private data class HampVidTabDestination(
 private fun HampVidAppShell(widthSizeClass: WindowWidthSizeClass) {
     val context = LocalContext.current
     val activity = remember(context) { context.findActivity() }
+    val componentActivity = activity as? ComponentActivity
+    val pipSupported = remember(context) { context.isPipSupported() }
     val app = remember(context) { context.applicationContext as HampVidApplication }
     val lifecycleOwner = LocalLifecycleOwner.current
     val powerManager = remember(context) { context.applicationContext.getSystemService(PowerManager::class.java) }
     val playbackHolder: ActivePlaybackHolder = viewModel()
     val activePlayerVm by playbackHolder.activeViewModel.collectAsStateWithLifecycle()
+    val activeExoPlayer by HampVidPlaybackHost.playerFlow.collectAsStateWithLifecycle()
     val playbackRuntime by HampVidPlaybackHost.runtimeState.collectAsStateWithLifecycle()
     val backgroundEnabled by app.playbackPreferences.backgroundPlayback.collectAsStateWithLifecycle()
+    val autoEnterPipPref by app.playbackPreferences.autoEnterPip.collectAsStateWithLifecycle()
+    var pipSourceRectHint by remember { mutableStateOf<Rect?>(null) }
+    val isInPipMode = rememberPipModeState(componentActivity) { entering ->
+        HampVidPlaybackHost.updatePipMode(entering, updateDismissPending = true)
+    }
+    LaunchedEffect(isInPipMode) {
+        HampVidPlaybackHost.updatePipMode(isInPipMode)
+    }
     val firebaseAvailable = remember(context) { FirebaseApp.getApps(context.applicationContext).isNotEmpty() }
     val firebaseAuth = remember(firebaseAvailable) { if (firebaseAvailable) Firebase.auth else null }
     val authUserFlow = remember(firebaseAuth) {
@@ -369,6 +401,139 @@ private fun HampVidAppShell(widthSizeClass: WindowWidthSizeClass) {
         }
     }
 
+    // Keep global PiP parameters & listeners armed across both PlayerRoute and FloatingMiniPlayer.
+    val vmForState = activePlayerVm
+    val activeMiniState = if (vmForState != null) {
+        val collected by vmForState.uiState.collectAsStateWithLifecycle()
+        collected
+    } else {
+        null
+    }
+    val isLiveStream = activeMiniState?.details?.liveState == LiveState.LIVE || activeMiniState?.details?.livestream == true
+    val isPipSeekable = activeExoPlayer != null && (!isLiveStream || playbackRuntime.durationMs > 0L)
+    val hasVideoTrack = playbackRuntime.hasVideoTrack &&
+        !isLikelyAudioOnlyUri(activeMiniState?.localUri) &&
+        activeMiniState?.audioOnlyMode != true
+    val globalCanAutoEnterPip = PlayerPipMath.canAutoEnterPip(
+        pipSupported = pipSupported,
+        autoEnterPipEnabled = autoEnterPipPref,
+        isPlaying = playbackRuntime.isPlaying,
+        hasActivePlayer = activeExoPlayer != null,
+        hasActiveSource = activeMiniState?.activeSource != null,
+        hasVideoTrack = hasVideoTrack,
+        hasPlaybackError = activeMiniState?.playbackError != null,
+        anyModalOpen = false
+    )
+    LaunchedEffect(globalCanAutoEnterPip) {
+        HampVidPlaybackHost.setCanAutoEnterPip(globalCanAutoEnterPip)
+    }
+    val globalPipParams = remember(
+        context,
+        playbackRuntime.videoWidth,
+        playbackRuntime.videoHeight,
+        pipSourceRectHint,
+        globalCanAutoEnterPip,
+        playbackRuntime.isPlaying,
+        activeMiniState?.hasAnyAdjacentTrack,
+        activeMiniState?.hasPrevious,
+        activeMiniState?.nextQueueItem,
+        isPipSeekable
+    ) {
+        buildPipParams(
+            context = context,
+            videoWidth = playbackRuntime.videoWidth,
+            videoHeight = playbackRuntime.videoHeight,
+            sourceRectHint = pipSourceRectHint,
+            autoEnterEnabled = globalCanAutoEnterPip,
+            isPlaying = playbackRuntime.isPlaying,
+            hasQueueNavigation = activeMiniState?.hasAnyAdjacentTrack == true,
+            hasPrevious = activeMiniState?.hasPrevious == true,
+            hasNext = activeMiniState?.nextQueueItem != null,
+            isSeekable = isPipSeekable
+        )
+    }
+    val latestGlobalCanAutoEnterPip by rememberUpdatedState(globalCanAutoEnterPip)
+    val latestGlobalPipParams by rememberUpdatedState(globalPipParams)
+    val latestIsInPipMode by rememberUpdatedState(isInPipMode)
+
+    LaunchedEffect(componentActivity, pipSupported, hasActiveSession, globalPipParams) {
+        if (componentActivity != null && pipSupported) {
+            runCatching {
+                if (hasActiveSession) {
+                    componentActivity.setPictureInPictureParams(globalPipParams)
+                } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    componentActivity.setPictureInPictureParams(
+                        PictureInPictureParams.Builder()
+                            .setAutoEnterEnabled(false)
+                            .build()
+                    )
+                }
+            }
+        }
+    }
+
+    // Pre-Android 12 (API 26..30) auto-PiP on user leave hint across both full player and floating miniplayer.
+    DisposableEffect(componentActivity, pipSupported) {
+        if (componentActivity == null || !pipSupported || Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            return@DisposableEffect onDispose {}
+        }
+        val leaveListener = Runnable {
+            if (latestGlobalCanAutoEnterPip && !componentActivity.isInPictureInPictureMode) {
+                runCatching {
+                    componentActivity.enterPictureInPictureMode(latestGlobalPipParams)
+                }
+            }
+        }
+        componentActivity.addOnUserLeaveHintListener(leaveListener)
+        onDispose {
+            componentActivity.removeOnUserLeaveHintListener(leaveListener)
+        }
+    }
+
+    PipControlBroadcastEffect(
+        enabled = isInPipMode && activePlayerVm != null,
+        context = context,
+        onPlayPause = {
+            activePlayerVm?.let { HampVidPlaybackHost.togglePlayPause(context, it) }
+        },
+        onNext = {
+            HampVidPlaybackHost.prepareForFreshPlayback(autoPlay = true)
+            activePlayerVm?.playNext()
+        },
+        onPrevious = {
+            val vm = activePlayerVm
+            if (vm != null) {
+                val player = activeExoPlayer
+                val pos = player?.currentPosition?.coerceAtLeast(0L) ?: playbackRuntime.positionMs
+                if (pos > 5_000L && isPipSeekable) {
+                    vm.prepareExplicitRestart()
+                    HampVidPlaybackHost.performUserSeek(0L, fastKeyFrame = false)
+                } else {
+                    HampVidPlaybackHost.prepareForFreshPlayback(autoPlay = true)
+                    if (!vm.playPrevious() && isPipSeekable) {
+                        vm.prepareExplicitRestart()
+                        HampVidPlaybackHost.performUserSeek(0L, fastKeyFrame = false)
+                    }
+                }
+            }
+        },
+        onRewind = {
+            val player = activeExoPlayer
+            if (player != null && isPipSeekable) {
+                val next = (player.currentPosition - PlayerGestureMath.DEFAULT_SEEK_STEP_MS).coerceAtLeast(0L)
+                HampVidPlaybackHost.performUserSeek(next, fastKeyFrame = false)
+            }
+        },
+        onForward = {
+            val player = activeExoPlayer
+            if (player != null && isPipSeekable) {
+                val maxDur = player.duration.takeIf { it > 0L } ?: playbackRuntime.durationMs.takeIf { it > 0L } ?: Long.MAX_VALUE
+                val next = (player.currentPosition + PlayerGestureMath.DEFAULT_SEEK_STEP_MS).coerceAtMost(maxDur)
+                HampVidPlaybackHost.performUserSeek(next, fastKeyFrame = false)
+            }
+        }
+    )
+
     // Coordinate Activity lifecycle globally so background playback & screen-off work whether expanded or minimized.
     DisposableEffect(lifecycleOwner, activePlayerVm, backgroundEnabled) {
         val vm = activePlayerVm ?: return@DisposableEffect onDispose {}
@@ -383,7 +548,7 @@ private fun HampVidAppShell(widthSizeClass: WindowWidthSizeClass) {
                 Lifecycle.Event.ON_PAUSE -> {
                     HampVidPlaybackHost.onHostPause(
                         isChangingConfigurations = activity?.isChangingConfigurations == true,
-                        activityInPipMode = activity?.isInPictureInPictureMode == true,
+                        activityInPipMode = activity?.isInPictureInPictureMode == true || latestIsInPipMode,
                         backgroundEnabled = backgroundEnabled,
                         viewModel = vm
                     )
@@ -429,69 +594,24 @@ private fun HampVidAppShell(widthSizeClass: WindowWidthSizeClass) {
     }
 
     val isOnPlayerRoute = currentDest?.hasRoute<PlayerRoute>() == true
-    val showMiniPlayer = activePlayerVm != null && !isOnPlayerRoute
+    val showFloatingMiniPlayer = activePlayerVm != null && !isOnPlayerRoute && !isInPipMode
+    val showBottomNav = isTopLevel && !useNavigationRail && !isInPipMode
+    val navBarInsetBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+    val statusBarInsetTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
 
-    Scaffold(
-        containerColor = MaterialTheme.colorScheme.background,
-        contentWindowInsets = WindowInsets(0, 0, 0, 0),
-        bottomBar = {
-            val showBottomNav = isTopLevel && !useNavigationRail
-            if (showMiniPlayer || showBottomNav) {
-                Column(
-                    modifier = if (!showBottomNav) Modifier.navigationBarsPadding() else Modifier
-                ) {
-                    AnimatedVisibility(
-                        visible = showMiniPlayer,
-                        enter = expandVertically(),
-                        exit = shrinkVertically()
+    Box(modifier = Modifier.fillMaxSize()) {
+        Scaffold(
+            containerColor = MaterialTheme.colorScheme.background,
+            contentWindowInsets = WindowInsets(0, 0, 0, 0),
+            bottomBar = {
+                if (showBottomNav) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.98f),
+                        shape = RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp),
+                        border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant),
+                        tonalElevation = 1.dp,
+                        modifier = Modifier.fillMaxWidth()
                     ) {
-                        val vm = activePlayerVm
-                        if (vm != null) {
-                            val miniState by vm.uiState.collectAsStateWithLifecycle()
-                            MiniPlayerBar(
-                                title = miniState.title,
-                                channel = miniState.channel,
-                                thumbnailUrl = miniState.thumbnail,
-                                isPlaying = playbackRuntime.isPlaying,
-                                audioOnlyMode = miniState.audioOnlyMode,
-                                positionMs = playbackRuntime.positionMs,
-                                bufferedPositionMs = playbackRuntime.bufferedPositionMs,
-                                durationMs = playbackRuntime.durationMs,
-                                onExpand = {
-                                    navController.navigate(
-                                        PlayerRoute(
-                                            videoId = miniState.videoId,
-                                            title = miniState.title,
-                                            channel = miniState.channel,
-                                            thumbnail = miniState.thumbnail,
-                                            localUri = miniState.localUri,
-                                            playlistId = miniState.playlistId
-                                        )
-                                    ) {
-                                        launchSingleTop = true
-                                    }
-                                },
-                                onTogglePlayPause = {
-                                    HampVidPlaybackHost.togglePlayPause(context, vm)
-                                },
-                                onClose = { closeMiniPlayer() },
-                                modifier = if (showBottomNav) {
-                                    Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
-                                } else {
-                                    Modifier
-                                },
-                                shape = if (showBottomNav) RoundedCornerShape(14.dp) else RoundedCornerShape(0.dp)
-                            )
-                        }
-                    }
-                    if (showBottomNav) {
-                        Surface(
-                            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.98f),
-                            shape = RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp),
-                            border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant),
-                            tonalElevation = 1.dp,
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -558,9 +678,7 @@ private fun HampVidAppShell(widthSizeClass: WindowWidthSizeClass) {
                         }
                     }
                 }
-            }
-        }
-    ) { innerPadding ->
+        ) { innerPadding ->
         Row(
             modifier = Modifier
                 .fillMaxSize()
@@ -893,12 +1011,119 @@ private fun HampVidAppShell(widthSizeClass: WindowWidthSizeClass) {
                                 onOpenVideo = { rel -> currentVm.playRelatedVideo(rel) },
                                 onPlayOnline = { currentVm.playCurrentOnline() },
                                 onOpenPlaylists = { openLibraryTab("playlists") },
-                                manageLifecycleInternally = false
+                                manageLifecycleInternally = false,
+                                externalInPipMode = isInPipMode,
+                                onExternalVideoBoundsChanged = { bounds ->
+                                    if (bounds != pipSourceRectHint) {
+                                        pipSourceRectHint = bounds
+                                    }
+                                }
                             )
                         }
                     }
                 }
             }
+            }
+        }
+        }
+
+        // YouTube-style free-floating, resizable, edge-tuckable in-app miniplayer above feeds/navigation
+        if (showFloatingMiniPlayer) {
+            val vm = activePlayerVm
+            if (vm != null && activeMiniState != null) {
+                FloatingMiniPlayer(
+                    title = activeMiniState.title,
+                    thumbnailUrl = activeMiniState.thumbnail,
+                    exoPlayer = activeExoPlayer,
+                    videoWidth = playbackRuntime.videoWidth,
+                    videoHeight = playbackRuntime.videoHeight,
+                    posterVisible = playbackRuntime.posterVisible,
+                    isPlaying = playbackRuntime.isPlaying,
+                    isEnded = playbackRuntime.isEnded,
+                    audioOnlyMode = activeMiniState.audioOnlyMode,
+                    positionMs = playbackRuntime.positionMs,
+                    durationMs = playbackRuntime.durationMs,
+                    topInsetPadding = statusBarInsetTop,
+                    bottomInsetPadding = navBarInsetBottom + if (showBottomNav) 62.dp else 0.dp,
+                    onExpand = {
+                        navController.navigate(
+                            PlayerRoute(
+                                videoId = activeMiniState.videoId,
+                                title = activeMiniState.title,
+                                channel = activeMiniState.channel,
+                                thumbnail = activeMiniState.thumbnail,
+                                localUri = activeMiniState.localUri,
+                                playlistId = activeMiniState.playlistId
+                            )
+                        ) {
+                            launchSingleTop = true
+                        }
+                    },
+                    onTogglePlayPause = {
+                        HampVidPlaybackHost.togglePlayPause(context, vm)
+                    },
+                    onClose = {
+                        pipSourceRectHint = null
+                        closeMiniPlayer()
+                    },
+                    onBoundsChanged = { bounds ->
+                        if (bounds != pipSourceRectHint) {
+                            pipSourceRectHint = bounds
+                        }
+                    }
+                )
+            }
+        }
+
+        // Seamless full-bleed OS PiP surface when minimized in the floating miniplayer and leaving the app
+        if (isInPipMode && !isOnPlayerRoute && activePlayerVm != null && activeMiniState != null) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black)
+                    .testTag("global_pip_surface")
+            ) {
+                val player = activeExoPlayer
+                if (player != null) {
+                    AndroidView(
+                        factory = { ctx ->
+                            val view = LayoutInflater.from(ctx).inflate(
+                                R.layout.hampvid_texture_player_view,
+                                FrameLayout(ctx),
+                                false
+                            ) as PlayerView
+                            view.apply {
+                                useController = false
+                                resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
+                                this.player = player
+                                layoutParams = ViewGroup.LayoutParams(
+                                    ViewGroup.LayoutParams.MATCH_PARENT,
+                                    ViewGroup.LayoutParams.MATCH_PARENT
+                                )
+                            }
+                        },
+                        update = { view ->
+                            if (view.player !== player) {
+                                view.player = player
+                            }
+                            view.resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
+                        },
+                        onRelease = { view ->
+                            view.player = null
+                        },
+                        modifier = Modifier.fillMaxSize()
+                    )
+                }
+                if ((player == null || playbackRuntime.posterVisible || activeMiniState.audioOnlyMode) &&
+                    activeMiniState.thumbnail.isNotBlank()
+                ) {
+                    AsyncImage(
+                        model = activeMiniState.thumbnail,
+                        contentDescription = activeMiniState.title,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                }
             }
         }
     }

@@ -1,5 +1,6 @@
 package com.hamp.vid.ui.player
 
+import android.app.AppOpsManager
 import android.app.PendingIntent
 import android.app.PictureInPictureParams
 import android.app.RemoteAction
@@ -10,7 +11,10 @@ import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.graphics.Rect
 import android.graphics.drawable.Icon
+import android.net.Uri
 import android.os.Build
+import android.os.Process
+import android.provider.Settings
 import android.util.Rational
 import androidx.activity.ComponentActivity
 import androidx.compose.runtime.Composable
@@ -81,6 +85,44 @@ internal object PlayerPipMath {
 
 internal fun Context.isPipSupported(): Boolean =
     packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)
+
+internal fun Context.isPipPermissionAllowed(): Boolean {
+    if (!isPipSupported()) return false
+    val appOps = getSystemService(AppOpsManager::class.java) ?: return true
+    return runCatching {
+        val mode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            appOps.unsafeCheckOpNoThrow(
+                AppOpsManager.OPSTR_PICTURE_IN_PICTURE,
+                Process.myUid(),
+                packageName
+            )
+        } else {
+            @Suppress("DEPRECATION")
+            appOps.checkOpNoThrow(
+                AppOpsManager.OPSTR_PICTURE_IN_PICTURE,
+                Process.myUid(),
+                packageName
+            )
+        }
+        mode == AppOpsManager.MODE_ALLOWED || mode == AppOpsManager.MODE_DEFAULT
+    }.getOrDefault(true)
+}
+
+internal fun Context.openPipSettings() {
+    val packageUri = Uri.fromParts("package", packageName, null)
+    val pipIntent = Intent("android.settings.PICTURE_IN_PICTURE_SETTINGS", packageUri).apply {
+        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    }
+    val opened = runCatching {
+        startActivity(pipIntent)
+    }.isSuccess
+    if (!opened) {
+        val fallback = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, packageUri).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        runCatching { startActivity(fallback) }
+    }
+}
 
 internal fun buildPipParams(
     context: Context,

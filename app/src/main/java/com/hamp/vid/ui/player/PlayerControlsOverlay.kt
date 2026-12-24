@@ -735,7 +735,7 @@ internal fun BoxScope.PlayerControlsLayer(
                         onScrubChange = props.onScrubChange,
                         onScrubFinish = props.onScrubFinish,
                         onScrubCancel = props.onScrubCancel,
-                        originPositionMs = props.scrubOriginPositionMs,
+                        originPositionMs = if (props.isScrubbing) props.scrubOriginPositionMs else props.displayedPositionMs,
                         onScrubCancelStateChanged = props.onScrubCancelStateChanged
                     )
                 }

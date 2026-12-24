@@ -52,10 +52,18 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import androidx.compose.material.icons.outlined.WarningAmber
+import androidx.compose.runtime.DisposableEffect
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.hamp.vid.R
 import com.hamp.vid.data.DefaultScreenOrientation
 import com.hamp.vid.data.PlaybackPreferences
+import com.hamp.vid.ui.player.isPipPermissionAllowed
+import com.hamp.vid.ui.player.isPipSupported
+import com.hamp.vid.ui.player.openPipSettings
 import com.hamp.vid.ui.profile.ProfileSettingsViewModel
 
 @Composable
@@ -78,6 +86,21 @@ fun SettingsPlaybackScreen(
     var showOrientationDialog by remember { mutableStateOf(false) }
     var showHoldSpeedDialog by remember { mutableStateOf(false) }
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val pipSupported = remember(context) { context.isPipSupported() }
+    var pipPermissionAllowed by remember(context, pipSupported) {
+        mutableStateOf(if (pipSupported) context.isPipPermissionAllowed() else false)
+    }
+    DisposableEffect(lifecycleOwner, context, pipSupported) {
+        if (!pipSupported) return@DisposableEffect onDispose {}
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                pipPermissionAllowed = context.isPipPermissionAllowed()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
     ) { /* Background playback still functions without notification permission */ }
@@ -122,11 +145,26 @@ fun SettingsPlaybackScreen(
                 SettingsToggleRow(
                     icon = Icons.Outlined.PictureInPictureAlt,
                     label = "Picture-in-Picture",
-                    detail = "Floating window when leaving the app",
-                    checked = autoEnterPipEnabled,
-                    onCheckedChange = { viewModel.setAutoEnterPip(it) },
+                    detail = if (pipSupported) {
+                        "Floating window when leaving the app"
+                    } else {
+                        "Not supported on this device"
+                    },
+                    checked = autoEnterPipEnabled && pipSupported,
+                    onCheckedChange = { if (pipSupported) viewModel.setAutoEnterPip(it) },
                     testTag = "settings_pip_switch"
                 )
+                if (pipSupported && autoEnterPipEnabled && !pipPermissionAllowed) {
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant, thickness = 0.5.dp)
+                    SettingsRow(
+                        icon = Icons.Outlined.WarningAmber,
+                        label = "System PiP permission disabled",
+                        value = "Open settings",
+                        detail = "Allow HampVid to float over other apps",
+                        onClick = { context.openPipSettings() },
+                        testTag = "settings_pip_permission_row"
+                    )
+                }
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant, thickness = 0.5.dp)
                 SettingsRow(
                     icon = Icons.Outlined.Speed,

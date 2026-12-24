@@ -112,6 +112,8 @@ fun PlayerScreen(
     onPlayOnline: () -> Unit,
     onOpenPlaylists: () -> Unit,
     manageLifecycleInternally: Boolean = true,
+    externalInPipMode: Boolean? = null,
+    onExternalVideoBoundsChanged: ((Rect) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
@@ -158,14 +160,14 @@ fun PlayerScreen(
         }
     }
 
-    // Track visibility & disable auto-PiP when leaving PlayerScreen.
-    // Release shared engine ONLY when manageLifecycleInternally is true (standalone mode).
+    // Track visibility & release shared engine ONLY when manageLifecycleInternally is true (standalone mode).
+    // When MainActivity manages lifecycle globally, auto-PiP stays armed across minimize -> FloatingMiniPlayer.
     DisposableEffect(viewModel, manageLifecycleInternally) {
         HampVidPlaybackHost.setPlayerScreenVisible(true)
         onDispose {
             HampVidPlaybackHost.setPlayerScreenVisible(false)
             HampVidPlaybackHost.clearUiHooks()
-            if (activity?.isChangingConfigurations != true) {
+            if (activity?.isChangingConfigurations != true && manageLifecycleInternally) {
                 if (componentActivity != null && pipSupported && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                     runCatching {
                         componentActivity.setPictureInPictureParams(
@@ -175,11 +177,9 @@ fun PlayerScreen(
                         )
                     }
                 }
-                if (manageLifecycleInternally) {
-                    HampVidPlaybackHost.releaseIfOwner(viewModel)
-                    runCatching {
-                        context.stopService(Intent(context, HampVidPlaybackService::class.java))
-                    }
+                HampVidPlaybackHost.releaseIfOwner(viewModel)
+                runCatching {
+                    context.stopService(Intent(context, HampVidPlaybackService::class.java))
                 }
             }
         }
@@ -240,10 +240,34 @@ fun PlayerScreen(
     var autoAdvanceDismissedForVideo by remember(state.videoId, state.playbackSessionNonce) { mutableStateOf(false) }
     var autoAdvanceSecondsLeft by remember(state.videoId, state.playbackSessionNonce) { mutableStateOf<Int?>(null) }
 
-    val isInPipMode = rememberPipModeState(componentActivity) { entering ->
-        HampVidPlaybackHost.updatePipMode(entering, updateDismissPending = true)
-        if (entering) {
-            pipDismissedPendingStop = false
+    val localPipMode = if (externalInPipMode == null) {
+        rememberPipModeState(componentActivity) { entering ->
+            HampVidPlaybackHost.updatePipMode(entering, updateDismissPending = true)
+            if (entering) {
+                pipDismissedPendingStop = false
+                showControls = false
+                isControlsLocked = false
+                if (isHoldSpeedActive) {
+                    isHoldSpeedActive = false
+                    exoPlayer?.setPlaybackSpeed(speedBeforeHold)
+                }
+                verticalGauge = null
+                seekBurst = null
+                toastHud = null
+            } else {
+                pipDismissedPendingStop = true
+            }
+        }
+    } else {
+        false
+    }
+    val isInPipMode = externalInPipMode ?: localPipMode
+
+    LaunchedEffect(isInPipMode) {
+        if (externalInPipMode == null) {
+            HampVidPlaybackHost.updatePipMode(isInPipMode)
+        }
+        if (isInPipMode) {
             showControls = false
             isControlsLocked = false
             if (isHoldSpeedActive) {
@@ -253,20 +277,15 @@ fun PlayerScreen(
             verticalGauge = null
             seekBurst = null
             toastHud = null
-        } else {
-            pipDismissedPendingStop = true
         }
     }
 
-    LaunchedEffect(isInPipMode) {
-        HampVidPlaybackHost.updatePipMode(isInPipMode)
-    }
-
+    val latestHoldSpeedActive by rememberUpdatedState(isHoldSpeedActive)
+    val latestSpeedBeforeHold by rememberUpdatedState(speedBeforeHold)
     DisposableEffect(exoPlayer, state.videoId) {
         onDispose {
-            if (isHoldSpeedActive) {
-                isHoldSpeedActive = false
-                exoPlayer?.setPlaybackSpeed(speedBeforeHold)
+            if (latestHoldSpeedActive) {
+                exoPlayer?.setPlaybackSpeed(latestSpeedBeforeHold)
             }
         }
     }
@@ -476,18 +495,18 @@ fun PlayerScreen(
     }
     val updatedPipParams by rememberUpdatedState(currentPipParams)
 
-    // Keep system Picture-in-Picture parameters updated for API 31+ seamless/auto PiP
-    LaunchedEffect(componentActivity, pipSupported, currentPipParams) {
-        if (componentActivity != null && pipSupported) {
+    // Keep system Picture-in-Picture parameters updated for API 31+ seamless/auto PiP (standalone mode only; MainActivity handles this globally)
+    LaunchedEffect(componentActivity, pipSupported, currentPipParams, manageLifecycleInternally) {
+        if (manageLifecycleInternally && componentActivity != null && pipSupported) {
             runCatching {
                 componentActivity.setPictureInPictureParams(currentPipParams)
             }
         }
     }
 
-    // Pre-Android 12 (API 26..30) auto-PiP on user leave hint
-    DisposableEffect(componentActivity, pipSupported) {
-        if (componentActivity == null || !pipSupported || Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+    // Pre-Android 12 (API 26..30) auto-PiP on user leave hint (standalone mode only)
+    DisposableEffect(componentActivity, pipSupported, manageLifecycleInternally) {
+        if (!manageLifecycleInternally || componentActivity == null || !pipSupported || Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             return@DisposableEffect onDispose {}
         }
         val leaveListener = Runnable {
@@ -569,7 +588,7 @@ fun PlayerScreen(
     }
 
     PipControlBroadcastEffect(
-        enabled = isInPipMode,
+        enabled = manageLifecycleInternally && isInPipMode,
         context = context,
         onPlayPause = performPlayPause,
         onNext = { performNext() },
@@ -823,6 +842,10 @@ fun PlayerScreen(
         },
         onBackOrExitFullscreen = {
             controlsInteractionToken++
+            if (isHoldSpeedActive) {
+                isHoldSpeedActive = false
+                exoPlayer?.setPlaybackSpeed(speedBeforeHold)
+            }
             if (state.isFullscreen && !state.autoFullscreenEnabled) viewModel.setFullscreen(false) else onBack()
         },
         onToggleAspectRatio = {
@@ -850,6 +873,10 @@ fun PlayerScreen(
         },
         onVerticalSwipeDown = {
             controlsInteractionToken++
+            if (isHoldSpeedActive) {
+                isHoldSpeedActive = false
+                exoPlayer?.setPlaybackSpeed(speedBeforeHold)
+            }
             if (state.isFullscreen && !state.autoFullscreenEnabled) {
                 viewModel.setFullscreen(false)
             } else {
@@ -881,6 +908,7 @@ fun PlayerScreen(
         onVideoBoundsChanged = { bounds ->
             if (bounds.width() > 0 && bounds.height() > 0 && bounds != videoBoundsHint) {
                 videoBoundsHint = bounds
+                onExternalVideoBoundsChanged?.invoke(bounds)
             }
         },
         onToggleFullscreen = {
@@ -897,6 +925,10 @@ fun PlayerScreen(
         },
         onOpenSpeed = {
             controlsInteractionToken++
+            if (isHoldSpeedActive) {
+                isHoldSpeedActive = false
+                exoPlayer?.setPlaybackSpeed(speedBeforeHold)
+            }
             showSpeedSheet = true
         },
         onOpenQuality = {
@@ -1282,7 +1314,8 @@ fun PlayerScreen(
                             }
 
                             override suspend fun onPreFling(available: Velocity): Velocity {
-                                val shouldMinimize = !isControlsLocked &&
+                                val flickingUp = available.y < -300f
+                                val shouldMinimize = !isControlsLocked && !flickingUp &&
                                     (pullDownOffsetPx >= minimizeThresholdPx || (pullDownOffsetPx > minimizeThresholdPx * 0.45f && available.y > 900f))
                                 pullDownOffsetPx = 0f
                                 if (shouldMinimize) {
