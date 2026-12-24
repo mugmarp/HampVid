@@ -62,6 +62,7 @@ import com.hamp.vid.ui.theme.HampVidSemantic
 fun HomeScreen(
     viewModel: HomeViewModel,
     onOpenVideo: (LiveVideo) -> Unit,
+    onSaveOfflineVideo: ((LiveVideo) -> Unit)? = null,
     onOpenSearch: () -> Unit,
     reselectToken: Long = 0L,
     modifier: Modifier = Modifier
@@ -303,6 +304,7 @@ fun HomeScreen(
                                                 video = video,
                                                 progress = progressById[video.id],
                                                 onClick = { onOpenVideo(video) },
+                                                onSaveOffline = onSaveOfflineVideo?.let { handler -> { handler(video) } },
                                                 roundedThumbnail = true,
                                                 modifier = Modifier.weight(1f)
                                             )
@@ -319,7 +321,8 @@ fun HomeScreen(
                                     VideoCard(
                                         video = video,
                                         progress = progressById[video.id],
-                                        onClick = { onOpenVideo(video) }
+                                        onClick = { onOpenVideo(video) },
+                                        onSaveOffline = onSaveOfflineVideo?.let { handler -> { handler(video) } }
                                     )
                                 }
                             }

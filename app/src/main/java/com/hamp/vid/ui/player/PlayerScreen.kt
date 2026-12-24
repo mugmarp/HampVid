@@ -115,6 +115,8 @@ fun PlayerScreen(
     externalInPipMode: Boolean? = null,
     onExternalVideoBoundsChanged: ((Rect) -> Unit)? = null,
     onExternalAnyModalOpenChanged: ((Boolean) -> Unit)? = null,
+    autoOpenDownload: Boolean = false,
+    onAutoOpenDownloadConsumed: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
@@ -231,6 +233,12 @@ fun PlayerScreen(
     var descriptionExpanded by remember { mutableStateOf(false) }
 
     var showDownloadSheet by remember { mutableStateOf(false) }
+    LaunchedEffect(autoOpenDownload, state.videoId) {
+        if (autoOpenDownload) {
+            showDownloadSheet = true
+            onAutoOpenDownloadConsumed?.invoke()
+        }
+    }
     var showSpeedSheet by remember { mutableStateOf(false) }
     var showCaptionsSheet by remember { mutableStateOf(false) }
     var showAudioTracksSheet by remember { mutableStateOf(false) }

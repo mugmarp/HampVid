@@ -287,6 +287,27 @@ object DownloadsHubLogic {
         return parts.joinToString(" · ")
     }
 
+    fun formatNotificationProgress(
+        percent: Int?,
+        bytesDownloaded: Long,
+        speedBytesPerSec: Long,
+        etaSeconds: Long?
+    ): String {
+        val parts = mutableListOf<String>()
+        if (percent != null) {
+            parts.add("${percent.coerceIn(0, 100)}%")
+        } else {
+            val down = DownloadComposerLogic.formatBytesHuman(bytesDownloaded.coerceAtLeast(0L))
+                ?: "0 B"
+            parts.add(down)
+        }
+        formatSpeed(speedBytesPerSec)?.let { parts.add(it) }
+        if (percent != null) {
+            formatEta(etaSeconds)?.let { parts.add("$it left") }
+        }
+        return if (parts.size == 1) "${parts[0]} downloaded" else parts.joinToString(" · ")
+    }
+
     fun formatFormatTags(item: OfflineDownloadItem): List<String> = buildList {
         val isAudio = DownloadFormat.fromKey(item.format) == DownloadFormat.AUDIO
         if (isAudio) {

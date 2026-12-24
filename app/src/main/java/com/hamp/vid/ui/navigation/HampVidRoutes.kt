@@ -53,5 +53,6 @@ data class PlayerRoute(
     val localUri: String? = null,
     val playlistId: String? = null,
     val startIndex: Int = 0,
-    val queueOfflineDownloads: Boolean = false
+    val queueOfflineDownloads: Boolean = false,
+    val autoOpenDownload: Boolean = false
 )

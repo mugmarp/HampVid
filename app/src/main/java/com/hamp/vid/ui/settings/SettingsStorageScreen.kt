@@ -16,6 +16,7 @@ import androidx.compose.material.icons.outlined.DataSaverOn
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.FileDownload
 import androidx.compose.material.icons.outlined.FileUpload
+import androidx.compose.material.icons.outlined.FolderOpen
 import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.SignalCellularAlt
 import androidx.compose.material.icons.outlined.Speed
@@ -31,6 +32,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -43,6 +45,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.hamp.vid.R
 import com.hamp.vid.data.PlaybackPreferences
+import com.hamp.vid.domain.DownloadsHubLogic
 import com.hamp.vid.ui.profile.ClearAllDataState
 import com.hamp.vid.ui.profile.ProfileSettingsViewModel
 import com.hamp.vid.ui.theme.HampVidSemantic
@@ -55,6 +58,7 @@ import kotlin.math.roundToInt
 fun SettingsStorageScreen(
     viewModel: ProfileSettingsViewModel,
     onBack: () -> Unit,
+    onOpenDownloadsHub: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val history by viewModel.history.collectAsStateWithLifecycle()
@@ -71,10 +75,10 @@ fun SettingsStorageScreen(
     val pendingBackupImport by viewModel.pendingBackupImport.collectAsStateWithLifecycle()
 
     val context = LocalContext.current
-    var confirmClearHistory by remember { mutableStateOf(false) }
-    var confirmClearAll by remember { mutableStateOf(false) }
-    var showConcurrencyDialog by remember { mutableStateOf(false) }
-    var showSpeedLimitDialog by remember { mutableStateOf(false) }
+    var confirmClearHistory by rememberSaveable { mutableStateOf(false) }
+    var confirmClearAll by rememberSaveable { mutableStateOf(false) }
+    var showConcurrencyDialog by rememberSaveable { mutableStateOf(false) }
+    var showSpeedLimitDialog by rememberSaveable { mutableStateOf(false) }
 
     val exportBackupLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.CreateDocument("application/json")
@@ -126,6 +130,16 @@ fun SettingsStorageScreen(
                     onCheckedChange = { viewModel.setAllowMobileDataDownloads(it) },
                     testTag = "settings_mobile_data_downloads_toggle"
                 )
+                if (onOpenDownloadsHub != null) {
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant, thickness = 0.5.dp)
+                    SettingsRow(
+                        icon = Icons.Outlined.FolderOpen,
+                        label = "Open Downloads Hub",
+                        detail = "Manage queue, rename files, filter & export",
+                        onClick = onOpenDownloadsHub,
+                        testTag = "settings_open_downloads_hub_row"
+                    )
+                }
             }
         }
         item(key = "data_saver_section") {
@@ -194,8 +208,10 @@ fun SettingsStorageScreen(
                 SettingsRow(
                     icon = Icons.Outlined.CloudDownload,
                     label = "Offline downloads",
-                    value = storageUsedMB?.let { String.format(Locale.US, "%.1f MB", it) } ?: "—",
-                    detail = "Saved files on this device"
+                    value = if (storageUsedMB == null) "—" else DownloadsHubLogic.formatStorageUsed(storageUsedMB).removeSuffix(" used"),
+                    detail = "Saved files on this device",
+                    onClick = onOpenDownloadsHub,
+                    testTag = "settings_offline_storage_row"
                 )
             }
         }

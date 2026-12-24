@@ -17,7 +17,9 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.BrokenImage
+import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -63,6 +65,7 @@ fun VideoCard(
     video: LiveVideo,
     progress: Float? = null,
     onClick: () -> Unit,
+    onSaveOffline: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
     roundedThumbnail: Boolean = false
 ) {
@@ -218,6 +221,20 @@ fun VideoCard(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
+            }
+
+            if (onSaveOffline != null) {
+                IconButton(
+                    onClick = onSaveOffline,
+                    modifier = Modifier.testTag("video_card_download_${video.id}")
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Download,
+                        contentDescription = "Save ${video.title} offline",
+                        tint = HampVidSemantic.colors.foregroundMuted,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
             }
         }
     }

@@ -116,6 +116,7 @@ import com.google.firebase.FirebaseApp
 import com.google.firebase.auth.auth
 import com.hamp.vid.data.cloud.CloudSyncViewModel
 import com.hamp.vid.data.cloud.authStateFlow
+import com.hamp.vid.data.download.NativeDownloadService
 import com.hamp.vid.playback.HampVidPlaybackHost
 import com.hamp.vid.playback.HampVidPlaybackService
 import com.hamp.vid.ui.hampVidViewModelFactory
@@ -165,9 +166,26 @@ import com.hamp.vid.ui.theme.HampVidTheme
 import com.hamp.vid.ui.theme.resolveDarkTheme
 
 class MainActivity : ComponentActivity() {
+    private val pendingExternalTabFlow = kotlinx.coroutines.flow.MutableStateFlow<Pair<String, Long>?>(null)
+
+    private fun consumeExternalTabIntent(intent: Intent?) {
+        val tabKey = intent?.getStringExtra(NativeDownloadService.EXTRA_OPEN_LIBRARY_TAB) ?: return
+        intent.removeExtra(NativeDownloadService.EXTRA_OPEN_LIBRARY_TAB)
+        if (tabKey.isNotBlank()) {
+            pendingExternalTabFlow.value = tabKey to System.nanoTime()
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        consumeExternalTabIntent(intent)
+    }
+
     @OptIn(ExperimentalMaterial3WindowSizeClassApi::class)
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        consumeExternalTabIntent(intent)
         val app = applicationContext as HampVidApplication
         val systemInDark = (resources.configuration.uiMode and android.content.res.Configuration.UI_MODE_NIGHT_MASK) ==
             android.content.res.Configuration.UI_MODE_NIGHT_YES
@@ -192,8 +210,13 @@ class MainActivity : ComponentActivity() {
                 onDispose {}
             }
             val windowSizeClass = calculateWindowSizeClass(this)
+            val externalTabRequest by pendingExternalTabFlow.collectAsStateWithLifecycle()
             HampVidTheme(themeMode = themeMode, darkTheme = darkTheme) {
-                HampVidAppShell(widthSizeClass = windowSizeClass.widthSizeClass)
+                HampVidAppShell(
+                    widthSizeClass = windowSizeClass.widthSizeClass,
+                    externalTabRequest = externalTabRequest,
+                    onExternalTabRequestConsumed = { pendingExternalTabFlow.value = null }
+                )
             }
         }
     }
@@ -209,7 +232,11 @@ private data class HampVidTabDestination(
 
 @androidx.annotation.OptIn(UnstableApi::class)
 @Composable
-private fun HampVidAppShell(widthSizeClass: WindowWidthSizeClass) {
+private fun HampVidAppShell(
+    widthSizeClass: WindowWidthSizeClass,
+    externalTabRequest: Pair<String, Long>? = null,
+    onExternalTabRequestConsumed: () -> Unit = {}
+) {
     val context = LocalContext.current
     val activity = remember(context) { context.findActivity() }
     val componentActivity = activity as? ComponentActivity
@@ -271,6 +298,7 @@ private fun HampVidAppShell(widthSizeClass: WindowWidthSizeClass) {
     val currentDest = backStackEntry?.destination
     var pendingLibraryTabKey by rememberSaveable { mutableStateOf<String?>(null) }
     var pendingLibraryTabRequestId by rememberSaveable { mutableLongStateOf(0L) }
+    var pendingAutoOpenDownloadVideoId by rememberSaveable { mutableStateOf<String?>(null) }
     val networkProfile by app.networkMonitor.profile.collectAsStateWithLifecycle()
     var prevOffline by remember { mutableStateOf(networkProfile.isOffline) }
     var reconnectToken by rememberSaveable { mutableLongStateOf(0L) }
@@ -322,6 +350,12 @@ private fun HampVidAppShell(widthSizeClass: WindowWidthSizeClass) {
         navigateTopLevel(LibraryRoute())
     }
 
+    LaunchedEffect(externalTabRequest) {
+        val req = externalTabRequest ?: return@LaunchedEffect
+        openLibraryTab(req.first)
+        onExternalTabRequestConsumed()
+    }
+
     fun openPlayerSession(
         videoId: String,
         title: String? = null,
@@ -330,8 +364,10 @@ private fun HampVidAppShell(widthSizeClass: WindowWidthSizeClass) {
         localUri: String? = null,
         playlistId: String? = null,
         startIndex: Int = 0,
-        queueOfflineDownloads: Boolean = false
+        queueOfflineDownloads: Boolean = false,
+        autoOpenDownload: Boolean = false
     ) {
+        pendingAutoOpenDownloadVideoId = if (autoOpenDownload) videoId else null
         val existing = playbackHolder.activeViewModel.value
         if (existing != null) {
             existing.openExternalVideo(
@@ -376,7 +412,8 @@ private fun HampVidAppShell(widthSizeClass: WindowWidthSizeClass) {
                 localUri = localUri,
                 playlistId = playlistId,
                 startIndex = startIndex,
-                queueOfflineDownloads = queueOfflineDownloads
+                queueOfflineDownloads = queueOfflineDownloads,
+                autoOpenDownload = autoOpenDownload
             )
         ) {
             launchSingleTop = true
@@ -827,6 +864,15 @@ private fun HampVidAppShell(widthSizeClass: WindowWidthSizeClass) {
                                     thumbnail = video.thumbnail
                                 )
                             },
+                            onSaveOfflineVideo = { video ->
+                                openPlayerSession(
+                                    videoId = video.id,
+                                    title = video.title,
+                                    channel = video.channel,
+                                    thumbnail = video.thumbnail,
+                                    autoOpenDownload = true
+                                )
+                            },
                             onOpenSearch = {
                                 navController.navigate(SearchRoute) {
                                     launchSingleTop = true
@@ -854,6 +900,15 @@ private fun HampVidAppShell(widthSizeClass: WindowWidthSizeClass) {
                                     title = video.title,
                                     channel = video.channel,
                                     thumbnail = video.thumbnail
+                                )
+                            },
+                            onSaveOfflineVideo = { video ->
+                                openPlayerSession(
+                                    videoId = video.id,
+                                    title = video.title,
+                                    channel = video.channel,
+                                    thumbnail = video.thumbnail,
+                                    autoOpenDownload = true
                                 )
                             },
                             onBack = { navController.popBackStack() }
@@ -952,7 +1007,8 @@ private fun HampVidAppShell(widthSizeClass: WindowWidthSizeClass) {
                         composable<SettingsStorageRoute> { entry ->
                             SettingsStorageScreen(
                                 viewModel = sharedSettingsViewModel(entry),
-                                onBack = { navController.popBackStack() }
+                                onBack = { navController.popBackStack() },
+                                onOpenDownloadsHub = { openLibraryTab("offline") }
                             )
                         }
                         composable<SettingsSubscriptionsRoute> { entry ->
@@ -1027,6 +1083,12 @@ private fun HampVidAppShell(widthSizeClass: WindowWidthSizeClass) {
                                 },
                                 onExternalAnyModalOpenChanged = { modalOpen ->
                                     playerAnyModalOpen = modalOpen
+                                },
+                                autoOpenDownload = pendingAutoOpenDownloadVideoId == args.videoId,
+                                onAutoOpenDownloadConsumed = {
+                                    if (pendingAutoOpenDownloadVideoId == args.videoId) {
+                                        pendingAutoOpenDownloadVideoId = null
+                                    }
                                 }
                             )
                         }

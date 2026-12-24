@@ -17,7 +17,9 @@ import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import android.util.Log
+import com.hamp.vid.MainActivity
 import com.hamp.vid.data.network.AndroidNetworkPolicy
+import com.hamp.vid.domain.DownloadsHubLogic
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import java.io.FileOutputStream
 import java.util.Locale
@@ -177,11 +179,13 @@ class NativeDownloadService : JobService() {
                             } else {
                                 (computed.progress * 100f).toInt().coerceIn(0, 100)
                             }
-                            val text = if (pct != null) {
-                                "$pct% downloaded"
-                            } else {
-                                "${formatBytesCompact(computed.bytes)} downloaded"
-                            }
+                            val metricsSnap = downloads.metrics.snapshot(id)
+                            val text = DownloadsHubLogic.formatNotificationProgress(
+                                percent = pct,
+                                bytesDownloaded = computed.bytes,
+                                speedBytesPerSec = metricsSnap?.speedBytesPerSec ?: 0L,
+                                etaSeconds = metricsSnap?.etaSeconds
+                            )
                             return pct to text
                         }
 
@@ -353,6 +357,7 @@ class NativeDownloadService : JobService() {
                         }
                         downloads.metrics.setPhase(id, "validating")
                         downloads.notifyChanged()
+                        notify(params, current, "Validating file", ongoing = true, work = work, indeterminate = true, actionMode = NotificationActionMode.ACTIVE)
                         MediaValidation.check(
                             publish,
                             data.optJSONObject("catalogue")?.optString("format") == "audio",
@@ -593,7 +598,12 @@ class NativeDownloadService : JobService() {
         actionMode: NotificationActionMode = if (ongoing) NotificationActionMode.ACTIVE else NotificationActionMode.NONE
     ): Notification? {
         ensureNotificationChannels()
-        val open = packageManager.getLaunchIntentForPackage(packageName) ?: return null
+        val open = Intent(this, MainActivity::class.java).apply {
+            action = Intent.ACTION_MAIN
+            addCategory(Intent.CATEGORY_LAUNCHER)
+            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            putExtra(EXTRA_OPEN_LIBRARY_TAB, "offline")
+        }
         val intent = PendingIntent.getActivity(
             this,
             row.id,
@@ -722,6 +732,7 @@ class NativeDownloadService : JobService() {
         const val ACTION_PAUSE = "com.hamp.vid.DOWNLOAD_PAUSE"
         const val ACTION_CANCEL = "com.hamp.vid.DOWNLOAD_CANCEL"
         const val ACTION_RETRY = "com.hamp.vid.DOWNLOAD_RETRY"
+        const val EXTRA_OPEN_LIBRARY_TAB = "com.hamp.vid.OPEN_LIBRARY_TAB"
         private const val PROGRESS_NOTIFY_INTERVAL_MS = 850L
 
         private val WEB_CLIENT_TAGS = setOf("WEB", "MWEB", "WEB_EMBEDDED_PLAYER", "WEB_REMIX", "TVHTML5", "TVHTML5_SIMPLY_EMBEDDED_PLAYER")

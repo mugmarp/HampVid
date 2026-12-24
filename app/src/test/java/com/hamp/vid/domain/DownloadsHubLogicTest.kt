@@ -190,5 +190,18 @@ class DownloadsHubLogicTest {
         assertEquals("Calculating…", DownloadsHubLogic.formatStorageUsed(null))
         assertEquals("42.5 MB used", DownloadsHubLogic.formatStorageUsed(42.5))
         assertEquals("1.50 GB used", DownloadsHubLogic.formatStorageUsed(1536.0))
+
+        assertEquals(
+            "42% downloaded",
+            DownloadsHubLogic.formatNotificationProgress(42, 0L, 0L, null)
+        )
+        assertEquals(
+            "42% · 2.0 MB/s · 18s left",
+            DownloadsHubLogic.formatNotificationProgress(42, 10L * 1024L * 1024L, 2L * 1024L * 1024L, 18L)
+        )
+        assertEquals(
+            "5.0 MB · 1.0 MB/s",
+            DownloadsHubLogic.formatNotificationProgress(null, 5L * 1024L * 1024L, 1L * 1024L * 1024L, 12L)
+        )
     }
 }
