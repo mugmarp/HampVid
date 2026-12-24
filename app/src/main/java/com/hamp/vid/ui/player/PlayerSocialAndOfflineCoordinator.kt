@@ -207,18 +207,16 @@ internal class PlayerSocialAndOfflineCoordinator(
         scope.launch {
             val wasLiked = libraryRepository.isVideoLiked(targetId)
             val wasDisliked = libraryRepository.isVideoDisliked(targetId)
-            if (!wasLiked && wasDisliked) {
-                libraryRepository.setDisliked(targetId, disliked = false)
-            }
             libraryRepository.toggleLike(targetId, meta, currentlyLiked = wasLiked)
             if (youTubeSyncRepository.authManager.state.value.hasYouTubeScope) {
                 val rating = if (wasLiked) "none" else "like"
                 youTubeSyncRepository.rateVideoWithSync(targetId, rating)
                     .onSuccess { msg -> uiState.update { it.copy(feedbackMessage = msg) } }
                     .onFailure { err ->
-                        libraryRepository.toggleLike(targetId, meta, currentlyLiked = !wasLiked)
                         if (wasDisliked) {
-                            libraryRepository.setDisliked(targetId, disliked = true)
+                            libraryRepository.setDisliked(targetId, disliked = true, meta = meta)
+                        } else {
+                            libraryRepository.toggleLike(targetId, meta, currentlyLiked = !wasLiked)
                         }
                         uiState.update {
                             it.copy(feedbackMessage = err.message ?: "YouTube rating sync failed.")
@@ -235,18 +233,16 @@ internal class PlayerSocialAndOfflineCoordinator(
         scope.launch {
             val wasDisliked = libraryRepository.isVideoDisliked(targetId)
             val wasLiked = libraryRepository.isVideoLiked(targetId)
-            libraryRepository.setDisliked(targetId, disliked = !wasDisliked)
-            if (!wasDisliked && wasLiked) {
-                libraryRepository.toggleLike(targetId, meta, currentlyLiked = true)
-            }
+            libraryRepository.setDisliked(targetId, disliked = !wasDisliked, meta = meta)
             if (youTubeSyncRepository.authManager.state.value.hasYouTubeScope) {
                 val rating = if (wasDisliked) "none" else "dislike"
                 youTubeSyncRepository.rateVideoWithSync(targetId, rating)
                     .onSuccess { msg -> uiState.update { it.copy(feedbackMessage = msg) } }
                     .onFailure { err ->
-                        libraryRepository.setDisliked(targetId, disliked = wasDisliked)
                         if (!wasDisliked && wasLiked) {
                             libraryRepository.toggleLike(targetId, meta, currentlyLiked = false)
+                        } else {
+                            libraryRepository.setDisliked(targetId, disliked = wasDisliked, meta = meta)
                         }
                         uiState.update {
                             it.copy(feedbackMessage = err.message ?: "YouTube rating sync failed.")

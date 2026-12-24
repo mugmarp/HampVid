@@ -111,6 +111,7 @@ internal class DownloadStore(context: Context) : SQLiteOpenHelper(context, "hamp
     @Synchronized
     private fun query(selection: String? = null, args: Array<String>? = null): List<DownloadRow> {
         val result = mutableListOf<DownloadRow>()
+        val corruptRows = mutableListOf<Pair<Int, String>>()
         readableDatabase.query("jobs", null, selection, args, null, null, "id DESC").use { c ->
             while (c.moveToNext()) {
                 fun text(key: String): String = c.getString(c.getColumnIndexOrThrow(key))
@@ -119,16 +120,23 @@ internal class DownloadStore(context: Context) : SQLiteOpenHelper(context, "hamp
                     return if (c.isNull(idx)) null else c.getString(idx)
                 }
                 fun number(key: String): Long = c.getLong(c.getColumnIndexOrThrow(key))
+                val rowId = number("id").toInt()
+                val rowName = text("name")
                 val parsedData = try {
-                    JSONObject(text("data"))
+                    JSONObject(text("data")).also { obj ->
+                        if (obj.optString("videoId").isBlank()) {
+                            throw org.json.JSONException("Missing videoId in download metadata")
+                        }
+                    }
                 } catch (e: org.json.JSONException) {
-                    android.util.Log.w("DownloadStore", "Skipping corrupt download row id=${number("id")}", e)
+                    android.util.Log.w("DownloadStore", "Removing corrupt download row id=$rowId", e)
+                    corruptRows.add(rowId to rowName)
                     continue
                 }
                 result.add(
                     DownloadRow(
-                        id = number("id").toInt(),
-                        name = text("name"),
+                        id = rowId,
+                        name = rowName,
                         data = parsedData,
                         status = text("status"),
                         checkpoint = TransferCheckpoint(
@@ -152,7 +160,32 @@ internal class DownloadStore(context: Context) : SQLiteOpenHelper(context, "hamp
                 )
             }
         }
+        if (corruptRows.isNotEmpty()) {
+            cleanupCorruptRows(corruptRows)
+        }
         return result
+    }
+
+    private fun cleanupCorruptRows(corruptRows: List<Pair<Int, String>>) {
+        val canonicalRoot = runCatching { root.canonicalFile }.getOrNull()
+        for ((id, name) in corruptRows) {
+            runCatching { writableDatabase.delete("jobs", "id=?", arrayOf(id.toString())) }
+            runCatching {
+                val candidates = listOf(
+                    File(root, ".job-$id.part"),
+                    File(root, ".job-$id.audio.part"),
+                    File(root, ".job-$id.processed.part"),
+                    File(root, "job-$id-$name")
+                )
+                for (file in candidates) {
+                    val safeToDelete = canonicalRoot != null &&
+                        file.canonicalFile.parentFile == canonicalRoot
+                    if (safeToDelete && file.exists()) {
+                        file.delete()
+                    }
+                }
+            }
+        }
     }
 
     fun rows(): List<DownloadRow> = query()

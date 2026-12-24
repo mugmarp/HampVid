@@ -23,7 +23,6 @@ import java.io.FileOutputStream
 import java.util.Locale
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
-import java.util.concurrent.locks.ReentrantLock
 
 class NativeDownloadService : JobService() {
     private val main = Handler(Looper.getMainLooper())
@@ -80,7 +79,7 @@ class NativeDownloadService : JobService() {
                             AndroidNetworkPolicy.currentProfile(applicationContext)
                         }.getOrNull()
                         if (profile?.isOffline == true) {
-                            downloads.lock(latestRow.name).withLockValue {
+                            downloads.withItemLock(latestRow.name) {
                                 if (!work.stopped.get()) {
                                     downloads.store.state(id, "waiting-network", "Waiting for network…")
                                 }
@@ -93,7 +92,7 @@ class NativeDownloadService : JobService() {
                         val isMetered = profile?.isMetered ?: false
                         when (downloads.tryAcquireTransferSlot(id, isMetered)) {
                             DownloadGateDecision.WAIT_UNMETERED -> {
-                                downloads.lock(latestRow.name).withLockValue {
+                                downloads.withItemLock(latestRow.name) {
                                     if (!work.stopped.get()) {
                                         downloads.store.state(id, "waiting-network", "Waiting for Wi-Fi…")
                                     }
@@ -104,7 +103,7 @@ class NativeDownloadService : JobService() {
                                 break
                             }
                             DownloadGateDecision.WAIT_SLOT -> {
-                                downloads.lock(latestRow.name).withLockValue {
+                                downloads.withItemLock(latestRow.name) {
                                     if (!work.stopped.get()) {
                                         downloads.store.update(
                                             id,
@@ -122,7 +121,7 @@ class NativeDownloadService : JobService() {
                             }
                             DownloadGateDecision.ALLOW -> Unit
                         }
-                        val current = downloads.lock(latestRow.name).withLockValue {
+                        val current = downloads.withItemLock(latestRow.name) {
                             val snapshot = requireNotNull(downloads.store.row(id))
                             if (work.stopped.get() || snapshot.status in listOf("paused", "cancelled", "completed")) {
                                 throw TransferStopped()
@@ -250,7 +249,7 @@ class NativeDownloadService : JobService() {
 
                         var publish = downloads.store.part(current)
                         if (processing == "extract-audio" || processing == "mux-av") {
-                            downloads.lock(latestRow.name).withLockValue {
+                            downloads.withItemLock(latestRow.name) {
                                 if (work.stopped.get() || !downloads.store.owns(id, current.run)) {
                                     throw TransferStopped()
                                 }
@@ -279,7 +278,7 @@ class NativeDownloadService : JobService() {
                             data.optJSONObject("catalogue")?.optString("mimeType")
                         )
                         FileOutputStream(publish, true).use { it.fd.sync() }
-                        downloads.lock(latestRow.name).withLockValue {
+                        downloads.withItemLock(latestRow.name) {
                             if (work.stopped.get() || !downloads.store.owns(id, current.run)) {
                                 throw TransferStopped()
                             }
@@ -307,7 +306,7 @@ class NativeDownloadService : JobService() {
                         val clientPart = clientTag?.let { ", client $it" }.orEmpty()
                         val detailMsg = "Media link refused or expired (HTTP ${error.status}, $activeStageLabel$clientPart). Tap Retry to refresh."
                         Log.w("HampVidDownload", "job=$id source required status=${error.status} stage=$activeStageLabel client=${clientTag ?: "unknown"}")
-                        downloads.lock(latestRow.name).withLockValue {
+                        downloads.withItemLock(latestRow.name) {
                             if (!work.stopped.get() && downloads.store.owns(id, runToken)) {
                                 downloads.store.state(id, "needs-source", detailMsg)
                                 downloads.notifyChanged()
@@ -323,7 +322,7 @@ class NativeDownloadService : JobService() {
                             }
                         }
                     } catch (error: NetworkFailure) {
-                        downloads.lock(latestRow.name).withLockValue {
+                        downloads.withItemLock(latestRow.name) {
                             if (!work.stopped.get() && downloads.store.owns(id, runToken)) {
                                 val latest = downloads.store.row(id)
                                 val madeProgress = latest != null &&
@@ -371,7 +370,7 @@ class NativeDownloadService : JobService() {
                             }
                         }
                     } catch (_: Exception) {
-                        downloads.lock(latestRow.name).withLockValue {
+                        downloads.withItemLock(latestRow.name) {
                             if (!work.stopped.get() && downloads.store.owns(id, runToken)) {
                                 downloads.store.state(id, "failed", "Storage or media validation failed. Tap Retry.")
                                 downloads.notifyChanged()
@@ -424,8 +423,8 @@ class NativeDownloadService : JobService() {
     override fun onStopJob(params: JobParameters): Boolean {
         val id = params.jobId - 710000
         val row = downloads.store.row(id) ?: return false
-        return downloads.lock(row.name).withLockValue {
-            val current = downloads.store.row(id) ?: return@withLockValue false
+        return downloads.withItemLock(row.name) {
+            val current = downloads.store.row(id) ?: return@withItemLock false
             val work = downloads.running[id]
             val userStopped = Build.VERSION.SDK_INT >= 31 && params.stopReason == JobParameters.STOP_REASON_USER
             val resume = !userStopped && current.status !in listOf(
@@ -610,7 +609,7 @@ class NativeDownloadService : JobService() {
         actionMode: NotificationActionMode = if (ongoing) NotificationActionMode.ACTIVE else NotificationActionMode.NONE
     ) {
         // Verify latest DB ownership on the calling background worker thread (never on the main thread).
-        val latest = downloads.lock(row.name).withLockValue {
+        val latest = downloads.withItemLock(row.name) {
             downloads.store.row(row.id)
         } ?: return
         if (ongoing && latest.status !in NativeDownloads.ACTIVE_STATUSES) return
@@ -728,11 +727,3 @@ class DownloadControlReceiver : BroadcastReceiver() {
     }
 }
 
-private inline fun <T> ReentrantLock.withLockValue(block: () -> T): T {
-    lock()
-    return try {
-        block()
-    } finally {
-        unlock()
-    }
-}

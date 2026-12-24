@@ -50,8 +50,13 @@ class NativeDownloads private constructor(private val context: Context) {
 
     @Volatile
     private var clearing = false
+    private class RefCountedLock {
+        val mutex = ReentrantLock()
+        var waiters = 0
+    }
+
     private val missingSince = ConcurrentHashMap<Int, Long>()
-    private val locks = ConcurrentHashMap<String, ReentrantLock>()
+    private val lockTable = HashMap<String, RefCountedLock>()
     private val recovering = ConcurrentHashMap.newKeySet<Int>()
     private val cancelledJobIds = ConcurrentHashMap.newKeySet<Int>()
     private val activeTransferSlots = ConcurrentHashMap.newKeySet<Int>()
@@ -111,9 +116,9 @@ class NativeDownloads private constructor(private val context: Context) {
         val next = store.rows()
             .asReversed()
             .firstOrNull { it.status == "queued" && running[it.id] == null } ?: return
-        lock(next.name).withLock {
-            val current = store.row(next.id) ?: return@withLock
-            if (current.status != "queued" || running[current.id] != null) return@withLock
+        withItemLock(next.name) {
+            val current = store.row(next.id) ?: return@withItemLock
+            if (current.status != "queued" || running[current.id] != null) return@withItemLock
             store.update(
                 current.id,
                 ContentValues().apply { put("nextRetry", 0L) }
@@ -136,7 +141,23 @@ class NativeDownloads private constructor(private val context: Context) {
 
     internal fun isCancelled(id: Int): Boolean = cancelledJobIds.contains(id)
 
-    internal fun lock(name: String) = locks.getOrPut(name) { ReentrantLock() }
+    internal fun <T> withItemLock(name: String, block: () -> T): T {
+        val entry = synchronized(lockTable) {
+            lockTable.getOrPut(name) { RefCountedLock() }.also { it.waiters++ }
+        }
+        entry.mutex.lock()
+        try {
+            return block()
+        } finally {
+            entry.mutex.unlock()
+            synchronized(lockTable) {
+                entry.waiters--
+                if (entry.waiters == 0 && lockTable[name] === entry) {
+                    lockTable.remove(name)
+                }
+            }
+        }
+    }
 
     private fun scheduler(): JobScheduler {
         val base = context.getSystemService(JobScheduler::class.java)
@@ -230,12 +251,12 @@ class NativeDownloads private constructor(private val context: Context) {
 
     internal fun requeue(id: Int, expectedRun: String?): Boolean {
         val row = store.row(id) ?: return false
-        return lock(row.name).withLock {
-            val current = store.row(id) ?: return@withLock false
+        return withItemLock(row.name) {
+            val current = store.row(id) ?: return@withItemLock false
             if (clearing || running[id] != null || current.run != expectedRun ||
                 current.status !in listOf("queued", "waiting-network", "retrying")
             ) {
-                return@withLock false
+                return@withItemLock false
             }
             schedule(current, userInitiated = false).also {
                 notifyChanged()
@@ -250,7 +271,7 @@ class NativeDownloads private constructor(private val context: Context) {
             check(!clearing && store.epoch() == epoch) {
                 "Local download data changed. Retry the download."
             }
-            lock(name).withLock {
+            withItemLock(name) {
                 val old = store.byName(name)
                 if (old != null) {
                     check(old.status in listOf("completed", "failed", "cancelled")) {
@@ -284,7 +305,7 @@ class NativeDownloads private constructor(private val context: Context) {
                 store.advanceEpoch()
                 store.rows().also { items ->
                     items.forEach { row ->
-                        lock(row.name).withLock {
+                        withItemLock(row.name) {
                             cancelledJobIds.add(row.id)
                             store.state(row.id, "cancelled")
                             running[row.id]?.stop()
@@ -296,7 +317,7 @@ class NativeDownloads private constructor(private val context: Context) {
             notifyChanged()
             rows.forEach { row ->
                 awaitStopped(row.id)
-                lock(row.name).withLock {
+                withItemLock(row.name) {
                     cleanup(row)
                     store.remove(row.id)
                 }
@@ -304,21 +325,9 @@ class NativeDownloads private constructor(private val context: Context) {
                 missingSince.remove(row.id)
                 dismissStoppedNotification(row.id)
             }
-            pruneInactiveLocks()
             notifyChanged()
         } finally {
             if (acquired) operations.withLock { clearing = false }
-        }
-    }
-
-    private fun pruneInactiveLocks() {
-        val activeNames = runCatching { store.rows().mapTo(HashSet()) { it.name } }.getOrNull() ?: return
-        val iter = locks.entries.iterator()
-        while (iter.hasNext()) {
-            val (name, lock) = iter.next()
-            if (name !in activeNames && !lock.isLocked && !lock.hasQueuedThreads()) {
-                locks.remove(name, lock)
-            }
         }
     }
 
@@ -330,7 +339,7 @@ class NativeDownloads private constructor(private val context: Context) {
 
     internal fun requestPause(id: Int) {
         val row = store.row(id) ?: return
-        lock(row.name).withLock {
+        withItemLock(row.name) {
             if (store.row(id)?.status !in listOf("completed", "cancelled")) {
                 store.state(id, "paused")
             }
@@ -360,7 +369,7 @@ class NativeDownloads private constructor(private val context: Context) {
             if (running[id] == null) dismiss()
             return
         }
-        lock(row.name).withLock {
+        withItemLock(row.name) {
             val latest = store.row(id)
             if (running[id] == null && (latest == null || latest.status in listOf("paused", "cancelled", "queued", "waiting-network"))) {
                 dismiss()
@@ -380,9 +389,9 @@ class NativeDownloads private constructor(private val context: Context) {
         val meteredNow = profile?.isMetered ?: false
         val offlineNow = profile?.isOffline ?: false
         store.rows().forEach { row ->
-            lock(row.name).withLock {
-                val current = store.row(row.id) ?: return@withLock
-                if (current.status !in ACTIVE_STATUSES) return@withLock
+            withItemLock(row.name) {
+                val current = store.row(row.id) ?: return@withItemLock
+                if (current.status !in ACTIVE_STATUSES) return@withItemLock
                 val activeTransfer = running[row.id]
                 if (!allowMobile && !offlineNow && meteredNow && activeTransfer != null) {
                     val expectedRun = current.run
@@ -411,7 +420,7 @@ class NativeDownloads private constructor(private val context: Context) {
     fun resume(id: Int): String {
         val row = requireNotNull(store.row(id)) { "Download no longer exists." }
         awaitStopped(id)
-        return lock(row.name).withLock {
+        return withItemLock(row.name) {
             val current = requireNotNull(store.row(id))
             check(current.status in listOf("paused", "failed", "needs-source", "waiting-network")) {
                 "This download cannot be resumed."
@@ -437,9 +446,9 @@ class NativeDownloads private constructor(private val context: Context) {
         store.rows().forEach { row ->
             if (row.status !in listOf("paused", "failed", "needs-source", "waiting-network")) return@forEach
             if (running[row.id] != null) return@forEach
-            lock(row.name).withLock {
-                val current = store.row(row.id) ?: return@withLock
-                if (current.status !in listOf("paused", "failed", "needs-source", "waiting-network")) return@withLock
+            withItemLock(row.name) {
+                val current = store.row(row.id) ?: return@withItemLock
+                if (current.status !in listOf("paused", "failed", "needs-source", "waiting-network")) return@withItemLock
                 if (current.status in listOf("failed", "needs-source")) {
                     store.state(row.id, "needs-source")
                     needsSource.add(store.snapshot(requireNotNull(store.row(row.id))))
@@ -457,7 +466,7 @@ class NativeDownloads private constructor(private val context: Context) {
     fun replaceSource(id: Int, source: Map<String, Any?>, userInitiated: Boolean = true) {
         val old = requireNotNull(store.row(id))
         awaitStopped(id)
-        lock(old.name).withLock {
+        withItemLock(old.name) {
             val current = requireNotNull(store.row(id))
             check(current.status in listOf("needs-source", "failed")) {
                 "The transfer no longer needs a replacement source."
@@ -499,7 +508,7 @@ class NativeDownloads private constructor(private val context: Context) {
 
     fun remove(name: String) {
         val row = store.byName(name) ?: return
-        lock(name).withLock {
+        withItemLock(name) {
             cancelledJobIds.add(row.id)
             store.state(row.id, "cancelled")
             running[row.id]?.stop()
@@ -507,13 +516,12 @@ class NativeDownloads private constructor(private val context: Context) {
         }
         notifyChanged()
         awaitStopped(row.id)
-        lock(name).withLock {
+        withItemLock(name) {
             cleanup(row)
             store.remove(row.id)
         }
         cancelledJobIds.remove(row.id)
         missingSince.remove(row.id)
-        pruneInactiveLocks()
         dismissStoppedNotification(row.id)
         notifyChanged()
     }
@@ -548,10 +556,10 @@ class NativeDownloads private constructor(private val context: Context) {
         if (!PublicationRecovery.eligible(row.status, row.outputSize)) return false
         if (!recovering.add(id)) return true
         try {
-            val claimed = lock(row.name).withLock {
-                val current = store.row(id) ?: return@withLock null
+            val claimed = withItemLock(row.name) {
+                val current = store.row(id) ?: return@withItemLock null
                 if (!active() || !PublicationRecovery.eligible(current.status, current.outputSize) || !store.output(current).exists()) {
-                    return@withLock null
+                    return@withItemLock null
                 }
                 store.claimPublication(id)
             } ?: return false
@@ -568,7 +576,7 @@ class NativeDownloads private constructor(private val context: Context) {
                     )
                 },
                 complete = {
-                    lock(row.name).withLock {
+                    withItemLock(row.name) {
                         if (active() && store.owns(id, claimed.run)) {
                             store.complete(id)
                             notifyChanged()
@@ -576,7 +584,7 @@ class NativeDownloads private constructor(private val context: Context) {
                     }
                 },
                 fail = {
-                    lock(row.name).withLock {
+                    withItemLock(row.name) {
                         if (active() && store.owns(id, claimed.run)) {
                             store.state(id, "failed", "Recovered media is invalid. Tap Retry to download it again.")
                             notifyChanged()
@@ -608,12 +616,12 @@ class NativeDownloads private constructor(private val context: Context) {
             return@mapNotNull store.snapshot(row)
         }
 
-        lock(row.name).withLock {
-            var current = store.row(row.id) ?: return@withLock null
+        withItemLock(row.name) {
+            var current = store.row(row.id) ?: return@withItemLock null
             if (current.status == "cancelled" && running[current.id] == null) {
                 cleanup(current)
                 store.remove(current.id)
-                return@withLock null
+                return@withItemLock null
             }
             if (current.status == "completed" && (!store.output(current).isFile || store.output(current).length() != current.outputSize)) {
                 val message = "The offline file is missing or changed. Retry to repair it."

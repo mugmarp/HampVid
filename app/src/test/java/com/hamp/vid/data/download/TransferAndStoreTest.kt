@@ -586,4 +586,35 @@ class TransferAndStoreTest {
             edgeThread.join(1000)
         }
     }
+
+    @Test
+    fun `DownloadStore removes corrupt row and orphaned file so same name can be re-inserted`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val store = DownloadStore(context)
+        try {
+            val badName = "corrupt_reinsert_test.mp4"
+            val values = ContentValues().apply {
+                put("name", badName)
+                put("data", "{not-valid-json")
+                put("status", "queued")
+            }
+            val badId = store.writableDatabase.insertOrThrow("jobs", null, values).toInt()
+            val orphanPart = File(store.root, ".job-$badId.part").apply { writeText("partial") }
+            assertTrue(orphanPart.exists())
+
+            assertNull(store.byName(badName))
+            assertFalse(orphanPart.exists())
+
+            val validMeta = JSONObject().apply {
+                put("videoId", "validVid1234")
+                put("fileName", badName)
+                put("uri", "https://cdn.example.com/ok.mp4")
+            }
+            val reinserted = store.insert(badName, validMeta)
+            assertEquals(badName, reinserted.name)
+            store.remove(reinserted.id)
+        } finally {
+            store.close()
+        }
+    }
 }

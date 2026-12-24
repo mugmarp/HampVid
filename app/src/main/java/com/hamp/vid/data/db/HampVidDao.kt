@@ -383,9 +383,27 @@ interface HampVidDao {
         }
 
         val existingLikes = getLikesOnce().associateBy { it.videoId }
+        val existingDislikes = getDislikesOnce().associateBy { it.videoId }
+        val backupLikesById = payload.likes.associateBy { it.videoId }
+        val backupDislikesById = payload.dislikes.associateBy { it.videoId }
+
         for (like in payload.likes) {
             val safeThumb = LocalBackupCodec.sanitizeHttpsUrl(like.thumbnail)
+            if (like.title.isNotBlank()) {
+                catalogEntries.add(VideoCatalogEntity(like.videoId, like.title, like.channel, safeThumb, like.timestampMs))
+            }
+            val conflictingBackupDislike = backupDislikesById[like.videoId]
+            if (conflictingBackupDislike != null && conflictingBackupDislike.timestampMs > like.timestampMs) {
+                continue
+            }
             if (like.videoId !in existingLikes) {
+                val prevDislike = existingDislikes[like.videoId]
+                if (prevDislike != null && prevDislike.dislikedAt > like.timestampMs) {
+                    continue
+                }
+                if (prevDislike != null) {
+                    deleteDislike(like.videoId)
+                }
                 upsertLike(
                     LikedVideoEntity(
                         videoId = like.videoId,
@@ -397,14 +415,21 @@ interface HampVidDao {
                 )
                 likesMerged++
             }
-            if (like.title.isNotBlank()) {
-                catalogEntries.add(VideoCatalogEntity(like.videoId, like.title, like.channel, safeThumb, like.timestampMs))
-            }
         }
 
-        val existingDislikes = getDislikesOnce().associateBy { it.videoId }
         for (dislike in payload.dislikes) {
+            val conflictingBackupLike = backupLikesById[dislike.videoId]
+            if (conflictingBackupLike != null && conflictingBackupLike.timestampMs >= dislike.timestampMs) {
+                continue
+            }
             if (dislike.videoId !in existingDislikes) {
+                val prevLike = existingLikes[dislike.videoId]
+                if (prevLike != null && prevLike.likedAt >= dislike.timestampMs) {
+                    continue
+                }
+                if (prevLike != null) {
+                    deleteLike(dislike.videoId)
+                }
                 upsertDislike(
                     DislikedVideoEntity(
                         videoId = dislike.videoId,

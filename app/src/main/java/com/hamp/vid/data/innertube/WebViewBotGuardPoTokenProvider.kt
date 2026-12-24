@@ -16,6 +16,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
@@ -45,8 +46,12 @@ class WebViewBotGuardPoTokenProvider(
     private val appContext = context.applicationContext
     private val cleanupScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val sessionMutex = Mutex()
+    private val closeLock = Any()
     private val reqSeq = AtomicLong(1L)
     private val pending = ConcurrentHashMap<String, CompletableDeferred<String>>()
+
+    @Volatile
+    private var closed = false
 
     @Volatile
     private var cachedSession: WarmWebViewSession? = null
@@ -99,19 +104,31 @@ class WebViewBotGuardPoTokenProvider(
     override fun lastErrorMessage(): String? = lastError
 
     override fun invalidateSession() {
-        val toDestroy = cachedSession?.webView
-        cachedSession = null
+        val toDestroy: WebView?
+        val isClosed: Boolean
+        synchronized(closeLock) {
+            toDestroy = cachedSession?.webView
+            cachedSession = null
+            isClosed = closed
+        }
         lastFailureAt = 0L
         lastError = null
         cancelAllPending()
-        if (toDestroy != null) {
+        if (toDestroy != null && !isClosed) {
             cleanupScope.launch { destroyWebViewSafely(toDestroy, rendererGone = false) }
         }
     }
 
     fun close() {
-        val toDestroy = cachedSession?.webView
-        cachedSession = null
+        val toDestroy: WebView?
+        val alreadyClosed: Boolean
+        synchronized(closeLock) {
+            alreadyClosed = closed
+            closed = true
+            toDestroy = cachedSession?.webView
+            cachedSession = null
+        }
+        if (alreadyClosed) return
         cancelAllPending()
         if (toDestroy != null) {
             cleanupScope.launch { destroyWebViewSafely(toDestroy, rendererGone = false) }
@@ -127,11 +144,13 @@ class WebViewBotGuardPoTokenProvider(
         apiKey: String?,
         region: String
     ): PoTokenBundle? {
+        if (closed) return null
         if (shouldSkipForEnvironment(currentDeviceFingerprint())) {
             lastError = "Skipped headless WebView on virtual/emulator environment."
             return null
         }
         return sessionMutex.withLock {
+            if (closed) return@withLock null
             val now = System.currentTimeMillis()
             val existing = cachedSession?.takeIf { it.isValid(visitorData, now) }
             if (existing != null) {
@@ -150,22 +169,45 @@ class WebViewBotGuardPoTokenProvider(
                         source = "botguard-webview-cached"
                     )
                 }
-                val old = existing.webView
-                cachedSession = null
-                withContext(Dispatchers.Main.immediate) { destroyWebViewSafely(old) }
+                val old = synchronized(closeLock) {
+                    if (cachedSession === existing) {
+                        cachedSession = null
+                        existing.webView
+                    } else {
+                        null
+                    }
+                }
+                if (old != null) {
+                    withContext(NonCancellable + Dispatchers.Main.immediate) { destroyWebViewSafely(old) }
+                }
             }
 
-            if (shouldSkipForCooldown(now, lastFailureAt, rendererCrashUntilMs)) {
+            if (closed || shouldSkipForCooldown(now, lastFailureAt, rendererCrashUntilMs)) {
                 return@withLock null
             }
 
             return@withLock runCatching {
                 val language = InnerTubeConstants.defaultLanguage()
                 val created = createWarmSession(visitorData, apiKey, region, language)
-                cachedSession?.webView?.let { old ->
-                    withContext(Dispatchers.Main.immediate) { destroyWebViewSafely(old) }
+                var oldToDestroy: WebView? = null
+                val shouldAbort = synchronized(closeLock) {
+                    if (closed) {
+                        true
+                    } else {
+                        oldToDestroy = cachedSession?.webView
+                        cachedSession = created
+                        false
+                    }
                 }
-                cachedSession = created
+                if (shouldAbort) {
+                    withContext(NonCancellable + Dispatchers.Main.immediate) {
+                        destroyWebViewSafely(created.webView)
+                    }
+                    return@runCatching null
+                }
+                oldToDestroy?.let { old ->
+                    withContext(NonCancellable + Dispatchers.Main.immediate) { destroyWebViewSafely(old) }
+                }
                 val playerToken = if (!videoId.isNullOrBlank() && created.hasMinter) {
                     mintBoundToken(created.webView, videoId) ?: created.streamingPoToken ?: created.fallbackToken
                 } else {
@@ -258,7 +300,7 @@ class WebViewBotGuardPoTokenProvider(
                 streamingPoToken = streamingPoToken
             )
         } catch (err: Throwable) {
-            withContext(Dispatchers.Main.immediate) { destroyWebViewSafely(webView) }
+            withContext(NonCancellable + Dispatchers.Main.immediate) { destroyWebViewSafely(webView) }
             throw err
         }
     }
@@ -320,8 +362,10 @@ class WebViewBotGuardPoTokenProvider(
                     lastError = reason
                     lastFailureAt = System.currentTimeMillis()
                     rendererCrashUntilMs = lastFailureAt + RENDERER_CRASH_COOLDOWN_MS
-                    if (cachedSession?.webView === view) {
-                        cachedSession = null
+                    synchronized(closeLock) {
+                        if (cachedSession?.webView === view) {
+                            cachedSession = null
+                        }
                     }
                     val err = IllegalStateException(reason)
                     loaded.completeExceptionally(err)
@@ -344,7 +388,7 @@ class WebViewBotGuardPoTokenProvider(
         try {
             withTimeout(PAGE_LOAD_TIMEOUT_MS) { loaded.await() }
         } catch (err: Exception) {
-            withContext(Dispatchers.Main.immediate) { destroyWebViewSafely(webView) }
+            withContext(NonCancellable + Dispatchers.Main.immediate) { destroyWebViewSafely(webView) }
             throw err
         }
         return webView

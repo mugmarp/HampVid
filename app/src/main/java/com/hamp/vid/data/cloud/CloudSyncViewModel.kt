@@ -140,7 +140,9 @@ class CloudSyncViewModel(
                 playlists = snapshot.playlists,
                 subscriptions = snapshot.subscriptions,
                 catalog = snapshot.catalog,
-                dislikedIds = snapshot.dislikedIds
+                dislikedIds = snapshot.dislikedIds,
+                likedAtById = snapshot.likedAtById,
+                dislikedAtById = snapshot.dislikedAtById
             )
         }
     }

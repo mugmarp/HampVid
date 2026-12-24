@@ -16,11 +16,16 @@ import com.hamp.vid.data.db.PlaylistEntity
 import com.hamp.vid.data.db.PlaylistModel
 import com.hamp.vid.data.db.SubscriptionEntity
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.tasks.await
 
 class FirestoreLibraryRepository(
@@ -279,7 +284,7 @@ class FirestoreLibraryRepository(
                     val existingTitle = existing.getString("title").orEmpty()
                     val existingChannel = existing.getString("channel").orEmpty()
                     val existingThumb = existing.getString("thumbnail").orEmpty()
-                    val updatePayload = mapOf(
+                    val updatePayload = mutableMapOf<String, Any>(
                         "title" to title.ifBlank { existingTitle }.take(240),
                         "channel" to channel.ifBlank { existingChannel }.take(160),
                         "thumbnail" to thumbnail.ifBlank { existingThumb }.take(512),
@@ -287,6 +292,10 @@ class FirestoreLibraryRepository(
                         "likedAtMs" to if (liked) safeTimestampMs else 0L,
                         "updatedAt" to FieldValue.serverTimestamp()
                     )
+                    if (liked) {
+                        updatePayload["disliked"] = false
+                        updatePayload["dislikedAtMs"] = 0L
+                    }
                     tx.update(docRef, updatePayload)
                 }
             }.await()
@@ -339,7 +348,7 @@ class FirestoreLibraryRepository(
                     val existingTitle = existing.getString("title").orEmpty()
                     val existingChannel = existing.getString("channel").orEmpty()
                     val existingThumb = existing.getString("thumbnail").orEmpty()
-                    val updatePayload = mapOf(
+                    val updatePayload = mutableMapOf<String, Any>(
                         "title" to title.ifBlank { existingTitle }.take(240),
                         "channel" to channel.ifBlank { existingChannel }.take(160),
                         "thumbnail" to thumbnail.ifBlank { existingThumb }.take(512),
@@ -347,6 +356,10 @@ class FirestoreLibraryRepository(
                         "dislikedAtMs" to if (disliked) safeTimestampMs else 0L,
                         "updatedAt" to FieldValue.serverTimestamp()
                     )
+                    if (disliked) {
+                        updatePayload["liked"] = false
+                        updatePayload["likedAtMs"] = 0L
+                    }
                     tx.update(docRef, updatePayload)
                 }
             }.await()
@@ -606,18 +619,45 @@ class FirestoreLibraryRepository(
         playlists: List<PlaylistModel>,
         subscriptions: List<SubscriptionEntity>,
         catalog: Map<String, LocalVideoMetadata>,
-        dislikedIds: Set<String> = emptySet()
+        dislikedIds: Set<String> = emptySet(),
+        likedAtById: Map<String, Long> = emptyMap(),
+        dislikedAtById: Map<String, Long> = emptyMap()
     ): Result<Unit> {
         val uid = try {
             requireUserId()
         } catch (e: Exception) {
             return Result.failure(e)
         }
+        val userDoc = db.collection("users").document(uid)
+        val libraryCol = userDoc.collection("libraryItems")
+        val playlistsCol = userDoc.collection("playlists")
+        val subsCol = userDoc.collection("subscriptions")
+
+        // Fetch existing remote snapshots once so unchanged items cost 0 writes/transactions.
+        val existingLibById: Map<String, DocumentSnapshot>
+        val existingPlsById: Map<String, DocumentSnapshot>
+        val existingSubsById: Map<String, DocumentSnapshot>
+        try {
+            existingLibById = libraryCol.get().await().documents.associateBy { it.id }
+            existingPlsById = playlistsCol.get().await().documents.associateBy { it.id }
+            existingSubsById = subsCol.get().await().documents.associateBy { it.id }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.LIST, "users/$uid", auth)
+            return Result.failure(e)
+        }
+
+        val nowMs = System.currentTimeMillis()
         val historyById = history.associateBy { it.videoId }
         val orderedRecentHistoryIds = history.sortedByDescending { it.lastWatchedAt }.map { it.videoId }
         val allVideoIds = (likedIds + dislikedIds + savedIds + orderedRecentHistoryIds)
             .filter { it.isNotBlank() }
             .distinct()
+
+        val pendingCreates = mutableListOf<Pair<com.google.firebase.firestore.DocumentReference, Map<String, Any>>>()
+        val videoIdsToTransact = mutableListOf<String>()
+
         for (vid in allVideoIds) {
             val docId = FirestoreDocIds.safeDocId(vid)
             val hist = historyById[vid]
@@ -625,98 +665,348 @@ class FirestoreLibraryRepository(
             val title = hist?.title?.ifBlank { meta?.title.orEmpty() } ?: meta?.title.orEmpty()
             val channel = hist?.channel?.ifBlank { meta?.channel.orEmpty() } ?: meta?.channel.orEmpty()
             val thumbnail = hist?.thumbnail?.ifBlank { meta?.thumbnail.orEmpty() } ?: meta?.thumbnail.orEmpty()
-            val liked = vid in likedIds
-            val disliked = vid in dislikedIds
+            val rawLocalLiked = vid in likedIds
+            val rawLocalDisliked = vid in dislikedIds
+            val localLikedAt = likedAtById[vid] ?: 0L
+            val localDislikedAt = dislikedAtById[vid] ?: 0L
+            val (liked, disliked) = resolveLikeDislike(rawLocalLiked, localLikedAt, rawLocalDisliked, localDislikedAt)
             val saved = vid in savedIds
             val progress = hist?.progress?.coerceIn(0f, 1f)?.toDouble() ?: 0.0
             val watchedMs = hist?.lastWatchedAt?.coerceAtLeast(0L) ?: 0L
-            val docRef = db.collection("users").document(uid).collection("libraryItems").document(docId)
+            val existing = existingLibById[docId]
+            val docRef = libraryCol.document(docId)
+            if (existing == null) {
+                val createPayload = mutableMapOf<String, Any?>(
+                    "userId" to uid,
+                    "videoId" to docId,
+                    "title" to title.take(240),
+                    "channel" to channel.take(160),
+                    "thumbnail" to thumbnail.take(512),
+                    "liked" to liked,
+                    "disliked" to disliked,
+                    "saved" to saved,
+                    "watchProgress" to progress,
+                    "lastWatchedAtMs" to watchedMs,
+                    "likedAtMs" to if (liked) (localLikedAt.takeIf { it > 0L } ?: nowMs) else null,
+                    "dislikedAtMs" to if (disliked) (localDislikedAt.takeIf { it > 0L } ?: nowMs) else null,
+                    "savedAtMs" to if (saved) nowMs else null,
+                    "createdAt" to FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                ).filterValues { it != null }.mapValues { it.value as Any }
+                pendingCreates.add(docRef to createPayload)
+            } else {
+                val existingLiked = existing.getBoolean("liked") ?: false
+                val existingDisliked = existing.getBoolean("disliked") ?: false
+                val existingSaved = existing.getBoolean("saved") ?: false
+                val existingLikedAt = existing.getLong("likedAtMs") ?: 0L
+                val existingDislikedAt = existing.getLong("dislikedAtMs") ?: 0L
+                val existingWatchedMs = existing.getLong("lastWatchedAtMs") ?: 0L
+                val (mergedLiked, mergedDisliked) = mergeLikeDislikeFlags(
+                    existingLiked, existingLikedAt, existingDisliked, existingDislikedAt,
+                    liked, localLikedAt, disliked, localDislikedAt
+                )
+                val mergedSaved = existingSaved || saved
+                val useLocalProgress = watchedMs > existingWatchedMs
+                if (
+                    mergedLiked != existingLiked ||
+                    mergedDisliked != existingDisliked ||
+                    mergedSaved != existingSaved ||
+                    useLocalProgress
+                ) {
+                    videoIdsToTransact.add(vid)
+                }
+            }
+        }
+
+        val playlistsToUpdate = mutableListOf<PlaylistModel>()
+        for (pl in playlists) {
+            val docId = FirestoreDocIds.safeDocId(pl.id)
+            val cleanName = pl.name.trim().take(120)
+            if (cleanName.isEmpty()) continue
+            val safeSource = if (pl.source == PlaylistEntity.SOURCE_YOUTUBE) {
+                PlaylistEntity.SOURCE_YOUTUBE
+            } else {
+                PlaylistEntity.SOURCE_LOCAL
+            }
+            val safeRemoteId = pl.remoteId?.trim()?.takeIf { it.isNotEmpty() }?.take(128)
+            val safeVideoIds = pl.videoIds
+                .map { it.trim().take(64) }
+                .filter { it.isNotEmpty() }
+                .distinct()
+                .take(200)
+            val safeSyncedAt = pl.syncedAt?.coerceAtLeast(0L)
+            val existing = existingPlsById[docId]
+            if (existing == null) {
+                val createPayload = mutableMapOf<String, Any?>(
+                    "userId" to uid,
+                    "name" to cleanName,
+                    "privateOnly" to pl.isPrivate,
+                    "source" to safeSource,
+                    "remoteId" to safeRemoteId,
+                    "videoIds" to safeVideoIds,
+                    "createdAtMs" to pl.createdAt.coerceAtLeast(0L),
+                    "syncedAtMs" to safeSyncedAt,
+                    "createdAt" to FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                ).filterValues { it != null }.mapValues { it.value as Any }
+                pendingCreates.add(playlistsCol.document(docId) to createPayload)
+            } else {
+                val remoteVideoIds = (existing.get("videoIds") as? List<*>)?.mapNotNull { it as? String } ?: emptyList()
+                val changed = existing.getString("name") != cleanName ||
+                    existing.getBoolean("privateOnly") != pl.isPrivate ||
+                    existing.getString("source") != safeSource ||
+                    existing.getString("remoteId") != safeRemoteId ||
+                    remoteVideoIds != safeVideoIds ||
+                    existing.getLong("syncedAtMs") != safeSyncedAt
+                if (changed) playlistsToUpdate.add(pl)
+            }
+        }
+
+        val subsToUpdate = mutableListOf<SubscriptionEntity>()
+        for (sub in subscriptions) {
+            val docId = FirestoreDocIds.safeDocId(sub.channelId)
+            val safeChannelId = sub.channelId.trim().take(160)
+            if (safeChannelId.isEmpty()) continue
+            val safeName = sub.name.trim().ifBlank { safeChannelId }.take(160)
+            val safeThumb = sub.thumbnail.take(512)
+            val safeSource = if (sub.source == PlaylistEntity.SOURCE_YOUTUBE) {
+                PlaylistEntity.SOURCE_YOUTUBE
+            } else {
+                PlaylistEntity.SOURCE_LOCAL
+            }
+            val safeRemoteSubId = sub.remoteSubscriptionId?.trim()?.takeIf { it.isNotEmpty() }?.take(160)
+            val safeSubAt = sub.subscribedAt.coerceAtLeast(0L)
+            val existing = existingSubsById[docId]
+            if (existing == null) {
+                val createPayload = mutableMapOf<String, Any?>(
+                    "userId" to uid,
+                    "channelId" to safeChannelId,
+                    "name" to safeName,
+                    "thumbnail" to safeThumb,
+                    "source" to safeSource,
+                    "remoteSubscriptionId" to safeRemoteSubId,
+                    "localFlag" to sub.isLocal,
+                    "remoteFlag" to sub.isRemote,
+                    "subscribedAtMs" to safeSubAt,
+                    "createdAt" to FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                ).filterValues { it != null }.mapValues { it.value as Any }
+                pendingCreates.add(subsCol.document(docId) to createPayload)
+            } else {
+                val changed = existing.getString("name") != safeName ||
+                    existing.getString("thumbnail") != safeThumb ||
+                    existing.getString("source") != safeSource ||
+                    existing.getString("remoteSubscriptionId") != safeRemoteSubId ||
+                    existing.getBoolean("localFlag") != sub.isLocal ||
+                    existing.getBoolean("remoteFlag") != sub.isRemote ||
+                    existing.getLong("subscribedAtMs") != safeSubAt
+                if (changed) subsToUpdate.add(sub)
+            }
+        }
+
+        // Batch creates (works with offline queue and avoids per-item round trips).
+        for (chunk in pendingCreates.chunked(FIRESTORE_BATCH_LIMIT)) {
             try {
-                db.runTransaction { tx ->
-                    val existing = tx.get(docRef)
-                    if (!existing.exists()) {
-                        val nowMs = System.currentTimeMillis()
-                        val createPayload = mutableMapOf<String, Any?>(
-                            "userId" to uid,
-                            "videoId" to docId,
-                            "title" to title.take(240),
-                            "channel" to channel.take(160),
-                            "thumbnail" to thumbnail.take(512),
-                            "liked" to liked,
-                            "disliked" to disliked,
-                            "saved" to saved,
-                            "watchProgress" to progress,
-                            "lastWatchedAtMs" to watchedMs,
-                            "likedAtMs" to if (liked) nowMs else null,
-                            "dislikedAtMs" to if (disliked) nowMs else null,
-                            "savedAtMs" to if (saved) nowMs else null,
-                            "createdAt" to FieldValue.serverTimestamp(),
-                            "updatedAt" to FieldValue.serverTimestamp()
-                        ).filterValues { it != null }
-                        tx.set(docRef, createPayload)
-                    } else {
-                        val existingLiked = existing.getBoolean("liked") ?: false
-                        val existingDisliked = existing.getBoolean("disliked") ?: false
-                        val existingSaved = existing.getBoolean("saved") ?: false
-                        val existingWatchedMs = existing.getLong("lastWatchedAtMs") ?: 0L
-                        val mergedLiked = existingLiked || liked
-                        val mergedDisliked = existingDisliked || disliked
-                        val mergedSaved = existingSaved || saved
-                        val useLocalProgress = watchedMs > existingWatchedMs
-                        if (
-                            mergedLiked != existingLiked ||
-                            mergedDisliked != existingDisliked ||
-                            mergedSaved != existingSaved ||
-                            useLocalProgress
-                        ) {
-                            val nowMs = System.currentTimeMillis()
-                            val existingTitle = existing.getString("title").orEmpty()
-                            val existingChannel = existing.getString("channel").orEmpty()
-                            val existingThumb = existing.getString("thumbnail").orEmpty()
-                            val updatePayload = mutableMapOf<String, Any?>(
-                                "title" to title.ifBlank { existingTitle }.take(240),
-                                "channel" to channel.ifBlank { existingChannel }.take(160),
-                                "thumbnail" to thumbnail.ifBlank { existingThumb }.take(512),
-                                "updatedAt" to FieldValue.serverTimestamp()
-                            )
-                            if (mergedLiked != existingLiked) {
-                                updatePayload["liked"] = true
-                                updatePayload["likedAtMs"] = nowMs
-                            }
-                            if (mergedDisliked != existingDisliked) {
-                                updatePayload["disliked"] = true
-                                updatePayload["dislikedAtMs"] = nowMs
-                            }
-                            if (mergedSaved != existingSaved) {
-                                updatePayload["saved"] = true
-                                updatePayload["savedAtMs"] = nowMs
-                            }
-                            if (useLocalProgress) {
-                                updatePayload["watchProgress"] = progress
-                                updatePayload["lastWatchedAtMs"] = watchedMs
-                            }
-                            tx.update(docRef, updatePayload.filterValues { it != null })
-                        }
-                    }
-                }.await()
+                val batch = db.batch()
+                for ((ref, payload) in chunk) {
+                    batch.set(ref, payload)
+                }
+                batch.commit().await()
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                handleFirestoreError(e, OperationType.WRITE, docRef.path, auth)
+                handleFirestoreError(e, OperationType.WRITE, "users/$uid", auth)
                 return Result.failure(e)
             }
         }
 
-        for (pl in playlists) {
-            upsertPlaylist(pl).onFailure { return Result.failure(it) }
+        // Run transactions only for existing documents that differ, with bounded concurrency.
+        val semaphore = Semaphore(SYNC_CONCURRENCY_LIMIT)
+        val updateResults = coroutineScope {
+            val libJobs = videoIdsToTransact.map { vid ->
+                async {
+                    semaphore.withPermit {
+                        syncExistingLibraryItem(
+                            uid = uid,
+                            libraryCol = libraryCol,
+                            vid = vid,
+                            hist = historyById[vid],
+                            meta = catalog[vid],
+                            localLikedRaw = vid in likedIds,
+                            localDislikedRaw = vid in dislikedIds,
+                            localLikedAt = likedAtById[vid] ?: 0L,
+                            localDislikedAt = dislikedAtById[vid] ?: 0L,
+                            saved = vid in savedIds
+                        )
+                    }
+                }
+            }
+            val plJobs = playlistsToUpdate.map { pl ->
+                async { semaphore.withPermit { upsertPlaylist(pl) } }
+            }
+            val subJobs = subsToUpdate.map { sub ->
+                async { semaphore.withPermit { upsertSubscription(sub) } }
+            }
+            (libJobs + plJobs + subJobs).awaitAll()
         }
-        for (sub in subscriptions) {
-            upsertSubscription(sub).onFailure { return Result.failure(it) }
-        }
-        return Result.success(Unit)
+        val firstFailure = updateResults.firstOrNull { it.isFailure }
+        return firstFailure ?: Result.success(Unit)
     }
 
-    private companion object {
-        const val FIRESTORE_BATCH_LIMIT = 400
+    private suspend fun syncExistingLibraryItem(
+        uid: String,
+        libraryCol: com.google.firebase.firestore.CollectionReference,
+        vid: String,
+        hist: HistoryEntity?,
+        meta: LocalVideoMetadata?,
+        localLikedRaw: Boolean,
+        localDislikedRaw: Boolean,
+        localLikedAt: Long,
+        localDislikedAt: Long,
+        saved: Boolean
+    ): Result<Unit> {
+        val docId = FirestoreDocIds.safeDocId(vid)
+        val docRef = libraryCol.document(docId)
+        val title = hist?.title?.ifBlank { meta?.title.orEmpty() } ?: meta?.title.orEmpty()
+        val channel = hist?.channel?.ifBlank { meta?.channel.orEmpty() } ?: meta?.channel.orEmpty()
+        val thumbnail = hist?.thumbnail?.ifBlank { meta?.thumbnail.orEmpty() } ?: meta?.thumbnail.orEmpty()
+        val (liked, disliked) = resolveLikeDislike(localLikedRaw, localLikedAt, localDislikedRaw, localDislikedAt)
+        val progress = hist?.progress?.coerceIn(0f, 1f)?.toDouble() ?: 0.0
+        val watchedMs = hist?.lastWatchedAt?.coerceAtLeast(0L) ?: 0L
+        return try {
+            db.runTransaction { tx ->
+                val existing = tx.get(docRef)
+                val nowMs = System.currentTimeMillis()
+                if (!existing.exists()) {
+                    val createPayload = mutableMapOf<String, Any?>(
+                        "userId" to uid,
+                        "videoId" to docId,
+                        "title" to title.take(240),
+                        "channel" to channel.take(160),
+                        "thumbnail" to thumbnail.take(512),
+                        "liked" to liked,
+                        "disliked" to disliked,
+                        "saved" to saved,
+                        "watchProgress" to progress,
+                        "lastWatchedAtMs" to watchedMs,
+                        "likedAtMs" to if (liked) (localLikedAt.takeIf { it > 0L } ?: nowMs) else null,
+                        "dislikedAtMs" to if (disliked) (localDislikedAt.takeIf { it > 0L } ?: nowMs) else null,
+                        "savedAtMs" to if (saved) nowMs else null,
+                        "createdAt" to FieldValue.serverTimestamp(),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    ).filterValues { it != null }
+                    tx.set(docRef, createPayload)
+                } else {
+                    val existingLiked = existing.getBoolean("liked") ?: false
+                    val existingDisliked = existing.getBoolean("disliked") ?: false
+                    val existingSaved = existing.getBoolean("saved") ?: false
+                    val existingLikedAt = existing.getLong("likedAtMs") ?: 0L
+                    val existingDislikedAt = existing.getLong("dislikedAtMs") ?: 0L
+                    val existingWatchedMs = existing.getLong("lastWatchedAtMs") ?: 0L
+                    val (mergedLiked, mergedDisliked) = mergeLikeDislikeFlags(
+                        existingLiked, existingLikedAt, existingDisliked, existingDislikedAt,
+                        liked, localLikedAt, disliked, localDislikedAt
+                    )
+                    val mergedSaved = existingSaved || saved
+                    val useLocalProgress = watchedMs > existingWatchedMs
+                    if (
+                        mergedLiked != existingLiked ||
+                        mergedDisliked != existingDisliked ||
+                        mergedSaved != existingSaved ||
+                        useLocalProgress
+                    ) {
+                        val existingTitle = existing.getString("title").orEmpty()
+                        val existingChannel = existing.getString("channel").orEmpty()
+                        val existingThumb = existing.getString("thumbnail").orEmpty()
+                        val updatePayload = mutableMapOf<String, Any?>(
+                            "title" to title.ifBlank { existingTitle }.take(240),
+                            "channel" to channel.ifBlank { existingChannel }.take(160),
+                            "thumbnail" to thumbnail.ifBlank { existingThumb }.take(512),
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                        if (mergedLiked != existingLiked) {
+                            updatePayload["liked"] = mergedLiked
+                            updatePayload["likedAtMs"] = if (mergedLiked) {
+                                maxOf(existingLikedAt, localLikedAt).takeIf { it > 0L } ?: nowMs
+                            } else {
+                                0L
+                            }
+                        }
+                        if (mergedDisliked != existingDisliked) {
+                            updatePayload["disliked"] = mergedDisliked
+                            updatePayload["dislikedAtMs"] = if (mergedDisliked) {
+                                maxOf(existingDislikedAt, localDislikedAt).takeIf { it > 0L } ?: nowMs
+                            } else {
+                                0L
+                            }
+                        }
+                        if (mergedSaved != existingSaved) {
+                            updatePayload["saved"] = true
+                            updatePayload["savedAtMs"] = nowMs
+                        }
+                        if (useLocalProgress) {
+                            updatePayload["watchProgress"] = progress
+                            updatePayload["lastWatchedAtMs"] = watchedMs
+                        }
+                        tx.update(docRef, updatePayload.filterValues { it != null })
+                    }
+                }
+            }.await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, docRef.path, auth)
+            Result.failure(e)
+        }
+    }
+
+    companion object {
+        private const val FIRESTORE_BATCH_LIMIT = 400
+        private const val SYNC_CONCURRENCY_LIMIT = 5
+
+        /**
+         * Ensures a video is never simultaneously liked and disliked. When both flags are set,
+         * the more recent timestamp wins (likes break ties).
+         */
+        internal fun resolveLikeDislike(
+            liked: Boolean,
+            likedAtMs: Long,
+            disliked: Boolean,
+            dislikedAtMs: Long
+        ): Pair<Boolean, Boolean> {
+            if (!liked || !disliked) return liked to disliked
+            return if (dislikedAtMs > likedAtMs) false to true else true to false
+        }
+
+        internal fun mergeLikeDislikeFlags(
+            existingLiked: Boolean,
+            existingLikedAtMs: Long,
+            existingDisliked: Boolean,
+            existingDislikedAtMs: Long,
+            localLiked: Boolean,
+            localLikedAtMs: Long,
+            localDisliked: Boolean,
+            localDislikedAtMs: Long
+        ): Pair<Boolean, Boolean> {
+            val candidateLiked = existingLiked || localLiked
+            val candidateLikedAt = when {
+                existingLiked && localLiked -> maxOf(existingLikedAtMs, localLikedAtMs)
+                localLiked -> localLikedAtMs
+                else -> existingLikedAtMs
+            }
+            val candidateDisliked = existingDisliked || localDisliked
+            val candidateDislikedAt = when {
+                existingDisliked && localDisliked -> maxOf(existingDislikedAtMs, localDislikedAtMs)
+                localDisliked -> localDislikedAtMs
+                else -> existingDislikedAtMs
+            }
+            return resolveLikeDislike(
+                candidateLiked,
+                candidateLikedAt,
+                candidateDisliked,
+                candidateDislikedAt
+            )
+        }
     }
 }

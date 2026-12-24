@@ -80,6 +80,8 @@ class LibraryRepository(
         val catalogEntities = dao.getVideoCatalogOnce()
         val likes = likeEntities.mapTo(HashSet()) { it.videoId }
         val dislikes = dislikeEntities.mapTo(HashSet()) { it.videoId }
+        val likedAtById = likeEntities.associate { it.videoId to it.likedAt }
+        val dislikedAtById = dislikeEntities.associate { it.videoId to it.dislikedAt }
         val saves = saveEntities.mapTo(HashSet()) { it.videoId }
         val pls = dao.getPlaylistsOnce()
         val subs = dao.getAllSubscriptionsOnce()
@@ -110,7 +112,7 @@ class LibraryRepository(
                 syncedAt = pl.syncedAt
             )
         }
-        return CloudUploadSnapshot(hist, likes, saves, playlistModels, subs, catalog, dislikes)
+        return CloudUploadSnapshot(hist, likes, saves, playlistModels, subs, catalog, dislikes, likedAtById, dislikedAtById)
     }
 
     suspend fun mergeLibraryItemsFromCloud(items: List<CloudLibraryItem>) {
@@ -151,24 +153,44 @@ class LibraryRepository(
                     )
                 }
             }
-            if (item.liked && vid !in existingLikes) {
-                dao.upsertLike(
-                    LikedVideoEntity(
-                        videoId = vid,
-                        title = item.title,
-                        channel = item.channel,
-                        thumbnail = item.thumbnail,
-                        likedAt = (item.likedAtMs ?: updatedMs).coerceAtLeast(1L)
+            val cloudLikedAt = (item.likedAtMs ?: updatedMs).coerceAtLeast(1L)
+            val cloudDislikedAt = (item.dislikedAtMs ?: updatedMs).coerceAtLeast(1L)
+            val (resolvedCloudLiked, resolvedCloudDisliked) = FirestoreLibraryRepository.resolveLikeDislike(
+                liked = item.liked,
+                likedAtMs = cloudLikedAt,
+                disliked = item.disliked,
+                dislikedAtMs = cloudDislikedAt
+            )
+            if (resolvedCloudLiked && vid !in existingLikes) {
+                val localDislike = existingDislikes[vid]
+                if (localDislike == null || cloudLikedAt >= localDislike.dislikedAt) {
+                    if (localDislike != null) {
+                        dao.deleteDislike(vid)
+                    }
+                    dao.upsertLike(
+                        LikedVideoEntity(
+                            videoId = vid,
+                            title = item.title,
+                            channel = item.channel,
+                            thumbnail = item.thumbnail,
+                            likedAt = cloudLikedAt
+                        )
                     )
-                )
+                }
             }
-            if (item.disliked && vid !in existingDislikes) {
-                dao.upsertDislike(
-                    DislikedVideoEntity(
-                        videoId = vid,
-                        dislikedAt = (item.dislikedAtMs ?: updatedMs).coerceAtLeast(1L)
+            if (resolvedCloudDisliked && vid !in existingDislikes) {
+                val localLike = existingLikes[vid]
+                if (localLike == null || cloudDislikedAt > localLike.likedAt) {
+                    if (localLike != null) {
+                        dao.deleteLike(vid)
+                    }
+                    dao.upsertDislike(
+                        DislikedVideoEntity(
+                            videoId = vid,
+                            dislikedAt = cloudDislikedAt
+                        )
                     )
-                )
+                }
             }
             if (item.saved && vid !in existingSaves) {
                 dao.upsertSave(
@@ -324,6 +346,7 @@ class LibraryRepository(
             if (meta != null) {
                 dao.upsertVideoCatalog(VideoCatalogEntity(videoId, meta.title, meta.channel, meta.thumbnail, now))
             }
+            dao.deleteDislike(videoId)
             dao.upsertLike(
                 LikedVideoEntity(
                     videoId = videoId,
@@ -355,9 +378,13 @@ class LibraryRepository(
     suspend fun isVideoSaved(videoId: String): Boolean =
         dao.getSaveByVideoId(videoId) != null
 
-    suspend fun setDisliked(videoId: String, disliked: Boolean) {
+    suspend fun setDisliked(videoId: String, disliked: Boolean, meta: LocalVideoMetadata? = null) {
         val now = System.currentTimeMillis()
         if (disliked) {
+            if (meta != null) {
+                dao.upsertVideoCatalog(VideoCatalogEntity(videoId, meta.title, meta.channel, meta.thumbnail, now))
+            }
+            dao.deleteLike(videoId)
             dao.upsertDislike(DislikedVideoEntity(videoId = videoId, dislikedAt = now))
         } else {
             dao.deleteDislike(videoId)
@@ -365,6 +392,9 @@ class LibraryRepository(
         if (cloudSync != null && isCloudSyncActive()) {
             cloudSync.setVideoDisliked(
                 videoId = videoId,
+                title = meta?.title.orEmpty(),
+                channel = meta?.channel.orEmpty(),
+                thumbnail = meta?.thumbnail.orEmpty(),
                 disliked = disliked,
                 dislikedAtMs = now
             )
@@ -722,5 +752,7 @@ data class CloudUploadSnapshot(
     val playlists: List<PlaylistModel>,
     val subscriptions: List<SubscriptionEntity>,
     val catalog: Map<String, LocalVideoMetadata>,
-    val dislikedIds: Set<String> = emptySet()
+    val dislikedIds: Set<String> = emptySet(),
+    val likedAtById: Map<String, Long> = emptyMap(),
+    val dislikedAtById: Map<String, Long> = emptyMap()
 )

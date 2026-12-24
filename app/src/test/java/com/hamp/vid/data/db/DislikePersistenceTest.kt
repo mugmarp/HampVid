@@ -193,4 +193,79 @@ class DislikePersistenceTest {
             db.close()
         }
     }
+
+    @Test
+    fun `like and dislike conflict resolution enforces mutual exclusivity by timestamp`() = runBlocking {
+        // Pure Firestore helper checks
+        assertEquals(
+            false to true,
+            com.hamp.vid.data.cloud.FirestoreLibraryRepository.resolveLikeDislike(
+                liked = true, likedAtMs = 100L, disliked = true, dislikedAtMs = 200L
+            )
+        )
+        assertEquals(
+            true to false,
+            com.hamp.vid.data.cloud.FirestoreLibraryRepository.resolveLikeDislike(
+                liked = true, likedAtMs = 300L, disliked = true, dislikedAtMs = 200L
+            )
+        )
+        assertEquals(
+            false to true,
+            com.hamp.vid.data.cloud.FirestoreLibraryRepository.mergeLikeDislikeFlags(
+                existingLiked = true, existingLikedAtMs = 100L,
+                existingDisliked = false, existingDislikedAtMs = 0L,
+                localLiked = false, localLikedAtMs = 0L,
+                localDisliked = true, localDislikedAtMs = 250L
+            )
+        )
+
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val db = Room.inMemoryDatabaseBuilder(context, HampVidDatabase::class.java)
+            .allowMainThreadQueries()
+            .build()
+        try {
+            val repo = LibraryRepository(db.hampVidDao())
+
+            // Cloud item with both liked and disliked -> newer dislike wins
+            repo.mergeLibraryItemsFromCloud(
+                listOf(
+                    com.hamp.vid.data.cloud.CloudLibraryItem(
+                        id = "vid_conflict_cloud",
+                        videoId = "vid_conflict_cloud",
+                        title = "Conflict",
+                        channel = "Ch",
+                        thumbnail = "",
+                        liked = true,
+                        likedAtMs = 1_000L,
+                        disliked = true,
+                        dislikedAtMs = 2_000L
+                    )
+                )
+            )
+            assertFalse(repo.isVideoLiked("vid_conflict_cloud"))
+            assertTrue(repo.isVideoDisliked("vid_conflict_cloud"))
+
+            // Backup import with both liked and disliked -> newer like wins, older dislike is cleared
+            val payload = HampVidBackupPayload(
+                schemaVersion = HampVidBackupPayload.CURRENT_SCHEMA_VERSION,
+                exportedAtMs = 5_000L,
+                playlists = emptyList(),
+                subscriptions = emptyList(),
+                likes = listOf(BackupVideoEntry("vid_conflict_backup", "Title", "Ch", "", 3_000L)),
+                saves = emptyList(),
+                history = emptyList(),
+                dislikes = listOf(BackupVideoEntry("vid_conflict_backup", "", "", "", 1_500L))
+            )
+            repo.importBackupMerge(payload)
+            assertTrue(repo.isVideoLiked("vid_conflict_backup"))
+            assertFalse(repo.isVideoDisliked("vid_conflict_backup"))
+
+            // setDisliked clears existing like locally and keeps mutual exclusivity
+            repo.setDisliked("vid_conflict_backup", disliked = true, meta = LocalVideoMetadata("Title", "Ch", ""))
+            assertFalse(repo.isVideoLiked("vid_conflict_backup"))
+            assertTrue(repo.isVideoDisliked("vid_conflict_backup"))
+        } finally {
+            db.close()
+        }
+    }
 }
