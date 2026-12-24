@@ -883,6 +883,20 @@ object MediaSelection {
         }
     }
 
+    private fun prefersAdaptiveForAudioTrack(
+        allAdaptiveAudios: List<PlaybackSource>,
+        chosenAudio: PlaybackSource?,
+        preferredAudioTrackKey: String?
+    ): Boolean {
+        if (chosenAudio == null || preferredAudioTrackKey.isNullOrBlank()) return false
+        if (!chosenAudio.isOriginalAudio || chosenAudio.isDescriptiveAudio) return true
+        val chosenLang = AudioTrackSupport.baseLanguage(chosenAudio.audioLanguage) ?: return false
+        return allAdaptiveAudios.any { other ->
+            val otherLang = AudioTrackSupport.baseLanguage(other.audioLanguage)
+            other.isOriginalAudio && !other.isDescriptiveAudio && otherLang != null && otherLang != chosenLang
+        }
+    }
+
     private fun isMuxableMp4Video(candidate: PlaybackSource): Boolean {
         val mime = candidate.mimeType?.substringBefore(';')?.trim()?.lowercase()
         return candidate.contentType == ContentType.ADAPTIVE_VIDEO &&
@@ -929,8 +943,10 @@ object MediaSelection {
         if (valid.isEmpty()) return emptyList()
 
         if (format == DownloadFormat.MP4) {
-            val muxAudioPool = filterPreferredAudioPool(valid.filter(::isMuxableMp4Audio), preferredAudioTrackKey)
+            val allMuxAudios = valid.filter(::isMuxableMp4Audio)
+            val muxAudioPool = filterPreferredAudioPool(allMuxAudios, preferredAudioTrackKey)
             val bestMuxAudio = muxAudioPool.maxByOrNull { it.bitrate ?: 0L }
+            val preferAdaptiveAudio = prefersAdaptiveForAudioTrack(allMuxAudios, bestMuxAudio, preferredAudioTrackKey)
             val progressives = valid.filter(::isProgressiveMp4Video)
             val adaptiveVideos = if (bestMuxAudio != null) valid.filter(::isMuxableMp4Video) else emptyList()
 
@@ -959,7 +975,7 @@ object MediaSelection {
                 }
             }
 
-            // Pick one best representative per height tier (preferring H.264, then progressive when same tier, then higher bitrate).
+            // Pick one best representative per height tier (preferring H.264, then adaptive when honoring a non-original track or progressive otherwise, then higher bitrate).
             allCandidates
                 .groupBy { it.source.height ?: 0 }
                 .filterKeys { it > 0 }
@@ -969,7 +985,7 @@ object MediaSelection {
                         compareByDescending<DownloadSourceSelection> { sel ->
                             sel.source.codecs.any { it.startsWith("avc1", ignoreCase = true) } || sel.source.codecs.isEmpty()
                         }
-                            .thenByDescending { !it.requiresMux }
+                            .thenByDescending { if (preferAdaptiveAudio) it.requiresMux else !it.requiresMux }
                             .thenByDescending { it.source.fps ?: 30 }
                             .thenByDescending { it.source.bitrate ?: 0L }
                     ).first()
@@ -1106,12 +1122,14 @@ object MediaSelection {
         if (format == DownloadFormat.MP4) {
             val allProgressives = valid.filter(::isProgressiveMp4Video)
             val allAdaptiveVideos = valid.filter(::isMuxableMp4Video)
-            val audioPool = filterPreferredAudioPool(valid.filter(::isMuxableMp4Audio), preferredAudioTrackKey)
+            val allMuxAudios = valid.filter(::isMuxableMp4Audio)
+            val audioPool = filterPreferredAudioPool(allMuxAudios, preferredAudioTrackKey)
             val bestAudio = if (targetAudioBitrateKbps != null && targetAudioBitrateKbps > 0) {
                 audioPool.minByOrNull { kotlin.math.abs(((it.bitrate ?: 0L) / 1000L).toInt() - targetAudioBitrateKbps) }
             } else {
                 audioPool.maxByOrNull { it.bitrate ?: 0L }
             }
+            val preferAdaptiveAudio = prefersAdaptiveForAudioTrack(allMuxAudios, bestAudio, preferredAudioTrackKey)
 
             if (!preferredFormatId.isNullOrBlank()) {
                 val exactAdaptive = allAdaptiveVideos.firstOrNull { it.formatId == preferredFormatId }
@@ -1151,7 +1169,17 @@ object MediaSelection {
                 val exactProg = rankProgressives(allProgressives.filter { it.height == targetHeight })
                 val exactAdaptive = rankAdaptive(allAdaptiveVideos.filter { it.height == targetHeight })
                 if (exactProg != null && exactAdaptive != null && bestAudio != null) {
-                    return DownloadSourceSelection(exactProg, "mp4", "video/mp4")
+                    return if (preferAdaptiveAudio) {
+                        DownloadSourceSelection(
+                            source = exactAdaptive,
+                            extension = "mp4",
+                            mimeType = "video/mp4",
+                            audioSource = bestAudio,
+                            requiresMux = true
+                        )
+                    } else {
+                        DownloadSourceSelection(exactProg, "mp4", "video/mp4")
+                    }
                 }
                 if (exactAdaptive != null && bestAudio != null) {
                     return DownloadSourceSelection(
@@ -1169,7 +1197,8 @@ object MediaSelection {
                 val underCapAdaptive = rankAdaptive(allAdaptiveVideos.filter { (it.height ?: 0) in 1..targetHeight })
                 if (underCapAdaptive != null && bestAudio != null) {
                     val adaptiveBeatsProg = underCapProg == null ||
-                        (underCapAdaptive.height ?: 0) > (underCapProg.height ?: 0)
+                        (underCapAdaptive.height ?: 0) > (underCapProg.height ?: 0) ||
+                        (preferAdaptiveAudio && (underCapAdaptive.height ?: 0) == (underCapProg.height ?: 0))
                     if (adaptiveBeatsProg) {
                         return DownloadSourceSelection(
                             source = underCapAdaptive,
@@ -1190,7 +1219,8 @@ object MediaSelection {
 
             if (bestAdaptiveVideo != null && bestAudio != null) {
                 val adaptiveBetterThanProgressive = bestProgressive == null ||
-                    (bestAdaptiveVideo.height ?: 0) > (bestProgressive.height ?: 0)
+                    (bestAdaptiveVideo.height ?: 0) > (bestProgressive.height ?: 0) ||
+                    (preferAdaptiveAudio && (bestAdaptiveVideo.height ?: 0) == (bestProgressive.height ?: 0))
                 if (adaptiveBetterThanProgressive) {
                     return DownloadSourceSelection(
                         source = bestAdaptiveVideo,

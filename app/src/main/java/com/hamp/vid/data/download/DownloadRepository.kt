@@ -183,7 +183,12 @@ class DownloadRepository(
 
         val plan = resolveTransferPlan(item.videoId, details, spec) ?: return false
         return runCatching {
-            native.replaceSource(item.id, plan.toSourceMap(), userInitiated = userInitiated)
+            native.replaceSource(
+                id = item.id,
+                source = plan.toSourceMap(),
+                userInitiated = userInitiated,
+                catalogueUpdates = plan.toCatalogueUpdates()
+            )
             true
         }.getOrDefault(false)
     }
@@ -222,6 +227,16 @@ class DownloadRepository(
             "audioExpectedMimeType" to audioExpectedMimeType,
             "audioExpiresAt" to audioExpiresAt
         )
+
+        fun toCatalogueUpdates(): Map<String, Any?> = buildMap {
+            put("mimeType", catalogueMimeType)
+            put("resolutionHeight", resolutionHeight)
+            put("audioBitrateKbps", audioBitrateKbps)
+            put("audioLanguage", audioLanguage?.takeIf { it.isNotBlank() })
+            put("audioTrackKey", audioTrackKey?.takeIf { it.isNotBlank() })
+            put("audioTrackLabel", audioTrackLabel?.takeIf { it.isNotBlank() })
+            put("targetFormatId", targetFormatId?.takeIf { it.isNotBlank() })
+        }
     }
 
     private suspend fun resolveTransferPlan(
@@ -486,6 +501,12 @@ class DownloadRepository(
         updated
     }
 
+    suspend fun markHasCaptions(videoId: String, hasCaptions: Boolean) = withContext(Dispatchers.IO) {
+        if (native.updateHasCaptions(videoId, hasCaptions) > 0) {
+            refreshDownloadsInternal()
+        }
+    }
+
     suspend fun resumeOrRetryDownload(item: OfflineDownloadItem) = withContext(Dispatchers.IO) {
         if (!recoveringJobs.add(item.id)) {
             return@withContext
@@ -715,7 +736,9 @@ class DownloadRepository(
             extension: String,
             height: Int? = null,
             audioBitrateKbps: Int? = null,
-            audioLang: String? = null
+            audioLang: String? = null,
+            fps: Int? = null,
+            formatId: String? = null
         ): String {
             val safeId = videoId.replace(Regex("[^A-Za-z0-9_-]"), "").take(20).ifBlank { "media" }
             val ext = when {
@@ -730,11 +753,18 @@ class DownloadRepository(
                 ?.replace('-', '_')
                 ?.take(12)
                 ?.takeIf { it.isNotBlank() }
+            val safeFormatId = formatId
+                ?.replace(Regex("[^A-Za-z0-9_-]"), "")
+                ?.take(12)
+                ?.takeIf { it.isNotBlank() }
             val parts = mutableListOf(safeId)
             if (height != null && height > 0) {
-                parts.add("${height}p")
+                parts.add(if (fps != null && fps > 30) "${height}p${fps}" else "${height}p")
             } else if (audioBitrateKbps != null && audioBitrateKbps > 0) {
                 parts.add("a${audioBitrateKbps}k")
+            }
+            if (safeFormatId != null) {
+                parts.add("f$safeFormatId")
             }
             if (safeLang != null) {
                 parts.add(safeLang)

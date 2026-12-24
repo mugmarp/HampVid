@@ -152,7 +152,12 @@ class NativeDownloadService : JobService() {
                             mime = data.optString("expectedMimeType").takeIf { it.isNotBlank() && it != "null" }
                         )
                         var latestVideoState = saved
-                        var latestAudioState = current.audioCheckpoint
+                        val initialAudioExpectedBytes = data.optLong("audioExpectedBytes", -1L)
+                        var latestAudioState = if (processing == "mux-av" && current.audioCheckpoint.total <= 0L && initialAudioExpectedBytes > 0L) {
+                            current.audioCheckpoint.copy(total = initialAudioExpectedBytes)
+                        } else {
+                            current.audioCheckpoint
+                        }
                         var lastNotifyAtMs = 0L
                         var lastNotifyPercent = -2
 
@@ -181,15 +186,29 @@ class NativeDownloadService : JobService() {
                         }
 
                         fun recordLiveProgress(phase: String, videoBytes: Long, videoTotal: Long, audioBytes: Long, audioTotal: Long) {
+                            val effectiveAudioTotal = if (processing == "mux-av" && audioTotal <= 0L && initialAudioExpectedBytes > 0L) {
+                                initialAudioExpectedBytes
+                            } else {
+                                audioTotal
+                            }
                             val computed = DownloadProgressCalculator.compute(
                                 status = "downloading",
                                 isMux = processing == "mux-av",
                                 videoBytes = videoBytes,
                                 videoTotal = videoTotal,
                                 audioBytes = audioBytes,
-                                audioTotal = audioTotal
+                                audioTotal = effectiveAudioTotal
                             )
-                            downloads.metrics.recordBytes(id, phase, computed.bytes, computed.total)
+                            downloads.metrics.recordStreamBytes(
+                                jobId = id,
+                                phase = phase,
+                                videoBytes = videoBytes,
+                                videoTotal = videoTotal,
+                                audioBytes = audioBytes,
+                                audioTotal = effectiveAudioTotal,
+                                combinedBytes = computed.bytes,
+                                combinedTotal = computed.total
+                            )
                             val now = SystemClock.elapsedRealtime()
                             if (now - lastProgressEmitAtMs >= 350L) {
                                 lastProgressEmitAtMs = now
@@ -587,8 +606,10 @@ class NativeDownloadService : JobService() {
             actionMode == NotificationActionMode.ERROR -> android.R.drawable.stat_notify_error
             else -> android.R.drawable.stat_sys_download_done
         }
-        val title = row.data.optJSONObject("catalogue")?.optString("title")
-            ?.takeIf { it.isNotBlank() }?.take(120) ?: "HampVid download"
+        val catalogue = row.data.optJSONObject("catalogue")
+        val title = catalogue?.optString("displayTitle")?.takeIf { it.isNotBlank() }?.take(120)
+            ?: catalogue?.optString("title")?.takeIf { it.isNotBlank() }?.take(120)
+            ?: "HampVid download"
 
         return Notification.Builder(this, channelId)
             .setSmallIcon(smallIcon)

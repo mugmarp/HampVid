@@ -349,25 +349,53 @@ internal class DownloadStore(context: Context) : SQLiteOpenHelper(context, "hamp
         }
         val processingMode = row.data.optString("processing")
         val isMux = processingMode == "mux-av"
+        val isLive = row.status in setOf("downloading", "processing", "publishing")
+        val videoBytes = if (isLive && liveMetrics?.hasStreamSnapshot == true) {
+            maxOf(row.checkpoint.bytes, liveMetrics.videoBytes)
+        } else {
+            row.checkpoint.bytes
+        }
+        val videoTotal = if (row.checkpoint.total > 0L) {
+            row.checkpoint.total
+        } else if (isLive && liveMetrics?.hasStreamSnapshot == true && liveMetrics.videoTotal > 0L) {
+            liveMetrics.videoTotal
+        } else {
+            row.checkpoint.total
+        }
+        val audioBytes = if (isLive && liveMetrics?.hasStreamSnapshot == true) {
+            maxOf(row.audioCheckpoint.bytes, liveMetrics.audioBytes)
+        } else {
+            row.audioCheckpoint.bytes
+        }
+        val audioTotal = if (row.audioCheckpoint.total > 0L) {
+            row.audioCheckpoint.total
+        } else if (isLive && liveMetrics?.hasStreamSnapshot == true && liveMetrics.audioTotal > 0L) {
+            liveMetrics.audioTotal
+        } else {
+            row.audioCheckpoint.total
+        }
         val computed = DownloadProgressCalculator.compute(
             status = row.status,
             isMux = isMux,
-            videoBytes = row.checkpoint.bytes,
-            videoTotal = row.checkpoint.total,
-            audioBytes = row.audioCheckpoint.bytes,
-            audioTotal = row.audioCheckpoint.total
+            videoBytes = videoBytes,
+            videoTotal = videoTotal,
+            audioBytes = audioBytes,
+            audioTotal = audioTotal
         )
-        val isLive = row.status in setOf("downloading", "processing", "publishing")
         val liveSpeed = if (isLive) liveMetrics?.speedBytesPerSec ?: 0L else 0L
         val liveEta = if (isLive) liveMetrics?.etaSeconds else null
         val livePhase = if (isLive) liveMetrics?.phase else null
-        val effectiveBytes = if (isLive && liveMetrics != null && liveMetrics.bytes > computed.bytes) {
+        val effectiveBytes = if (isLive && liveMetrics != null && !liveMetrics.hasStreamSnapshot && liveMetrics.bytes > computed.bytes) {
             liveMetrics.bytes
         } else {
             computed.bytes
         }
         val effectiveTotal = if (computed.total > 0L) computed.total else if (isLive) (liveMetrics?.total ?: -1L) else -1L
-        val effectiveProgress = if (isLive && !isMux && effectiveTotal > 0L && effectiveBytes > computed.bytes) {
+        val effectiveProgress = if (
+            isLive && !isMux && row.status == "downloading" &&
+            liveMetrics?.hasStreamSnapshot != true &&
+            effectiveTotal > 0L && effectiveBytes > computed.bytes
+        ) {
             (effectiveBytes.toFloat() / effectiveTotal.toFloat()).coerceIn(0f, 0.99f)
         } else {
             computed.progress

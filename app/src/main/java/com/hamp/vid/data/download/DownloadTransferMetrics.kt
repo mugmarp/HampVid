@@ -9,7 +9,12 @@ data class LiveTransferMetrics(
     val total: Long = -1L,
     val speedBytesPerSec: Long = 0L,
     val etaSeconds: Long? = null,
-    val updatedAtMs: Long = 0L
+    val updatedAtMs: Long = 0L,
+    val videoBytes: Long = 0L,
+    val videoTotal: Long = -1L,
+    val audioBytes: Long = 0L,
+    val audioTotal: Long = -1L,
+    val hasStreamSnapshot: Boolean = false
 )
 
 data class CombinedProgressResult(
@@ -47,6 +52,20 @@ object DownloadProgressCalculator {
                 total = total,
                 progress = 1f,
                 indeterminate = false
+            )
+        }
+
+        if (status == "processing" || status == "publishing") {
+            val total = when {
+                isMux && videoTotal > 0L && audioTotal > 0L -> videoTotal + audioTotal
+                !isMux && videoTotal > 0L -> videoTotal
+                else -> -1L
+            }
+            return CombinedProgressResult(
+                bytes = combinedBytes,
+                total = total,
+                progress = 0.99f,
+                indeterminate = true
             )
         }
 
@@ -125,6 +144,11 @@ class DownloadTransferMetrics(
         var lastTotal: Long = -1L
         var lastSampleMs: Long = 0L
         var smoothedBytesPerSec: Double = 0.0
+        var videoBytes: Long = 0L
+        var videoTotal: Long = -1L
+        var audioBytes: Long = 0L
+        var audioTotal: Long = -1L
+        var hasStreamSnapshot: Boolean = false
     }
 
     private val entries = ConcurrentHashMap<Int, JobSample>()
@@ -135,9 +159,7 @@ class DownloadTransferMetrics(
         synchronized(sample) {
             if (sample.phase != phase) {
                 sample.phase = phase
-                if (phase == "muxing" || phase == "validating" || phase == "publishing") {
-                    sample.smoothedBytesPerSec = 0.0
-                }
+                sample.smoothedBytesPerSec = 0.0
             }
             sample.lastSampleMs = now
         }
@@ -147,32 +169,62 @@ class DownloadTransferMetrics(
         val now = clockMs()
         val sample = entries.computeIfAbsent(jobId) { JobSample() }
         synchronized(sample) {
-            val prevBytes = sample.lastBytes
-            val prevTime = sample.lastSampleMs
-            val phaseChanged = sample.phase != phase
-            sample.phase = phase
-            sample.lastTotal = combinedTotal
-            if (phaseChanged || prevTime <= 0L || combinedBytes < prevBytes) {
-                sample.lastBytes = combinedBytes.coerceAtLeast(0L)
-                sample.lastSampleMs = now
-                if (combinedBytes < prevBytes) {
-                    sample.smoothedBytesPerSec = 0.0
-                }
-                return
+            updateRateLocked(sample, now, phase, combinedBytes, combinedTotal)
+        }
+    }
+
+    fun recordStreamBytes(
+        jobId: Int,
+        phase: String,
+        videoBytes: Long,
+        videoTotal: Long,
+        audioBytes: Long,
+        audioTotal: Long,
+        combinedBytes: Long,
+        combinedTotal: Long
+    ) {
+        val now = clockMs()
+        val sample = entries.computeIfAbsent(jobId) { JobSample() }
+        synchronized(sample) {
+            sample.videoBytes = videoBytes.coerceAtLeast(0L)
+            sample.videoTotal = videoTotal
+            sample.audioBytes = audioBytes.coerceAtLeast(0L)
+            sample.audioTotal = audioTotal
+            sample.hasStreamSnapshot = true
+            updateRateLocked(sample, now, phase, combinedBytes, combinedTotal)
+        }
+    }
+
+    private fun updateRateLocked(
+        sample: JobSample,
+        now: Long,
+        phase: String,
+        combinedBytes: Long,
+        combinedTotal: Long
+    ) {
+        val prevBytes = sample.lastBytes
+        val prevTime = sample.lastSampleMs
+        val phaseChanged = sample.phase != phase
+        sample.phase = phase
+        sample.lastTotal = combinedTotal
+        if (phaseChanged || prevTime <= 0L || combinedBytes < prevBytes) {
+            sample.lastBytes = combinedBytes.coerceAtLeast(0L)
+            sample.lastSampleMs = now
+            sample.smoothedBytesPerSec = 0.0
+            return
+        }
+        val elapsedMs = now - prevTime
+        if (elapsedMs >= MIN_SAMPLE_WINDOW_MS) {
+            val deltaBytes = (combinedBytes - prevBytes).coerceAtLeast(0L)
+            val instantRate = (deltaBytes.toDouble() * 1000.0) / elapsedMs.toDouble()
+            sample.smoothedBytesPerSec = if (sample.smoothedBytesPerSec <= 0.0) {
+                instantRate
+            } else {
+                // EMA favors responsiveness without jittery spikes.
+                sample.smoothedBytesPerSec * 0.65 + instantRate * 0.35
             }
-            val elapsedMs = now - prevTime
-            if (elapsedMs >= MIN_SAMPLE_WINDOW_MS) {
-                val deltaBytes = (combinedBytes - prevBytes).coerceAtLeast(0L)
-                val instantRate = (deltaBytes.toDouble() * 1000.0) / elapsedMs.toDouble()
-                sample.smoothedBytesPerSec = if (sample.smoothedBytesPerSec <= 0.0) {
-                    instantRate
-                } else {
-                    // EMA favors responsiveness without jittery spikes.
-                    sample.smoothedBytesPerSec * 0.65 + instantRate * 0.35
-                }
-                sample.lastBytes = combinedBytes
-                sample.lastSampleMs = now
-            }
+            sample.lastBytes = combinedBytes
+            sample.lastSampleMs = now
         }
     }
 
@@ -197,7 +249,12 @@ class DownloadTransferMetrics(
                 total = sample.lastTotal,
                 speedBytesPerSec = speed,
                 etaSeconds = eta,
-                updatedAtMs = sample.lastSampleMs
+                updatedAtMs = sample.lastSampleMs,
+                videoBytes = sample.videoBytes,
+                videoTotal = sample.videoTotal,
+                audioBytes = sample.audioBytes,
+                audioTotal = sample.audioTotal,
+                hasStreamSnapshot = sample.hasStreamSnapshot
             )
         }
     }

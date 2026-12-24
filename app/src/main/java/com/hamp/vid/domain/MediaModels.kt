@@ -281,7 +281,7 @@ data class DownloadRequestSpec(
     val audioBitrateKbps: Int? = null,
     val includeCaptions: Boolean = true,
     val captionTrackIds: List<String> = emptyList(),
-    val saveComments: Boolean = false
+    val saveComments: Boolean = true
 )
 
 data class DownloadFormatOption(

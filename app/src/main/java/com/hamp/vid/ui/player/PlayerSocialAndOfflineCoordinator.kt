@@ -434,6 +434,9 @@ internal class PlayerSocialAndOfflineCoordinator(
                     )
                 )
             }
+            if (tracksToSave.isNotEmpty()) {
+                runCatching { downloadRepository.markHasCaptions(details.id, true) }
+            }
         }
     }
 

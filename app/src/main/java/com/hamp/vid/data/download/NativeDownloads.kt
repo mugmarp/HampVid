@@ -363,36 +363,65 @@ class NativeDownloads private constructor(private val context: Context) {
     }
 
     fun pauseAll(): Int {
-        val targets = store.rows().filter { it.status in ACTIVE_STATUSES }
-        var paused = 0
+        val targets = store.rows().filter { it.status in PAUSABLE_STATUSES }
+        val pausedRows = mutableListOf<DownloadRow>()
         targets.forEach { row ->
             withItemLock(row.name) {
                 val current = store.row(row.id) ?: return@withItemLock
-                if (current.status in ACTIVE_STATUSES) {
+                if (current.status in PAUSABLE_STATUSES) {
                     store.state(row.id, "paused")
                     running[row.id]?.stop()
                     scheduler().cancel(schedulerId(row.id))
                     metrics.clear(row.id)
-                    paused++
+                    pausedRows.add(current)
                 }
             }
         }
-        if (paused > 0) {
-            targets.forEach { row ->
+        if (pausedRows.isNotEmpty()) {
+            pausedRows.forEach { row ->
                 runCatching { awaitStopped(row.id) }
                 dismissStoppedNotification(row.id)
             }
             notifyChanged()
         }
-        return paused
+        return pausedRows.size
     }
 
     fun clearQueue(): Int {
-        val rows = store.rows().filter { it.status != "completed" }
-        rows.forEach { row ->
-            remove(row.name)
+        val targets = store.rows().filter { it.status != "completed" && it.status != "publishing" }
+        val cancelledRows = mutableListOf<DownloadRow>()
+        targets.forEach { row ->
+            withItemLock(row.name) {
+                val current = store.row(row.id) ?: return@withItemLock
+                if (current.status != "completed" && current.status != "publishing") {
+                    cancelledJobIds.add(current.id)
+                    store.state(current.id, "cancelled")
+                    running[current.id]?.stop()
+                    scheduler().cancel(schedulerId(current.id))
+                    metrics.clear(current.id)
+                    cancelledRows.add(current)
+                }
+            }
         }
-        return rows.size
+        if (cancelledRows.isNotEmpty()) {
+            notifyChanged()
+            cancelledRows.forEach { row ->
+                runCatching { awaitStopped(row.id) }
+                withItemLock(row.name) {
+                    val latest = store.row(row.id)
+                    if (latest == null || latest.status == "cancelled") {
+                        runCatching { cleanup(row) }
+                        store.remove(row.id)
+                    }
+                }
+                cancelledJobIds.remove(row.id)
+                missingSince.remove(row.id)
+                metrics.clear(row.id)
+                dismissStoppedNotification(row.id)
+            }
+            notifyChanged()
+        }
+        return cancelledRows.size
     }
 
     fun renameDisplayTitle(id: Int, newTitle: String): Boolean {
@@ -409,6 +438,26 @@ class NativeDownloads private constructor(private val context: Context) {
             notifyChanged()
             true
         }
+    }
+
+    fun updateHasCaptions(videoId: String, hasCaptions: Boolean): Int {
+        val targets = store.rows().filter { it.data.optString("videoId") == videoId }
+        var updated = 0
+        targets.forEach { row ->
+            withItemLock(row.name) {
+                val current = store.row(row.id) ?: return@withItemLock
+                val data = JSONObject(current.data.toString())
+                val catalogue = data.optJSONObject("catalogue") ?: JSONObject()
+                if (catalogue.optBoolean("hasCaptions", false) != hasCaptions) {
+                    catalogue.put("hasCaptions", hasCaptions)
+                    data.put("catalogue", catalogue)
+                    store.update(current.id, ContentValues().apply { put("data", data.toString()) })
+                    updated++
+                }
+            }
+        }
+        if (updated > 0) notifyChanged()
+        return updated
     }
 
     internal fun dismissStoppedNotification(id: Int) {
@@ -517,7 +566,12 @@ class NativeDownloads private constructor(private val context: Context) {
         return ResumeAllResult(queuedCount = queued, needsSourceItems = needsSource)
     }
 
-    fun replaceSource(id: Int, source: Map<String, Any?>, userInitiated: Boolean = true) {
+    fun replaceSource(
+        id: Int,
+        source: Map<String, Any?>,
+        userInitiated: Boolean = true,
+        catalogueUpdates: Map<String, Any?> = emptyMap()
+    ) {
         val old = requireNotNull(store.row(id))
         awaitStopped(id)
         withItemLock(old.name) {
@@ -532,6 +586,13 @@ class NativeDownloads private constructor(private val context: Context) {
             )) {
                 data.remove(key)
                 if (source[key] != null) data.put(key, JSONObject.wrap(source[key]))
+            }
+            if (catalogueUpdates.isNotEmpty()) {
+                val catalogue = data.optJSONObject("catalogue") ?: JSONObject()
+                catalogueUpdates.forEach { (key, value) ->
+                    if (value == null) catalogue.remove(key) else catalogue.put(key, JSONObject.wrap(value))
+                }
+                data.put("catalogue", catalogue)
             }
             validate(data)
             cleanup(current)
@@ -708,6 +769,7 @@ class NativeDownloads private constructor(private val context: Context) {
         internal val ACTIVE_STATUSES = setOf(
             "queued", "downloading", "retrying", "processing", "waiting-network", "publishing"
         )
+        internal val PAUSABLE_STATUSES = ACTIVE_STATUSES - "publishing"
 
         @SuppressLint("StaticFieldLeak")
         @Volatile

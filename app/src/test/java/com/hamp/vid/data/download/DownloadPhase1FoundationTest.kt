@@ -375,4 +375,243 @@ class DownloadPhase1FoundationTest {
         assertNull(pausedItem.phase)
         store.close()
     }
+
+    @Test
+    fun `non-original audio track request prefers adaptive mux-av over progressive MP4 at same height`() {
+        val v720Prog = sampleVideo("22", 720, ContentType.PROGRESSIVE, 1_800_000L, codecs = emptyList())
+        val v720Dash = sampleVideo("136", 720, ContentType.ADAPTIVE_VIDEO, 2_200_000L)
+        val aEnOrig = sampleAudio("140_en", 128_000L, "en", "English (original)", isOriginal = true)
+        val aEsDub = sampleAudio("140_es", 128_000L, "es", "Spanish (auto-dubbed)", isOriginal = false)
+        val esKey = AudioTrackSupport.trackKey(aEsDub)
+        val enKey = AudioTrackSupport.trackKey(aEnOrig)
+        val sources = listOf(v720Prog, v720Dash, aEnOrig, aEsDub)
+
+        // Requesting dubbed Spanish must choose adaptive mux-av so Spanish audio is actually used
+        val selEs = MediaSelection.selectDownloadSource(
+            sources = sources,
+            format = DownloadFormat.MP4,
+            targetHeight = 720,
+            preferredAudioTrackKey = esKey
+        )
+        assertNotNull(selEs)
+        assertTrue(selEs!!.requiresMux)
+        assertEquals("136", selEs.source.formatId)
+        assertEquals("140_es", selEs.audioSource?.formatId)
+
+        val optsEs = MediaSelection.buildDownloadFormatOptions(
+            sources = sources,
+            format = DownloadFormat.MP4,
+            preferredAudioTrackKey = esKey
+        )
+        assertTrue(optsEs.first { it.height == 720 }.requiresMux)
+        assertEquals(esKey, optsEs.first { it.height == 720 }.audioTrackKey)
+
+        // Requesting original English can still prefer direct progressive MP4
+        val selEn = MediaSelection.selectDownloadSource(
+            sources = sources,
+            format = DownloadFormat.MP4,
+            targetHeight = 720,
+            preferredAudioTrackKey = enKey
+        )
+        assertNotNull(selEn)
+        assertFalse(selEn!!.requiresMux)
+        assertEquals("22", selEn.source.formatId)
+    }
+
+    @Test
+    fun `DownloadProgressCalculator marks processing and publishing as indeterminate`() {
+        val processing = DownloadProgressCalculator.compute(
+            status = "processing",
+            isMux = true,
+            videoBytes = 1000L,
+            videoTotal = 1000L,
+            audioBytes = 200L,
+            audioTotal = 200L
+        )
+        assertTrue(processing.indeterminate)
+        assertEquals(1200L, processing.bytes)
+        assertEquals(1200L, processing.total)
+
+        val publishing = DownloadProgressCalculator.compute(
+            status = "publishing",
+            isMux = false,
+            videoBytes = 1000L,
+            videoTotal = 1000L,
+            audioBytes = 0L,
+            audioTotal = -1L
+        )
+        assertTrue(publishing.indeterminate)
+    }
+
+    @Test
+    fun `DownloadTransferMetrics resets speed on phase change and DownloadStore advances mux-av live progress`() {
+        var now = 1_000L
+        val metrics = DownloadTransferMetrics(clockMs = { now })
+
+        metrics.recordStreamBytes(
+            jobId = 7,
+            phase = "video",
+            videoBytes = 0L,
+            videoTotal = 1000L,
+            audioBytes = 0L,
+            audioTotal = 500L,
+            combinedBytes = 0L,
+            combinedTotal = 1500L
+        )
+        now = 2_000L
+        metrics.recordStreamBytes(
+            jobId = 7,
+            phase = "video",
+            videoBytes = 750L,
+            videoTotal = 1000L,
+            audioBytes = 0L,
+            audioTotal = 500L,
+            combinedBytes = 750L,
+            combinedTotal = 1500L
+        )
+        val videoSnap = metrics.snapshot(7)!!
+        assertEquals(750L, videoSnap.speedBytesPerSec)
+        assertTrue(videoSnap.hasStreamSnapshot)
+
+        // Switching to audio resets old video speed immediately
+        now = 2_100L
+        metrics.recordStreamBytes(
+            jobId = 7,
+            phase = "audio",
+            videoBytes = 1000L,
+            videoTotal = 1000L,
+            audioBytes = 200L,
+            audioTotal = 500L,
+            combinedBytes = 1200L,
+            combinedTotal = 1500L
+        )
+        val audioSnap = metrics.snapshot(7)!!
+        assertEquals(0L, audioSnap.speedBytesPerSec)
+        assertEquals("audio", audioSnap.phase)
+
+        // Verify DownloadStore.snapshot advances mux-av progress smoothly beyond SQLite checkpoint (0.5 vs 0.8)
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val store = DownloadStore(context)
+        val row = DownloadRow(
+            id = 7,
+            name = "vid7_720p_en.mp4",
+            data = JSONObject().apply {
+                put("videoId", "vid777")
+                put("processing", "mux-av")
+                put("catalogue", JSONObject().put("title", "Mux Video"))
+            },
+            status = "downloading",
+            checkpoint = TransferCheckpoint(bytes = 750L, total = 1000L),
+            audioCheckpoint = TransferCheckpoint(bytes = 0L, total = 500L),
+            run = "run-7",
+            failures = 0,
+            nextRetry = 0L,
+            error = null,
+            outputSize = 0L
+        )
+        val liveItem = store.snapshot(row, audioSnap)
+        assertEquals(1200L, liveItem.bytes)
+        assertEquals(1500L, liveItem.total)
+        assertEquals(0.8f, liveItem.progress, 0.001f)
+        store.close()
+    }
+
+    @Test
+    fun `suggestQualifiedFileName disambiguates fps and formatId when provided`() {
+        val f30 = DownloadRepository.suggestQualifiedFileName("abc123XYZ", "mp4", height = 1080, audioLang = "en", fps = 30, formatId = "137")
+        val f60 = DownloadRepository.suggestQualifiedFileName("abc123XYZ", "mp4", height = 1080, audioLang = "en", fps = 60, formatId = "299")
+        assertEquals("abc123XYZ_1080p_f137_en.mp4", f30)
+        assertEquals("abc123XYZ_1080p60_f299_en.mp4", f60)
+        assertNotEquals(f30, f60)
+    }
+
+    @Test
+    fun `NativeDownloads pauseAll, clearQueue, renameDisplayTitle, updateHasCaptions and replaceSource respect publishing and metadata`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val native = NativeDownloads.get(context)
+        native.clearAll()
+
+        fun insertJob(videoId: String, name: String, status: String): DownloadRow {
+            val row = native.store.insert(
+                name,
+                JSONObject().apply {
+                    put("videoId", videoId)
+                    put("fileName", name)
+                    put("uri", "https://rr1.googlevideo.com/videoplayback?id=$videoId")
+                    put("expectedMimeType", "video/mp4")
+                    put("catalogue", JSONObject().apply {
+                        put("title", "Title $videoId")
+                        put("format", "mp4")
+                        put("resolutionHeight", 1080)
+                        put("audioLanguage", "es")
+                    })
+                }
+            )
+            native.store.state(row.id, status)
+            return requireNotNull(native.store.row(row.id))
+        }
+
+        val queued = insertJob("vid0001", "vid0001_1080p_es.mp4", "queued")
+        val publishing = insertJob("vid0002", "vid0002_720p_en.mp4", "publishing")
+        val completed = insertJob("vid0003", "vid0003_720p_en.mp4", "completed").also { row ->
+            val outFile = native.store.output(row)
+            outFile.writeBytes(byteArrayOf(0, 0, 0, 0x18, 'f'.code.toByte(), 't'.code.toByte(), 'y'.code.toByte(), 'p'.code.toByte()))
+            native.store.update(
+                row.id,
+                android.content.ContentValues().apply { put("outputSize", outFile.length()) }
+            )
+        }
+        val failed = insertJob("vid0004", "vid0004_1080p_es.mp4", "needs-source")
+
+        // pauseAll must pause queued + needs-source? (only PAUSABLE_STATUSES -> queued) and skip publishing/completed
+        val pausedCount = native.pauseAll()
+        assertEquals(1, pausedCount)
+        assertEquals("paused", native.store.row(queued.id)?.status)
+        assertEquals("publishing", native.store.row(publishing.id)?.status)
+        assertEquals("completed", native.store.row(completed.id)?.status)
+
+        // renameDisplayTitle updates effectiveTitle and rejects blank names
+        assertFalse(native.renameDisplayTitle(queued.id, "   "))
+        assertTrue(native.renameDisplayTitle(queued.id, "My Custom Name"))
+        val renamedSnap = native.store.snapshot(requireNotNull(native.store.row(queued.id)))
+        assertEquals("My Custom Name", renamedSnap.effectiveTitle)
+
+        // updateHasCaptions sets flag for matching videoId only
+        assertEquals(1, native.updateHasCaptions("vid0001", true))
+        assertTrue(native.store.snapshot(requireNotNull(native.store.row(queued.id))).hasCaptions)
+        assertFalse(native.store.snapshot(requireNotNull(native.store.row(completed.id))).hasCaptions)
+
+        // replaceSource updates fallback catalogue metadata fields
+        native.replaceSource(
+            id = failed.id,
+            source = mapOf(
+                "uri" to "https://rr2.googlevideo.com/videoplayback?id=vid0004_720",
+                "expectedMimeType" to "video/mp4",
+                "processing" to null
+            ),
+            userInitiated = false,
+            catalogueUpdates = mapOf(
+                "resolutionHeight" to 720,
+                "audioLanguage" to "en",
+                "audioTrackKey" to "en:orig",
+                "targetFormatId" to "22"
+            )
+        )
+        val recoveredSnap = native.store.snapshot(requireNotNull(native.store.row(failed.id)))
+        assertEquals("queued", recoveredSnap.status)
+        assertEquals(720, recoveredSnap.resolutionHeight)
+        assertEquals("en", recoveredSnap.audioLanguage)
+        assertEquals("en:orig", recoveredSnap.audioTrackKey)
+        assertEquals("22", recoveredSnap.targetFormatId)
+
+        // clearQueue removes paused + queued(recovered) while keeping publishing + completed
+        val clearedCount = native.clearQueue()
+        assertEquals(2, clearedCount)
+        assertNull(native.store.row(queued.id))
+        assertNull(native.store.row(failed.id))
+        assertNotNull(native.store.row(publishing.id))
+        assertNotNull(native.store.row(completed.id))
+
+        native.clearAll()
+    }
 }
