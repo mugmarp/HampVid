@@ -125,6 +125,8 @@ fun PlayerScreen(
     val playlists by viewModel.playlists.collectAsStateWithLifecycle()
     val subscriptions by viewModel.subscriptions.collectAsStateWithLifecycle()
     val downloads by viewModel.downloads.collectAsStateWithLifecycle()
+    val allowMobileDataDownloads by viewModel.allowMobileDataDownloads.collectAsStateWithLifecycle()
+    val downloadSpeedLimitKbps by viewModel.downloadSpeedLimitKbps.collectAsStateWithLifecycle()
 
     val context = LocalContext.current
     val activity = remember(context) { context.findActivity() }
@@ -783,8 +785,11 @@ fun PlayerScreen(
         viewModel.isChannelSubscribed()
     }
 
-    val isDownloaded = remember(downloads, state.videoId) {
-        downloads.any { it.videoId == state.videoId && it.status == "completed" }
+    val downloadsForVideo = remember(downloads, state.videoId) {
+        downloads.filter { it.videoId == state.videoId && it.status != "cancelled" }
+    }
+    val isDownloaded = remember(downloadsForVideo) {
+        downloadsForVideo.any { it.status == "completed" }
     }
 
     val subscribeClick = {
@@ -795,7 +800,7 @@ fun PlayerScreen(
         )
     }
     val downloadClick = {
-        if (isDownloaded) showDownloadedOptionsDialog = true else showDownloadSheet = true
+        showDownloadSheet = true
     }
 
     val isPortraitVideo = PlayerGestureMath.isPortraitVideo(runtime.videoWidth, runtime.videoHeight)
@@ -1469,6 +1474,9 @@ fun PlayerScreen(
         showDownloadedOptionsDialog = showDownloadedOptionsDialog,
         onDismissDownloadedOptionsDialog = { showDownloadedOptionsDialog = false },
         onOpenDownloadSheetFromDialog = { showDownloadSheet = true },
+        downloadsForVideo = downloadsForVideo,
+        allowMobileData = allowMobileDataDownloads,
+        speedLimitKbps = downloadSpeedLimitKbps,
         showSpeedSheet = showSpeedSheet,
         onDismissSpeedSheet = { showSpeedSheet = false },
         onSelectSpeed = { selectedSpeed ->

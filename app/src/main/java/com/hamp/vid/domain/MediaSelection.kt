@@ -932,6 +932,21 @@ object MediaSelection {
         }
     }
 
+    fun buildDownloadAudioTrackOptions(
+        sources: List<PlaybackSource>,
+        format: DownloadFormat,
+        deviceLanguageTag: String = java.util.Locale.getDefault().toLanguageTag(),
+        now: Long = System.currentTimeMillis()
+    ): List<AudioTrackOption> {
+        val valid = sources.filter { isFreshDownloadUrl(it, now) }
+        val filtered = if (format == DownloadFormat.MP4) {
+            valid.filter(::isMuxableMp4Audio)
+        } else {
+            valid.filter { it.contentType == ContentType.AUDIO }
+        }
+        return AudioTrackSupport.extractAudioTrackOptions(filtered, deviceLanguageTag)
+    }
+
     fun buildDownloadFormatOptions(
         sources: List<PlaybackSource>,
         format: DownloadFormat,

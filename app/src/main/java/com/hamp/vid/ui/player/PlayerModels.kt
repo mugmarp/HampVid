@@ -84,6 +84,8 @@ data class PlayerUiState(
     val commentsLoadingMore: Boolean = false,
     val commentsPageError: String? = null,
     val resolvingDownload: Boolean = false,
+    val downloadSourcesRefreshing: Boolean = false,
+    val downloadSourcesError: String? = null,
     val feedbackMessage: String? = null,
     val playbackSpeed: Float = 1.0f,
     val holdSpeed: Float = com.hamp.vid.data.PlaybackPreferences.DEFAULT_HOLD_SPEED,

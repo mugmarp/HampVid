@@ -90,8 +90,10 @@ import androidx.core.content.ContextCompat
 import coil.compose.AsyncImage
 import com.hamp.vid.R
 import com.hamp.vid.data.db.PlaylistModel
+import com.hamp.vid.data.download.OfflineDownloadItem
 import com.hamp.vid.domain.ContentType
 import com.hamp.vid.domain.DownloadFormat
+import com.hamp.vid.domain.DownloadRequestSpec
 import com.hamp.vid.domain.MediaSelection
 import com.hamp.vid.domain.QualityOption
 import com.hamp.vid.ui.theme.HampVidSemantic
@@ -130,21 +132,22 @@ internal fun PlayerModalSheets(
     onToggleAutoplayNext: () -> Unit = {},
     onToggleLoopQueue: () -> Unit = {},
     onOpenPlaylists: () -> Unit,
-    viewModel: PlayerViewModel
+    viewModel: PlayerViewModel,
+    downloadsForVideo: List<OfflineDownloadItem> = emptyList(),
+    allowMobileData: Boolean = true,
+    speedLimitKbps: Int = 0
 ) {
     val context = LocalContext.current
-    var pendingDownloadFormat by rememberSaveable { mutableStateOf<DownloadFormat?>(null) }
     var askedNotificationPermission by rememberSaveable { mutableStateOf(false) }
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
     ) { _ ->
-        pendingDownloadFormat?.let { fmt ->
-            pendingDownloadFormat = null
-            viewModel.startDownload(fmt)
+        viewModel.consumePendingDownloadSpec()?.let { spec ->
+            viewModel.startDownload(spec)
         }
     }
 
-    fun startDownloadWithNotificationCheck(format: DownloadFormat) {
+    fun startDownloadWithNotificationCheck(spec: DownloadRequestSpec) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
             !askedNotificationPermission &&
             ContextCompat.checkSelfPermission(
@@ -153,51 +156,27 @@ internal fun PlayerModalSheets(
             ) != PackageManager.PERMISSION_GRANTED
         ) {
             askedNotificationPermission = true
-            pendingDownloadFormat = format
+            viewModel.stagePendingDownloadSpec(spec)
             notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
         } else {
-            viewModel.startDownload(format)
+            viewModel.startDownload(spec)
         }
     }
 
     if (showDownloadSheet) {
-        ModalBottomSheet(
-            onDismissRequest = onDismissDownloadSheet,
-            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-            containerColor = MaterialTheme.colorScheme.surface
-        ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 18.dp, vertical = 8.dp)
-                    .padding(bottom = 24.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                SheetHeader("Download Media", onDismissDownloadSheet)
-                DownloadOptionCard(
-                    icon = Icons.Filled.Videocam,
-                    iconTint = MaterialTheme.colorScheme.primary,
-                    title = "Video + Audio (MP4)",
-                    subtitle = "Downloads MP4 video (muxes HD video + audio on device)",
-                    onClick = {
-                        onDismissDownloadSheet()
-                        startDownloadWithNotificationCheck(DownloadFormat.MP4)
-                    },
-                    testTag = "download_option_mp4"
-                )
-                DownloadOptionCard(
-                    icon = Icons.Filled.MusicNote,
-                    iconTint = HampVidSemantic.colors.successAlt,
-                    title = "Audio Only",
-                    subtitle = "Direct audio first. Extracts AAC into an M4A file when needed.",
-                    onClick = {
-                        onDismissDownloadSheet()
-                        startDownloadWithNotificationCheck(DownloadFormat.AUDIO)
-                    },
-                    testTag = "download_option_audio"
-                )
+        SaveOfflineComposerSheet(
+            state = state,
+            downloadsForVideo = downloadsForVideo,
+            allowMobileData = allowMobileData,
+            speedLimitKbps = speedLimitKbps,
+            onDismiss = onDismissDownloadSheet,
+            onRefreshSources = { format -> viewModel.refreshDownloadSources(format) },
+            onRemoveFormat = { item -> viewModel.removeDownloadFormat(item) },
+            onSubmit = { spec ->
+                onDismissDownloadSheet()
+                startDownloadWithNotificationCheck(spec)
             }
-        }
+        )
     }
 
     if (showDownloadedOptionsDialog) {

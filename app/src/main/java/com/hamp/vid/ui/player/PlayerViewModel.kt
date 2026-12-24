@@ -17,6 +17,7 @@ import com.hamp.vid.data.db.PlaylistModel
 import com.hamp.vid.data.download.DownloadRepository
 import com.hamp.vid.data.download.OfflineDownloadItem
 import com.hamp.vid.domain.DownloadFormat
+import com.hamp.vid.domain.DownloadRequestSpec
 import com.hamp.vid.domain.LiveState
 import com.hamp.vid.domain.LiveVideo
 import com.hamp.vid.domain.LiveVideoDetails
@@ -168,6 +169,10 @@ class PlayerViewModel(
 
     val downloads: StateFlow<List<OfflineDownloadItem>> = downloadRepository.downloads
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    val allowMobileDataDownloads: StateFlow<Boolean> = playbackPreferences.allowMobileDataDownloads
+    val downloadSpeedLimitKbps: StateFlow<Int> = playbackPreferences.downloadSpeedLimitKbps
+
+    private var pendingDownloadSpec: DownloadRequestSpec? = null
 
     private val queueController = PlayerQueueController(
         libraryRepository = libraryRepository,
@@ -1045,6 +1050,24 @@ class PlayerViewModel(
         socialCoordinator.togglePlaylistMembership(playlistId, playlistName, currentlyAdded)
 
     fun startDownload(format: DownloadFormat) = socialCoordinator.startDownload(format)
+
+    fun startDownload(spec: DownloadRequestSpec) = socialCoordinator.startDownload(spec)
+
+    fun stagePendingDownloadSpec(spec: DownloadRequestSpec) {
+        pendingDownloadSpec = spec
+    }
+
+    fun consumePendingDownloadSpec(): DownloadRequestSpec? {
+        val spec = pendingDownloadSpec
+        pendingDownloadSpec = null
+        return spec
+    }
+
+    fun refreshDownloadSources(format: DownloadFormat) =
+        socialCoordinator.refreshDownloadSources(activeVideoId, format)
+
+    fun removeDownloadFormat(item: OfflineDownloadItem) =
+        socialCoordinator.removeDownloadFormat(item)
 
     fun deleteDownloadsForVideo() = socialCoordinator.deleteDownloadsForVideo(activeVideoId)
 

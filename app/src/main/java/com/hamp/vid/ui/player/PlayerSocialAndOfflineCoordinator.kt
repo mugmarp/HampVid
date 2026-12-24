@@ -9,8 +9,11 @@ import com.hamp.vid.data.db.OfflineExtrasCodec
 import com.hamp.vid.data.db.OfflineVideoExtrasEntity
 import com.hamp.vid.data.db.SubscriptionEntity
 import com.hamp.vid.data.download.DownloadRepository
+import com.hamp.vid.data.download.OfflineDownloadItem
 import com.hamp.vid.domain.CaptionCue
+import com.hamp.vid.domain.DownloadComposerLogic
 import com.hamp.vid.domain.DownloadFormat
+import com.hamp.vid.domain.DownloadRequestSpec
 import com.hamp.vid.domain.LiveState
 import com.hamp.vid.domain.LiveVideoDetails
 import com.hamp.vid.domain.ResolutionPurpose
@@ -323,9 +326,12 @@ internal class PlayerSocialAndOfflineCoordinator(
         }
     }
 
-    fun startDownload(format: DownloadFormat) {
+    fun startDownload(format: DownloadFormat) = startDownload(DownloadRequestSpec(format = format))
+
+    fun startDownload(spec: DownloadRequestSpec) {
         val currentState = uiState.value
         val targetId = currentState.videoId
+        val format = spec.format
         if (currentState.detailsLoading) {
             uiState.update {
                 it.copy(feedbackMessage = "Video information is still loading. Please wait.")
@@ -359,9 +365,9 @@ internal class PlayerSocialAndOfflineCoordinator(
             if (uiState.value.videoId == targetId && uiState.value.details == null) {
                 uiState.update { it.copy(details = resolvedDetails) }
             }
-            downloadRepository.startDownload(resolvedDetails, format)
+            downloadRepository.startDownload(resolvedDetails, spec)
                 .onSuccess {
-                    cacheOfflineExtrasForDownload(resolvedDetails)
+                    cacheOfflineExtrasForDownload(resolvedDetails, spec)
                     uiState.update {
                         it.copy(
                             resolvingDownload = false,
@@ -380,37 +386,108 @@ internal class PlayerSocialAndOfflineCoordinator(
         }
     }
 
-    private fun cacheOfflineExtrasForDownload(details: LiveVideoDetails) {
-        val currentState = uiState.value
-        val existingComments = if (currentState.videoId == details.id) currentState.comments else emptyList()
-        val existingCommentCount = if (currentState.videoId == details.id) currentState.commentCount else null
-        val existingDisabled = if (currentState.videoId == details.id) currentState.commentsDisabled else false
+    fun refreshDownloadSources(targetId: String, format: DownloadFormat) {
+        if (isOfflineOnlyProvider()) return
+        if (uiState.value.downloadSourcesRefreshing) return
         scope.launch {
-            var commentsToSave = existingComments
-            var commentCount = existingCommentCount
-            var commentsDisabled = existingDisabled
-            if (commentsToSave.isEmpty() && !commentsDisabled && YOUTUBE_VIDEO_ID_REGEX.matches(details.id)) {
+            uiState.update { it.copy(downloadSourcesRefreshing = true, downloadSourcesError = null) }
+            val purpose = if (format == DownloadFormat.AUDIO) {
+                ResolutionPurpose.DOWNLOAD_AUDIO
+            } else {
+                ResolutionPurpose.DOWNLOAD_VIDEO
+            }
+            runCatching {
+                youTubeRepository.fetchYouTubeVideo(targetId, purpose, forceRefresh = true)
+            }.onSuccess { refreshed ->
+                if (activeVideoIdProvider() != targetId) return@onSuccess
+                uiState.update { state ->
+                    val existing = state.details
+                    val mergedCandidates = if (existing != null) {
+                        (refreshed.nativePlaybackCandidates + existing.nativePlaybackCandidates)
+                            .distinctBy { "${it.contentType}:${it.formatId}:${it.uri}" }
+                    } else {
+                        refreshed.nativePlaybackCandidates
+                    }
+                    val mergedDetails = (existing ?: refreshed).copy(
+                        nativePlaybackCandidates = mergedCandidates,
+                        captionTracks = refreshed.captionTracks.ifEmpty { existing?.captionTracks.orEmpty() }
+                    )
+                    state.copy(
+                        details = mergedDetails,
+                        captionTracks = state.captionTracks.ifEmpty { mergedDetails.captionTracks },
+                        downloadSourcesRefreshing = false,
+                        downloadSourcesError = null
+                    )
+                }
+            }.onFailure { err ->
+                if (activeVideoIdProvider() != targetId) return@onFailure
+                uiState.update {
+                    it.copy(
+                        downloadSourcesRefreshing = false,
+                        downloadSourcesError = err.message ?: "Could not refresh download formats."
+                    )
+                }
+            }
+        }
+    }
+
+    private fun cacheOfflineExtrasForDownload(details: LiveVideoDetails, spec: DownloadRequestSpec) {
+        val currentState = uiState.value
+        val existingStateComments = if (currentState.videoId == details.id) currentState.comments else emptyList()
+        val existingStateCommentCount = if (currentState.videoId == details.id) currentState.commentCount else null
+        val existingStateDisabled = if (currentState.videoId == details.id) currentState.commentsDisabled else false
+        scope.launch {
+            val existingRow = runCatching { libraryRepository.getOfflineExtras(details.id) }.getOrNull()
+
+            var commentsToSave = existingStateComments
+            var commentCount = existingStateCommentCount
+            var commentsDisabled = existingStateDisabled
+            if (spec.saveComments && commentsToSave.isEmpty() && !commentsDisabled && YOUTUBE_VIDEO_ID_REGEX.matches(details.id)) {
                 runCatching { youTubeRepository.fetchYouTubeComments(details.id) }.onSuccess { resp ->
                     commentsToSave = resp.items
                     commentCount = resp.commentCount
                     commentsDisabled = resp.disabled
                 }
             }
-            val preferredTrack = OfflineExtrasCodec.selectPreferredOfflineCaptionTrack(details.captionTracks)
-            val cuesMap = mutableMapOf<String, List<CaptionCue>>()
-            var cachedLang: String? = null
-            if (preferredTrack != null) {
-                val cues = runCatching { youTubeRepository.loadCaptions(preferredTrack) }.getOrNull()
-                if (!cues.isNullOrEmpty()) {
-                    cuesMap[preferredTrack.id] = cues
-                    cachedLang = preferredTrack.languageCode.takeIf { it.isNotBlank() }
+
+            val tracksToFetch = if (spec.includeCaptions) {
+                val selectedIds = spec.captionTrackIds.toSet()
+                val explicit = if (selectedIds.isNotEmpty()) {
+                    details.captionTracks.filter { it.id in selectedIds }
+                        .take(DownloadComposerLogic.MAX_SELECTED_CAPTION_TRACKS)
+                } else {
+                    emptyList()
                 }
-            }
-            val tracksToSave = if (preferredTrack != null && cuesMap.containsKey(preferredTrack.id)) {
-                listOf(preferredTrack)
+                explicit.ifEmpty {
+                    listOfNotNull(OfflineExtrasCodec.selectPreferredOfflineCaptionTrack(details.captionTracks))
+                }
             } else {
                 emptyList()
             }
+
+            val cuesMap = mutableMapOf<String, List<CaptionCue>>()
+            tracksToFetch.forEach { track ->
+                val cues = runCatching { youTubeRepository.loadCaptions(track) }.getOrNull()
+                if (!cues.isNullOrEmpty()) {
+                    cuesMap[track.id] = cues
+                }
+            }
+
+            val merged = DownloadComposerLogic.mergeOfflineExtras(
+                existingCommentsJson = existingRow?.commentsJson,
+                existingCommentCount = existingRow?.commentCount,
+                existingCommentsDisabled = existingRow?.commentsDisabled ?: false,
+                existingCaptionsJson = existingRow?.captionsJson,
+                existingCaptionsLang = existingRow?.captionsLang,
+                newComments = commentsToSave,
+                newCommentCount = commentCount,
+                newCommentsDisabled = commentsDisabled,
+                saveComments = spec.saveComments,
+                newCaptionTracks = tracksToFetch,
+                newCaptionCues = cuesMap,
+                includeCaptions = spec.includeCaptions
+            )
+
             runCatching {
                 libraryRepository.saveOfflineExtras(
                     OfflineVideoExtrasEntity(
@@ -425,17 +502,32 @@ internal class PlayerSocialAndOfflineCoordinator(
                         likes = details.likes,
                         duration = details.duration,
                         durationSeconds = details.durationSeconds,
-                        commentsJson = OfflineExtrasCodec.encodeComments(commentsToSave),
-                        commentCount = commentCount,
-                        commentsDisabled = commentsDisabled,
-                        captionsJson = OfflineExtrasCodec.encodeCaptions(tracksToSave, cuesMap),
-                        captionsLang = cachedLang,
+                        commentsJson = merged.commentsJson,
+                        commentCount = merged.commentCount,
+                        commentsDisabled = merged.commentsDisabled,
+                        captionsJson = merged.captionsJson,
+                        captionsLang = merged.captionsLang,
                         updatedAt = clockMs()
                     )
                 )
             }
-            if (tracksToSave.isNotEmpty()) {
+            if (merged.captions.tracks.isNotEmpty()) {
                 runCatching { downloadRepository.markHasCaptions(details.id, true) }
+            }
+        }
+    }
+
+    fun removeDownloadFormat(item: OfflineDownloadItem) {
+        scope.launch {
+            runCatching {
+                downloadRepository.removeDownload(item.fileName)
+                val stillHasVideo = downloadRepository.downloads.value.any { it.videoId == item.videoId }
+                if (!stillHasVideo) {
+                    libraryRepository.deleteOfflineExtras(item.videoId)
+                }
+                uiState.update { it.copy(feedbackMessage = "Removed ${DownloadComposerLogic.formatDownloadBadge(item)}.") }
+            }.onFailure { err ->
+                uiState.update { it.copy(feedbackMessage = err.message ?: "Could not remove saved format.") }
             }
         }
     }
