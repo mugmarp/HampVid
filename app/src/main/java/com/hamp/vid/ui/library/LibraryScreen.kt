@@ -106,6 +106,7 @@ import androidx.compose.material3.Surface
 import com.hamp.vid.data.db.LocalVideoMetadata
 import com.hamp.vid.data.db.PlaylistModel
 import com.hamp.vid.data.download.OfflineDownloadItem
+import com.hamp.vid.domain.DownloadHubFilter
 import com.hamp.vid.domain.DownloadsHubLogic
 import com.hamp.vid.domain.MediaSelection
 import com.hamp.vid.ui.components.HampVidCategoryChip
@@ -147,12 +148,19 @@ fun LibraryScreen(
     val listState = rememberLazyListState()
 
     var playlistToDelete by remember { mutableStateOf<PlaylistModel?>(null) }
-    var downloadToDelete by remember { mutableStateOf<OfflineDownloadItem?>(null) }
-    var downloadToRename by remember { mutableStateOf<OfflineDownloadItem?>(null) }
-    var confirmClearQueue by remember { mutableStateOf(false) }
-    var confirmClearOffline by remember { mutableStateOf(false) }
+    var downloadToDeleteId by rememberSaveable { mutableStateOf<Int?>(null) }
+    var downloadToRenameId by rememberSaveable { mutableStateOf<Int?>(null) }
+    var confirmClearQueue by rememberSaveable { mutableStateOf(false) }
+    var confirmClearOffline by rememberSaveable { mutableStateOf(false) }
     var pendingResumeItemId by rememberSaveable { mutableStateOf<Int?>(null) }
+    var pendingResumeAll by rememberSaveable { mutableStateOf(false) }
     var pendingSaveItemId by rememberSaveable { mutableStateOf<Int?>(null) }
+    val downloadToDelete = remember(downloads, downloadToDeleteId) {
+        downloadToDeleteId?.let { id -> downloads.firstOrNull { it.id == id } }
+    }
+    val downloadToRename = remember(downloads, downloadToRenameId) {
+        downloadToRenameId?.let { id -> downloads.firstOrNull { it.id == id } }
+    }
     val currentDownloads by androidx.compose.runtime.rememberUpdatedState(downloads)
     val saveToDeviceLauncher = rememberLauncherForActivityResult(
         contract = remember { SaveToDeviceContract() }
@@ -178,8 +186,12 @@ fun LibraryScreen(
         contract = ActivityResultContracts.RequestPermission()
     ) { _ ->
         val pendingId = pendingResumeItemId
+        val shouldResumeAll = pendingResumeAll
         pendingResumeItemId = null
-        if (pendingId != null) {
+        pendingResumeAll = false
+        if (shouldResumeAll) {
+            viewModel.resumeAllDownloads()
+        } else if (pendingId != null) {
             currentDownloads.firstOrNull { it.id == pendingId }?.let { item ->
                 viewModel.resumeOrRetryDownload(item)
             }
@@ -199,6 +211,22 @@ fun LibraryScreen(
             notifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
         } else {
             viewModel.resumeOrRetryDownload(item)
+        }
+    }
+
+    fun resumeAllWithNotificationCheck() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            !askedNotifPermission &&
+            ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.POST_NOTIFICATIONS
+            ) != PackageManager.PERMISSION_GRANTED
+        ) {
+            askedNotifPermission = true
+            pendingResumeAll = true
+            notifPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        } else {
+            viewModel.resumeAllDownloads()
         }
     }
 
@@ -238,6 +266,15 @@ fun LibraryScreen(
     val historyEntityById = remember(history) { history.associateBy { it.videoId } }
     val historyById = remember(history) {
         history.associate { it.videoId to LocalVideoMetadata(it.title, it.channel, it.thumbnail) }
+    }
+    val hubSummary = remember(downloads) { DownloadsHubLogic.summarize(downloads) }
+    val filteredDownloads = remember(downloads, state.downloadsFilter, state.downloadsSort, state.downloadsSearchQuery) {
+        DownloadsHubLogic.filterAndSort(
+            items = downloads,
+            filter = state.downloadsFilter,
+            sort = state.downloadsSort,
+            query = state.downloadsSearchQuery
+        )
     }
 
     Scaffold(
@@ -553,18 +590,11 @@ fun LibraryScreen(
                                         )
                                     }
                                 } else {
-                                    val hubSummary = DownloadsHubLogic.summarize(downloads)
-                                    val filteredDownloads = DownloadsHubLogic.filterAndSort(
-                                        items = downloads,
-                                        filter = state.downloadsFilter,
-                                        sort = state.downloadsSort,
-                                        query = state.downloadsSearchQuery
-                                    )
                                     item(key = "storage_card") {
                                         DownloadsHubHeaderCard(
                                             summary = hubSummary,
                                             storageUsedMB = storageUsedMB,
-                                            onResumeAll = { viewModel.resumeAllDownloads() },
+                                            onResumeAll = { resumeAllWithNotificationCheck() },
                                             onPauseAll = { viewModel.pauseAllDownloads() },
                                             onClearQueue = { confirmClearQueue = true },
                                             onClearAll = { confirmClearOffline = true }
@@ -582,16 +612,27 @@ fun LibraryScreen(
                                         )
                                     }
                                     if (filteredDownloads.isEmpty()) {
+                                        val canReset = state.downloadsFilter != DownloadHubFilter.ALL || state.downloadsSearchQuery.isNotBlank()
                                         item(key = "downloads_filtered_empty") {
                                             LibraryEmptyState(
                                                 icon = Icons.Outlined.CloudDownload,
                                                 title = "No matching downloads",
-                                                detail = "Try clearing your search or choosing a different filter."
+                                                detail = "Try clearing your search or choosing a different filter.",
+                                                actionLabel = if (canReset) "Reset filters" else null,
+                                                onAction = if (canReset) {
+                                                    {
+                                                        viewModel.setDownloadsFilter(DownloadHubFilter.ALL)
+                                                        viewModel.setDownloadsSearchQuery("")
+                                                    }
+                                                } else {
+                                                    null
+                                                },
+                                                actionTestTag = "downloads_reset_filters_button"
                                             )
                                         }
                                     } else if (isTwoColumn) {
                                         val downloadRows = filteredDownloads.chunked(2)
-                                        items(downloadRows, key = { it.first().fileName }) { pair ->
+                                        items(downloadRows, key = { it.joinToString("|") { d -> d.fileName } }) { pair ->
                                             Row(
                                                 modifier = Modifier.fillMaxWidth(),
                                                 horizontalArrangement = Arrangement.spacedBy(12.dp)
@@ -628,10 +669,10 @@ fun LibraryScreen(
                                                             },
                                                             onPause = { viewModel.pauseDownload(item) },
                                                             onResumeOrRetry = { resumeDownloadWithNotificationCheck(item) },
-                                                            onRename = { downloadToRename = item },
+                                                            onRename = { downloadToRenameId = item.id },
                                                             onSaveToDevice = { launchSaveToDevice(item) },
                                                             onExport = { viewModel.exportDownload(context, item) },
-                                                            onDelete = { downloadToDelete = item }
+                                                            onDelete = { downloadToDeleteId = item.id }
                                                         )
                                                     }
                                                 }
@@ -670,10 +711,10 @@ fun LibraryScreen(
                                                 },
                                                 onPause = { viewModel.pauseDownload(item) },
                                                 onResumeOrRetry = { resumeDownloadWithNotificationCheck(item) },
-                                                onRename = { downloadToRename = item },
+                                                onRename = { downloadToRenameId = item.id },
                                                 onSaveToDevice = { launchSaveToDevice(item) },
                                                 onExport = { viewModel.exportDownload(context, item) },
-                                                onDelete = { downloadToDelete = item }
+                                                onDelete = { downloadToDeleteId = item.id }
                                             )
                                         }
                                     }
@@ -1067,17 +1108,17 @@ fun LibraryScreen(
     downloadToRename?.let { target ->
         RenameDownloadDialog(
             item = target,
-            onDismiss = { downloadToRename = null },
+            onDismiss = { downloadToRenameId = null },
             onConfirm = { newTitle ->
                 viewModel.renameDownloadTitle(target, newTitle)
-                downloadToRename = null
+                downloadToRenameId = null
             }
         )
     }
 
     downloadToDelete?.let { target ->
         AlertDialog(
-            onDismissRequest = { downloadToDelete = null },
+            onDismissRequest = { downloadToDeleteId = null },
             containerColor = MaterialTheme.colorScheme.surface,
             title = { Text(if (target.status == "completed") "Delete download" else "Cancel download") },
             text = { Text("Remove \"${target.effectiveTitle}\" from your device?") },
@@ -1085,14 +1126,14 @@ fun LibraryScreen(
                 TextButton(
                     onClick = {
                         viewModel.removeDownload(target)
-                        downloadToDelete = null
+                        downloadToDeleteId = null
                     }
                 ) {
                     Text(if (target.status == "completed") "Delete" else "Remove", color = HampVidSemantic.colors.destructive)
                 }
             },
             dismissButton = {
-                TextButton(onClick = { downloadToDelete = null }) {
+                TextButton(onClick = { downloadToDeleteId = null }) {
                     Text("Cancel")
                 }
             }

@@ -60,6 +60,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -104,9 +105,13 @@ internal fun DownloadsHubHeaderCard(
             runCatching { StatFs(context.filesDir.absolutePath).availableBytes }.getOrNull()
         }
     }
-    val usedLabel = if (storageUsedMB == null) "Calculating…" else String.format(Locale.US, "%.1f MB used", storageUsedMB)
+    val usedLabel = DownloadsHubLogic.formatStorageUsed(storageUsedMB)
     val freeLabel = DownloadComposerLogic.formatBytesHuman(freeBytes)?.let { "$it free" }
     val speedLabel = DownloadsHubLogic.formatSpeed(summary.totalSpeedBytesPerSec)
+    var lastSpeedLabel by remember { mutableStateOf("") }
+    if (speedLabel != null) {
+        lastSpeedLabel = speedLabel
+    }
 
     Column(
         modifier = Modifier
@@ -165,14 +170,14 @@ internal fun DownloadsHubHeaderCard(
             }
 
             AnimatedVisibility(visible = speedLabel != null) {
-                speedLabel?.let { speed ->
+                if (lastSpeedLabel.isNotEmpty()) {
                     Surface(
                         color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
                         shape = RoundedCornerShape(20.dp),
                         modifier = Modifier.testTag("downloads_live_speed_pill")
                     ) {
                         Text(
-                            text = speed,
+                            text = lastSpeedLabel,
                             style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
                             fontWeight = FontWeight.Bold,
                             color = MaterialTheme.colorScheme.primary,
@@ -225,18 +230,22 @@ internal fun DownloadsHubHeaderCard(
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    StorageLegendDot(
-                        color = MaterialTheme.colorScheme.primary,
-                        label = "Video (${summary.videoCount})"
-                    )
-                    StorageLegendDot(
-                        color = MaterialTheme.colorScheme.tertiary,
-                        label = "Audio (${summary.audioCount})"
-                    )
-                    if (summary.activeCount + summary.queuedCount > 0) {
+                    if (summary.readyVideoCount > 0) {
+                        StorageLegendDot(
+                            color = MaterialTheme.colorScheme.primary,
+                            label = "Video (${summary.readyVideoCount})"
+                        )
+                    }
+                    if (summary.readyAudioCount > 0) {
+                        StorageLegendDot(
+                            color = MaterialTheme.colorScheme.tertiary,
+                            label = "Audio (${summary.readyAudioCount})"
+                        )
+                    }
+                    if (summary.pendingCount > 0) {
                         StorageLegendDot(
                             color = MaterialTheme.colorScheme.outline,
-                            label = "Queue (${summary.activeCount + summary.queuedCount})"
+                            label = "Pending (${summary.pendingCount})"
                         )
                     }
                 }
@@ -244,48 +253,54 @@ internal fun DownloadsHubHeaderCard(
         }
 
         // Batch action bar
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            if (summary.resumableCount > 0) {
-                HubBatchChip(
-                    icon = Icons.Outlined.PlayArrow,
-                    label = if (summary.resumableCount == 1) "Resume (1)" else "Resume all (${summary.resumableCount})",
-                    emphasized = true,
-                    onClick = onResumeAll,
-                    modifier = Modifier.testTag("offline_resume_all_button")
-                )
-            }
-            if (summary.pausableCount > 0) {
-                HubBatchChip(
-                    icon = Icons.Outlined.Pause,
-                    label = if (summary.pausableCount == 1) "Pause (1)" else "Pause all (${summary.pausableCount})",
-                    emphasized = false,
-                    onClick = onPauseAll,
-                    modifier = Modifier.testTag("offline_pause_all_button")
-                )
-            }
-            if (summary.clearableQueueCount > 0) {
-                HubBatchChip(
-                    icon = Icons.Outlined.ClearAll,
-                    label = "Clear queue (${summary.clearableQueueCount})",
-                    emphasized = false,
-                    onClick = onClearQueue,
-                    modifier = Modifier.testTag("offline_clear_queue_button")
-                )
-            }
-            if (summary.readyCount > 0) {
-                HubBatchChip(
-                    icon = Icons.Outlined.DeleteOutline,
-                    label = "Clear all",
-                    emphasized = false,
-                    onClick = onClearAll,
-                    modifier = Modifier.testTag("offline_clear_all_button")
-                )
+        val hasBatchActions = summary.resumableCount > 0 ||
+            summary.pausableCount > 0 ||
+            summary.clearableQueueCount > 0 ||
+            summary.readyCount > 0
+        if (hasBatchActions) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                if (summary.resumableCount > 0) {
+                    HubBatchChip(
+                        icon = Icons.Outlined.PlayArrow,
+                        label = if (summary.resumableCount == 1) "Resume (1)" else "Resume all (${summary.resumableCount})",
+                        emphasized = true,
+                        onClick = onResumeAll,
+                        modifier = Modifier.testTag("offline_resume_all_button")
+                    )
+                }
+                if (summary.pausableCount > 0) {
+                    HubBatchChip(
+                        icon = Icons.Outlined.Pause,
+                        label = if (summary.pausableCount == 1) "Pause (1)" else "Pause all (${summary.pausableCount})",
+                        emphasized = false,
+                        onClick = onPauseAll,
+                        modifier = Modifier.testTag("offline_pause_all_button")
+                    )
+                }
+                if (summary.clearableQueueCount > 0) {
+                    HubBatchChip(
+                        icon = Icons.Outlined.ClearAll,
+                        label = "Clear queue (${summary.clearableQueueCount})",
+                        emphasized = false,
+                        onClick = onClearQueue,
+                        modifier = Modifier.testTag("offline_clear_queue_button")
+                    )
+                }
+                if (summary.readyCount > 0) {
+                    HubBatchChip(
+                        icon = Icons.Outlined.DeleteOutline,
+                        label = "Clear all",
+                        emphasized = false,
+                        onClick = onClearAll,
+                        modifier = Modifier.testTag("offline_clear_all_button")
+                    )
+                }
             }
         }
     }
@@ -521,6 +536,7 @@ internal fun DownloadHubCard(
     onDelete: () -> Unit
 ) {
     val isComplete = item.status == "completed"
+    val canAccessFile = isComplete && item.uri != null
     val isPausable = DownloadsHubLogic.isPausable(item.status)
     val isResumable = DownloadsHubLogic.isResumable(item.status)
     val isPublishing = item.status == "publishing"
@@ -548,7 +564,7 @@ internal fun DownloadHubCard(
             .clip(RoundedCornerShape(14.dp))
             .background(cardBg)
             .border(1.dp, cardBorder, RoundedCornerShape(14.dp))
-            .clickable(enabled = isComplete, role = Role.Button, onClick = onOpenOffline)
+            .clickable(enabled = canAccessFile, role = Role.Button, onClick = onOpenOffline)
             .padding(10.dp)
             .testTag("offline_download_row_${item.fileName}"),
         verticalArrangement = Arrangement.spacedBy(8.dp)
@@ -693,7 +709,18 @@ internal fun DownloadHubCard(
 
             // Trailing primary action + overflow menu (both 48.dp targets)
             Row(verticalAlignment = Alignment.CenterVertically) {
-                if (isPausable) {
+                if (isResumable) {
+                    IconButton(
+                        onClick = onResumeOrRetry,
+                        modifier = Modifier.testTag("offline_retry_${item.fileName}")
+                    ) {
+                        Icon(
+                            imageVector = if (item.status == "paused" || item.status == "waiting-network") Icons.Outlined.PlayArrow else Icons.Outlined.Refresh,
+                            contentDescription = if (item.status == "paused" || item.status == "waiting-network") "Resume download" else "Retry download",
+                            tint = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                } else if (isPausable) {
                     IconButton(
                         onClick = onPause,
                         modifier = Modifier.testTag("offline_pause_${item.fileName}")
@@ -701,17 +728,6 @@ internal fun DownloadHubCard(
                         Icon(
                             imageVector = Icons.Outlined.Pause,
                             contentDescription = "Pause download",
-                            tint = MaterialTheme.colorScheme.primary
-                        )
-                    }
-                } else if (isResumable) {
-                    IconButton(
-                        onClick = onResumeOrRetry,
-                        modifier = Modifier.testTag("offline_retry_${item.fileName}")
-                    ) {
-                        Icon(
-                            imageVector = if (item.status == "paused") Icons.Outlined.PlayArrow else Icons.Outlined.Refresh,
-                            contentDescription = if (item.status == "paused") "Resume download" else "Retry download",
                             tint = MaterialTheme.colorScheme.primary
                         )
                     }
@@ -739,13 +755,23 @@ internal fun DownloadHubCard(
                         expanded = menuExpanded,
                         onDismissRequest = { menuExpanded = false }
                     ) {
-                        if (isComplete) {
+                        if (canAccessFile) {
                             DropdownMenuItem(
                                 text = { Text("Play offline") },
                                 leadingIcon = { Icon(Icons.Filled.PlayArrow, contentDescription = null) },
                                 onClick = {
                                     menuExpanded = false
                                     onOpenOffline()
+                                }
+                            )
+                        }
+                        if (isResumable && isPausable) {
+                            DropdownMenuItem(
+                                text = { Text("Pause transfer") },
+                                leadingIcon = { Icon(Icons.Outlined.Pause, contentDescription = null) },
+                                onClick = {
+                                    menuExpanded = false
+                                    onPause()
                                 }
                             )
                         }
@@ -758,7 +784,7 @@ internal fun DownloadHubCard(
                             },
                             modifier = Modifier.testTag("offline_action_rename_${item.id}")
                         )
-                        if (isComplete) {
+                        if (canAccessFile) {
                             DropdownMenuItem(
                                 text = { Text("Save to device") },
                                 leadingIcon = { Icon(Icons.Outlined.SaveAlt, contentDescription = null) },
@@ -876,7 +902,7 @@ internal fun RenameDownloadDialog(
     onDismiss: () -> Unit,
     onConfirm: (String) -> Unit
 ) {
-    var draft by remember(item.id) { mutableStateOf(item.effectiveTitle) }
+    var draft by rememberSaveable(item.id) { mutableStateOf(item.effectiveTitle) }
     val trimmed = draft.trim()
     val hasCustomTitle = !item.displayTitle.isNullOrBlank() && item.displayTitle != item.title
 

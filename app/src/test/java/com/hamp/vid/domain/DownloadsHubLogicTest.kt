@@ -1,5 +1,6 @@
 package com.hamp.vid.domain
 
+import com.hamp.vid.data.download.NativeDownloads
 import com.hamp.vid.data.download.OfflineDownloadItem
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -121,7 +122,10 @@ class DownloadsHubLogicTest {
         assertEquals(2, summary.readyCount)
         assertEquals(5, summary.videoCount)
         assertEquals(1, summary.audioCount)
-        assertEquals(2, summary.pausableCount) // downloading + needs-source (excludes paused and publishing)
+        assertEquals(1, summary.readyVideoCount)
+        assertEquals(1, summary.readyAudioCount)
+        assertEquals(4, summary.pendingCount) // downloading + publishing + paused + needs-source
+        assertEquals(1, summary.pausableCount) // downloading only (matches NativeDownloads.PAUSABLE_STATUSES)
         assertEquals(2, summary.resumableCount) // paused + needs-source
         assertEquals(3, summary.clearableQueueCount) // downloading + paused + needs-source (excludes completed & publishing)
         assertEquals(2_000_000L, summary.totalSpeedBytesPerSec)
@@ -129,8 +133,29 @@ class DownloadsHubLogicTest {
         assertEquals(10_000_000L, summary.audioBytes)
         assertEquals(16_000_000L, summary.pendingBytes)
         assertFalse(DownloadsHubLogic.isPausable("publishing"))
+        assertFalse(DownloadsHubLogic.isPausable("needs-source"))
         assertFalse(DownloadsHubLogic.isClearableQueueItem("publishing"))
         assertTrue(DownloadsHubLogic.isClearableQueueItem("paused"))
+    }
+
+    @Test
+    fun `status predicates stay in exact parity with NativeDownloads constants`() {
+        val allStatuses = setOf(
+            "queued", "downloading", "retrying", "processing", "waiting-network",
+            "publishing", "paused", "failed", "needs-source", "completed", "cancelled"
+        )
+        allStatuses.forEach { status ->
+            assertEquals(
+                "ACTIVE_STATUSES mismatch for $status",
+                status in NativeDownloads.ACTIVE_STATUSES,
+                DownloadsHubLogic.isActiveTransfer(status)
+            )
+            assertEquals(
+                "PAUSABLE_STATUSES mismatch for $status",
+                status in NativeDownloads.PAUSABLE_STATUSES,
+                DownloadsHubLogic.isPausable(status)
+            )
+        }
     }
 
     @Test
@@ -162,5 +187,8 @@ class DownloadsHubLogicTest {
             DownloadsHubLogic.buildTransferMetaLine(dlItem)
         )
         assertEquals(listOf("720p", "MP4", "EN AD", "CC"), DownloadsHubLogic.formatFormatTags(dlItem))
+        assertEquals("Calculating…", DownloadsHubLogic.formatStorageUsed(null))
+        assertEquals("42.5 MB used", DownloadsHubLogic.formatStorageUsed(42.5))
+        assertEquals("1.50 GB used", DownloadsHubLogic.formatStorageUsed(1536.0))
     }
 }

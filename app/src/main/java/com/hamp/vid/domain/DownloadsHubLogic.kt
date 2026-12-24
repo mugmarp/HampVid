@@ -28,6 +28,9 @@ data class DownloadHubSummary(
     val readyCount: Int,
     val videoCount: Int,
     val audioCount: Int,
+    val readyVideoCount: Int,
+    val readyAudioCount: Int,
+    val pendingCount: Int,
     val pausableCount: Int,
     val resumableCount: Int,
     val clearableQueueCount: Int,
@@ -44,8 +47,9 @@ data class DownloadHubSummary(
  * Pure filtering, sorting, aggregation, and formatting helpers for the Phase 3 Downloads Hub.
  */
 object DownloadsHubLogic {
+    // Keep in exact parity with NativeDownloads.ACTIVE_STATUSES / PAUSABLE_STATUSES.
     private val ACTIVE_STATUSES = setOf(
-        "queued", "downloading", "processing", "retrying", "waiting-network", "needs-source", "publishing"
+        "queued", "downloading", "retrying", "processing", "waiting-network", "publishing"
     )
     private val PAUSABLE_STATUSES = ACTIVE_STATUSES - "publishing"
     private val RESUMABLE_STATUSES = setOf("paused", "failed", "needs-source", "waiting-network")
@@ -135,6 +139,9 @@ object DownloadsHubLogic {
         var ready = 0
         var video = 0
         var audio = 0
+        var readyVideo = 0
+        var readyAudio = 0
+        var pending = 0
         var pausable = 0
         var resumable = 0
         var clearableQueue = 0
@@ -158,8 +165,15 @@ object DownloadsHubLogic {
             if (item.status == "completed") {
                 ready++
                 val sz = item.sizeBytes?.takeIf { it > 0L } ?: item.total.coerceAtLeast(0L)
-                if (isAudio) audioBytes += sz else videoBytes += sz
+                if (isAudio) {
+                    readyAudio++
+                    audioBytes += sz
+                } else {
+                    readyVideo++
+                    videoBytes += sz
+                }
             } else {
+                pending++
                 pendingBytes += item.bytes.coerceAtLeast(0L)
             }
             if (isPausable(item.status)) pausable++
@@ -176,6 +190,9 @@ object DownloadsHubLogic {
             readyCount = ready,
             videoCount = video,
             audioCount = audio,
+            readyVideoCount = readyVideo,
+            readyAudioCount = readyAudio,
+            pendingCount = pending,
             pausableCount = pausable,
             resumableCount = resumable,
             clearableQueueCount = clearableQueue,
@@ -184,6 +201,13 @@ object DownloadsHubLogic {
             audioBytes = audioBytes,
             pendingBytes = pendingBytes
         )
+    }
+
+    fun formatStorageUsed(storageUsedMB: Double?): String {
+        val mb = storageUsedMB ?: return "Calculating…"
+        val bytes = (mb.coerceAtLeast(0.0) * 1024.0 * 1024.0).toLong()
+        val label = DownloadComposerLogic.formatBytesHuman(bytes) ?: "0.0 MB"
+        return "$label used"
     }
 
     fun formatSpeed(bytesPerSec: Long): String? {

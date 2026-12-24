@@ -388,40 +388,51 @@ class NativeDownloads private constructor(private val context: Context) {
     }
 
     fun clearQueue(): Int {
-        val targets = store.rows().filter { it.status != "completed" && it.status != "publishing" }
-        val cancelledRows = mutableListOf<DownloadRow>()
-        targets.forEach { row ->
-            withItemLock(row.name) {
-                val current = store.row(row.id) ?: return@withItemLock
-                if (current.status != "completed" && current.status != "publishing") {
-                    cancelledJobIds.add(current.id)
-                    store.state(current.id, "cancelled")
-                    running[current.id]?.stop()
-                    scheduler().cancel(schedulerId(current.id))
-                    metrics.clear(current.id)
-                    cancelledRows.add(current)
-                }
-            }
-        }
-        if (cancelledRows.isNotEmpty()) {
-            notifyChanged()
-            cancelledRows.forEach { row ->
-                runCatching { awaitStopped(row.id) }
-                withItemLock(row.name) {
-                    val latest = store.row(row.id)
-                    if (latest == null || latest.status == "cancelled") {
-                        runCatching { cleanup(row) }
-                        store.remove(row.id)
+        var acquired = false
+        try {
+            val cancelledRows = operations.withLock {
+                check(!clearing) { "Downloads are already being cleared." }
+                clearing = true
+                acquired = true
+                val targets = store.rows().filter { it.status != "completed" && it.status != "publishing" }
+                val collected = mutableListOf<DownloadRow>()
+                targets.forEach { row ->
+                    withItemLock(row.name) {
+                        val current = store.row(row.id) ?: return@withItemLock
+                        if (current.status != "completed" && current.status != "publishing") {
+                            cancelledJobIds.add(current.id)
+                            store.state(current.id, "cancelled")
+                            running[current.id]?.stop()
+                            scheduler().cancel(schedulerId(current.id))
+                            metrics.clear(current.id)
+                            collected.add(current)
+                        }
                     }
                 }
-                cancelledJobIds.remove(row.id)
-                missingSince.remove(row.id)
-                metrics.clear(row.id)
-                dismissStoppedNotification(row.id)
+                collected
             }
-            notifyChanged()
+            if (cancelledRows.isNotEmpty()) {
+                notifyChanged()
+                cancelledRows.forEach { row ->
+                    runCatching { awaitStopped(row.id) }
+                    withItemLock(row.name) {
+                        val latest = store.row(row.id)
+                        if (latest == null || latest.status == "cancelled") {
+                            runCatching { cleanup(row) }
+                            store.remove(row.id)
+                        }
+                    }
+                    cancelledJobIds.remove(row.id)
+                    missingSince.remove(row.id)
+                    metrics.clear(row.id)
+                    dismissStoppedNotification(row.id)
+                }
+                notifyChanged()
+            }
+            return cancelledRows.size
+        } finally {
+            if (acquired) operations.withLock { clearing = false }
         }
-        return cancelledRows.size
     }
 
     fun renameDisplayTitle(id: Int, newTitle: String): Boolean {
@@ -432,7 +443,12 @@ class NativeDownloads private constructor(private val context: Context) {
             val current = store.row(id) ?: return@withItemLock false
             val data = JSONObject(current.data.toString())
             val catalogue = data.optJSONObject("catalogue") ?: JSONObject()
-            catalogue.put("displayTitle", cleaned)
+            val originalTitle = catalogue.optString("title")
+            if (cleaned == originalTitle) {
+                catalogue.remove("displayTitle")
+            } else {
+                catalogue.put("displayTitle", cleaned)
+            }
             data.put("catalogue", catalogue)
             store.update(id, ContentValues().apply { put("data", data.toString()) })
             notifyChanged()
