@@ -106,6 +106,7 @@ import androidx.compose.material3.Surface
 import com.hamp.vid.data.db.LocalVideoMetadata
 import com.hamp.vid.data.db.PlaylistModel
 import com.hamp.vid.data.download.OfflineDownloadItem
+import com.hamp.vid.domain.DownloadsHubLogic
 import com.hamp.vid.domain.MediaSelection
 import com.hamp.vid.ui.components.HampVidCategoryChip
 import com.hamp.vid.ui.theme.HampVidColors
@@ -147,6 +148,8 @@ fun LibraryScreen(
 
     var playlistToDelete by remember { mutableStateOf<PlaylistModel?>(null) }
     var downloadToDelete by remember { mutableStateOf<OfflineDownloadItem?>(null) }
+    var downloadToRename by remember { mutableStateOf<OfflineDownloadItem?>(null) }
+    var confirmClearQueue by remember { mutableStateOf(false) }
     var confirmClearOffline by remember { mutableStateOf(false) }
     var pendingResumeItemId by rememberSaveable { mutableStateOf<Int?>(null) }
     var pendingSaveItemId by rememberSaveable { mutableStateOf<Int?>(null) }
@@ -550,33 +553,58 @@ fun LibraryScreen(
                                         )
                                     }
                                 } else {
+                                    val hubSummary = DownloadsHubLogic.summarize(downloads)
+                                    val filteredDownloads = DownloadsHubLogic.filterAndSort(
+                                        items = downloads,
+                                        filter = state.downloadsFilter,
+                                        sort = state.downloadsSort,
+                                        query = state.downloadsSearchQuery
+                                    )
                                     item(key = "storage_card") {
-                                        OfflineStorageCard(
+                                        DownloadsHubHeaderCard(
+                                            summary = hubSummary,
                                             storageUsedMB = storageUsedMB,
-                                            completedCount = downloads.count { it.status == "completed" },
-                                            resumableCount = downloads.count {
-                                                it.status in setOf("paused", "failed", "needs-source", "waiting-network")
-                                            },
                                             onResumeAll = { viewModel.resumeAllDownloads() },
+                                            onPauseAll = { viewModel.pauseAllDownloads() },
+                                            onClearQueue = { confirmClearQueue = true },
                                             onClearAll = { confirmClearOffline = true }
                                         )
                                     }
-                                    val downloadRows = if (isTwoColumn) downloads.chunked(2) else emptyList()
-                                    if (isTwoColumn) {
+                                    item(key = "downloads_search_filter") {
+                                        DownloadsSearchAndFilterBar(
+                                            items = downloads,
+                                            query = state.downloadsSearchQuery,
+                                            activeFilter = state.downloadsFilter,
+                                            activeSort = state.downloadsSort,
+                                            onQueryChange = { viewModel.setDownloadsSearchQuery(it) },
+                                            onFilterChange = { viewModel.setDownloadsFilter(it) },
+                                            onSortChange = { viewModel.setDownloadsSort(it) }
+                                        )
+                                    }
+                                    if (filteredDownloads.isEmpty()) {
+                                        item(key = "downloads_filtered_empty") {
+                                            LibraryEmptyState(
+                                                icon = Icons.Outlined.CloudDownload,
+                                                title = "No matching downloads",
+                                                detail = "Try clearing your search or choosing a different filter."
+                                            )
+                                        }
+                                    } else if (isTwoColumn) {
+                                        val downloadRows = filteredDownloads.chunked(2)
                                         items(downloadRows, key = { it.first().fileName }) { pair ->
                                             Row(
                                                 modifier = Modifier.fillMaxWidth(),
-                                                horizontalArrangement = Arrangement.spacedBy(16.dp)
+                                                horizontalArrangement = Arrangement.spacedBy(12.dp)
                                             ) {
                                                 pair.forEach { item ->
                                                     Box(modifier = Modifier.weight(1f)) {
-                                                        OfflineDownloadRow(
+                                                        DownloadHubCard(
                                                             item = item,
-                                                            onOpen = {
+                                                            onOpenOffline = {
                                                                 if (item.status == "completed" && item.uri != null) {
                                                                     onOpenVideo(
                                                                         item.videoId,
-                                                                        item.title,
+                                                                        item.effectiveTitle,
                                                                         item.channel,
                                                                         item.thumbnail,
                                                                         item.uri,
@@ -586,8 +614,21 @@ fun LibraryScreen(
                                                                     )
                                                                 }
                                                             },
+                                                            onOpenSourceOnline = {
+                                                                onOpenVideo(
+                                                                    item.videoId,
+                                                                    item.effectiveTitle,
+                                                                    item.channel,
+                                                                    item.thumbnail,
+                                                                    null,
+                                                                    null,
+                                                                    0,
+                                                                    false
+                                                                )
+                                                            },
                                                             onPause = { viewModel.pauseDownload(item) },
                                                             onResumeOrRetry = { resumeDownloadWithNotificationCheck(item) },
+                                                            onRename = { downloadToRename = item },
                                                             onSaveToDevice = { launchSaveToDevice(item) },
                                                             onExport = { viewModel.exportDownload(context, item) },
                                                             onDelete = { downloadToDelete = item }
@@ -598,14 +639,14 @@ fun LibraryScreen(
                                             }
                                         }
                                     } else {
-                                        items(downloads, key = { it.fileName }) { item ->
-                                            OfflineDownloadRow(
+                                        items(filteredDownloads, key = { it.fileName }) { item ->
+                                            DownloadHubCard(
                                                 item = item,
-                                                onOpen = {
+                                                onOpenOffline = {
                                                     if (item.status == "completed" && item.uri != null) {
                                                         onOpenVideo(
                                                             item.videoId,
-                                                            item.title,
+                                                            item.effectiveTitle,
                                                             item.channel,
                                                             item.thumbnail,
                                                             item.uri,
@@ -615,8 +656,21 @@ fun LibraryScreen(
                                                         )
                                                     }
                                                 },
+                                                onOpenSourceOnline = {
+                                                    onOpenVideo(
+                                                        item.videoId,
+                                                        item.effectiveTitle,
+                                                        item.channel,
+                                                        item.thumbnail,
+                                                        null,
+                                                        null,
+                                                        0,
+                                                        false
+                                                    )
+                                                },
                                                 onPause = { viewModel.pauseDownload(item) },
                                                 onResumeOrRetry = { resumeDownloadWithNotificationCheck(item) },
+                                                onRename = { downloadToRename = item },
                                                 onSaveToDevice = { launchSaveToDevice(item) },
                                                 onExport = { viewModel.exportDownload(context, item) },
                                                 onDelete = { downloadToDelete = item }
@@ -1010,12 +1064,23 @@ fun LibraryScreen(
         )
     }
 
+    downloadToRename?.let { target ->
+        RenameDownloadDialog(
+            item = target,
+            onDismiss = { downloadToRename = null },
+            onConfirm = { newTitle ->
+                viewModel.renameDownloadTitle(target, newTitle)
+                downloadToRename = null
+            }
+        )
+    }
+
     downloadToDelete?.let { target ->
         AlertDialog(
             onDismissRequest = { downloadToDelete = null },
             containerColor = MaterialTheme.colorScheme.surface,
-            title = { Text("Delete download") },
-            text = { Text("Remove \"${target.title}\" from your device?") },
+            title = { Text(if (target.status == "completed") "Delete download" else "Cancel download") },
+            text = { Text("Remove \"${target.effectiveTitle}\" from your device?") },
             confirmButton = {
                 TextButton(
                     onClick = {
@@ -1023,11 +1088,36 @@ fun LibraryScreen(
                         downloadToDelete = null
                     }
                 ) {
-                    Text("Delete", color = HampVidSemantic.colors.destructive)
+                    Text(if (target.status == "completed") "Delete" else "Remove", color = HampVidSemantic.colors.destructive)
                 }
             },
             dismissButton = {
                 TextButton(onClick = { downloadToDelete = null }) {
+                    Text("Cancel")
+                }
+            }
+        )
+    }
+
+    if (confirmClearQueue) {
+        AlertDialog(
+            onDismissRequest = { confirmClearQueue = false },
+            containerColor = MaterialTheme.colorScheme.surface,
+            title = { Text("Clear download queue?") },
+            text = { Text("Stop and remove queued, paused, and failed transfers. Completed offline files will be kept.") },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        viewModel.clearQueueDownloads()
+                        confirmClearQueue = false
+                    },
+                    modifier = Modifier.testTag("confirm_clear_queue_button")
+                ) {
+                    Text("Clear queue", color = HampVidSemantic.colors.destructive)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmClearQueue = false }) {
                     Text("Cancel")
                 }
             }

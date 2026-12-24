@@ -12,6 +12,8 @@ import com.hamp.vid.data.db.LocalVideoMetadata
 import com.hamp.vid.data.db.PlaylistModel
 import com.hamp.vid.data.download.DownloadRepository
 import com.hamp.vid.data.download.OfflineDownloadItem
+import com.hamp.vid.domain.DownloadHubFilter
+import com.hamp.vid.domain.DownloadHubSort
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -47,6 +49,9 @@ data class LibraryUiState(
     val editPlaylistIsPrivate: Boolean = true,
     val isSavingPlaylistEdit: Boolean = false,
     val isRefreshingOffline: Boolean = false,
+    val downloadsFilter: DownloadHubFilter = DownloadHubFilter.ALL,
+    val downloadsSort: DownloadHubSort = DownloadHubSort.NEWEST,
+    val downloadsSearchQuery: String = "",
     val snackbarMessage: String? = null
 )
 
@@ -342,6 +347,76 @@ class LibraryViewModel(
                 }
                 .onFailure { err ->
                     _uiState.update { it.copy(snackbarMessage = err.message ?: "Could not resume downloads.") }
+                }
+        }
+    }
+
+    fun setDownloadsFilter(filter: DownloadHubFilter) {
+        _uiState.update { it.copy(downloadsFilter = filter) }
+    }
+
+    fun setDownloadsSort(sort: DownloadHubSort) {
+        _uiState.update { it.copy(downloadsSort = sort) }
+    }
+
+    fun setDownloadsSearchQuery(query: String) {
+        _uiState.update { it.copy(downloadsSearchQuery = query) }
+    }
+
+    fun pauseAllDownloads() {
+        viewModelScope.launch {
+            runCatching { downloadRepository.pauseAllDownloads() }
+                .onSuccess { count ->
+                    val message = when (count) {
+                        0 -> "No active or queued downloads to pause."
+                        1 -> "Paused 1 download."
+                        else -> "Paused $count downloads."
+                    }
+                    _uiState.update { it.copy(snackbarMessage = message) }
+                }
+                .onFailure { err ->
+                    _uiState.update { it.copy(snackbarMessage = err.message ?: "Could not pause downloads.") }
+                }
+        }
+    }
+
+    fun clearQueueDownloads() {
+        viewModelScope.launch {
+            val previousVideoIds = downloadRepository.downloads.value.map { it.videoId }.toSet()
+            runCatching { downloadRepository.clearQueueDownloads() }
+                .onSuccess { count ->
+                    val remainingVideoIds = downloadRepository.downloads.value.map { it.videoId }.toSet()
+                    val orphaned = previousVideoIds - remainingVideoIds
+                    orphaned.forEach { vid ->
+                        runCatching { libraryRepository.deleteOfflineExtras(vid) }
+                    }
+                    val message = when (count) {
+                        0 -> "Queue is already empty."
+                        1 -> "Cleared 1 queued item."
+                        else -> "Cleared $count queued items."
+                    }
+                    _uiState.update { it.copy(snackbarMessage = message) }
+                }
+                .onFailure { err ->
+                    _uiState.update { it.copy(snackbarMessage = err.message ?: "Could not clear queue.") }
+                }
+        }
+    }
+
+    fun renameDownloadTitle(item: OfflineDownloadItem, newTitle: String) {
+        val trimmed = newTitle.trim()
+        if (trimmed.isEmpty()) return
+        viewModelScope.launch {
+            runCatching { downloadRepository.renameDownloadTitle(item.id, trimmed) }
+                .onSuccess { updated ->
+                    _uiState.update {
+                        it.copy(
+                            snackbarMessage = if (updated) "Renamed download." else "Could not rename download."
+                        )
+                    }
+                }
+                .onFailure { err ->
+                    _uiState.update { it.copy(snackbarMessage = err.message ?: "Could not rename download.") }
                 }
         }
     }
