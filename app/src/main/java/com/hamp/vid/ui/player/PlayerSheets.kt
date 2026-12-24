@@ -105,9 +105,6 @@ internal fun PlayerModalSheets(
     playlists: List<PlaylistModel>,
     showDownloadSheet: Boolean,
     onDismissDownloadSheet: () -> Unit,
-    showDownloadedOptionsDialog: Boolean,
-    onDismissDownloadedOptionsDialog: () -> Unit,
-    onOpenDownloadSheetFromDialog: () -> Unit,
     showSpeedSheet: Boolean,
     onDismissSpeedSheet: () -> Unit,
     onSelectSpeed: (Float) -> Unit,
@@ -171,51 +168,14 @@ internal fun PlayerModalSheets(
             speedLimitKbps = speedLimitKbps,
             onDismiss = onDismissDownloadSheet,
             onRefreshSources = { format -> viewModel.refreshDownloadSources(format) },
+            onRetryFormat = { item ->
+                onDismissDownloadSheet()
+                viewModel.retryDownload(item)
+            },
             onRemoveFormat = { item -> viewModel.removeDownloadFormat(item) },
             onSubmit = { spec ->
                 onDismissDownloadSheet()
                 startDownloadWithNotificationCheck(spec)
-            }
-        )
-    }
-
-    if (showDownloadedOptionsDialog) {
-        AlertDialog(
-            onDismissRequest = onDismissDownloadedOptionsDialog,
-            containerColor = MaterialTheme.colorScheme.surface,
-            title = { Text("Offline Media") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Text("\"${state.title}\" has saved formats in your Library. Save a format again to repair a missing file.")
-                    TextButton(
-                        onClick = {
-                            onDismissDownloadedOptionsDialog()
-                            viewModel.deleteDownloadsForVideo()
-                        },
-                        modifier = Modifier.testTag("offline_options_delete_button")
-                    ) {
-                        Text("Delete saved formats", color = HampVidSemantic.colors.destructive)
-                    }
-                }
-            },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        onDismissDownloadedOptionsDialog()
-                        onOpenDownloadSheetFromDialog()
-                    },
-                    modifier = Modifier.testTag("offline_options_save_another_button")
-                ) {
-                    Text("Save another format")
-                }
-            },
-            dismissButton = {
-                TextButton(
-                    onClick = onDismissDownloadedOptionsDialog,
-                    modifier = Modifier.testTag("offline_options_cancel_button")
-                ) {
-                    Text("Cancel")
-                }
             }
         )
     }

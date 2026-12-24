@@ -17,6 +17,7 @@ import com.hamp.vid.domain.DownloadRequestSpec
 import com.hamp.vid.domain.LiveState
 import com.hamp.vid.domain.LiveVideoDetails
 import com.hamp.vid.domain.ResolutionPurpose
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -43,6 +44,8 @@ internal class PlayerSocialAndOfflineCoordinator(
 ) {
     private var historyLookupJob: Job? = null
     private var offlineExtrasJob: Job? = null
+    private var refreshDownloadSourcesJob: Job? = null
+    private var activeRefreshFormat: DownloadFormat? = null
 
     var offlineCaptionCuesByTrackId: Map<String, List<CaptionCue>> = emptyMap()
         private set
@@ -386,20 +389,32 @@ internal class PlayerSocialAndOfflineCoordinator(
         }
     }
 
+    fun retryDownload(item: OfflineDownloadItem) {
+        scope.launch {
+            runCatching {
+                downloadRepository.resumeOrRetryDownload(item)
+                uiState.update { it.copy(feedbackMessage = "Retrying ${DownloadComposerLogic.formatDownloadBadge(item)}…") }
+            }.onFailure { err ->
+                uiState.update { it.copy(feedbackMessage = err.message ?: "Could not retry download.") }
+            }
+        }
+    }
+
     fun refreshDownloadSources(targetId: String, format: DownloadFormat) {
         if (isOfflineOnlyProvider()) return
-        if (uiState.value.downloadSourcesRefreshing) return
-        scope.launch {
+        if (refreshDownloadSourcesJob?.isActive == true && activeRefreshFormat == format) return
+        refreshDownloadSourcesJob?.cancel()
+        activeRefreshFormat = format
+        refreshDownloadSourcesJob = scope.launch {
             uiState.update { it.copy(downloadSourcesRefreshing = true, downloadSourcesError = null) }
             val purpose = if (format == DownloadFormat.AUDIO) {
                 ResolutionPurpose.DOWNLOAD_AUDIO
             } else {
                 ResolutionPurpose.DOWNLOAD_VIDEO
             }
-            runCatching {
-                youTubeRepository.fetchYouTubeVideo(targetId, purpose, forceRefresh = true)
-            }.onSuccess { refreshed ->
-                if (activeVideoIdProvider() != targetId) return@onSuccess
+            try {
+                val refreshed = youTubeRepository.fetchYouTubeVideo(targetId, purpose, forceRefresh = true)
+                if (activeVideoIdProvider() != targetId) return@launch
                 uiState.update { state ->
                     val existing = state.details
                     val mergedCandidates = if (existing != null) {
@@ -419,13 +434,19 @@ internal class PlayerSocialAndOfflineCoordinator(
                         downloadSourcesError = null
                     )
                 }
-            }.onFailure { err ->
-                if (activeVideoIdProvider() != targetId) return@onFailure
+            } catch (e: CancellationException) {
+                throw e
+            } catch (err: Exception) {
+                if (activeVideoIdProvider() != targetId) return@launch
                 uiState.update {
                     it.copy(
                         downloadSourcesRefreshing = false,
                         downloadSourcesError = err.message ?: "Could not refresh download formats."
                     )
+                }
+            } finally {
+                if (activeRefreshFormat == format) {
+                    activeRefreshFormat = null
                 }
             }
         }
@@ -436,7 +457,12 @@ internal class PlayerSocialAndOfflineCoordinator(
         val existingStateComments = if (currentState.videoId == details.id) currentState.comments else emptyList()
         val existingStateCommentCount = if (currentState.videoId == details.id) currentState.commentCount else null
         val existingStateDisabled = if (currentState.videoId == details.id) currentState.commentsDisabled else false
-        scope.launch {
+        val availableCaptionTracks = if (currentState.videoId == details.id) {
+            (currentState.captionTracks + details.captionTracks).distinctBy { it.id }
+        } else {
+            details.captionTracks
+        }
+        downloadRepository.launchBackgroundTask {
             val existingRow = runCatching { libraryRepository.getOfflineExtras(details.id) }.getOrNull()
 
             var commentsToSave = existingStateComments
@@ -453,13 +479,13 @@ internal class PlayerSocialAndOfflineCoordinator(
             val tracksToFetch = if (spec.includeCaptions) {
                 val selectedIds = spec.captionTrackIds.toSet()
                 val explicit = if (selectedIds.isNotEmpty()) {
-                    details.captionTracks.filter { it.id in selectedIds }
+                    availableCaptionTracks.filter { it.id in selectedIds }
                         .take(DownloadComposerLogic.MAX_SELECTED_CAPTION_TRACKS)
                 } else {
                     emptyList()
                 }
                 explicit.ifEmpty {
-                    listOfNotNull(OfflineExtrasCodec.selectPreferredOfflineCaptionTrack(details.captionTracks))
+                    listOfNotNull(OfflineExtrasCodec.selectPreferredOfflineCaptionTrack(availableCaptionTracks))
                 }
             } else {
                 emptyList()

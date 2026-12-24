@@ -231,7 +231,6 @@ fun PlayerScreen(
     var descriptionExpanded by remember { mutableStateOf(false) }
 
     var showDownloadSheet by remember { mutableStateOf(false) }
-    var showDownloadedOptionsDialog by remember { mutableStateOf(false) }
     var showSpeedSheet by remember { mutableStateOf(false) }
     var showCaptionsSheet by remember { mutableStateOf(false) }
     var showAudioTracksSheet by remember { mutableStateOf(false) }
@@ -428,7 +427,6 @@ fun PlayerScreen(
     }
 
     val anyModalOpen = showDownloadSheet ||
-        showDownloadedOptionsDialog ||
         showSpeedSheet ||
         showCaptionsSheet ||
         showAudioTracksSheet ||
@@ -1471,9 +1469,6 @@ fun PlayerScreen(
         playlists = playlists,
         showDownloadSheet = showDownloadSheet,
         onDismissDownloadSheet = { showDownloadSheet = false },
-        showDownloadedOptionsDialog = showDownloadedOptionsDialog,
-        onDismissDownloadedOptionsDialog = { showDownloadedOptionsDialog = false },
-        onOpenDownloadSheetFromDialog = { showDownloadSheet = true },
         downloadsForVideo = downloadsForVideo,
         allowMobileData = allowMobileDataDownloads,
         speedLimitKbps = downloadSpeedLimitKbps,

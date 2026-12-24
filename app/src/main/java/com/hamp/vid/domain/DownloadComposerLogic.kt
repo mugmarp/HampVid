@@ -28,17 +28,18 @@ object DownloadComposerLogic {
         }
         if (hasDirectAudio) return null
         val mp4 = MediaSelection.selectDownloadSource(sources, DownloadFormat.MP4, now = now) ?: return null
-        val (bytes, _) = MediaSelection.estimateSourceBytes(mp4.source, durationSeconds)
+        // Do not surface the full progressive MP4 video+audio byte size as the extracted audio size.
         return DownloadFormatOption(
             id = EXTRACT_FALLBACK_OPTION_ID,
             format = DownloadFormat.AUDIO,
             label = "AAC Audio",
-            detail = "Extracts AAC · M4A",
+            detail = "Extracts AAC · M4A (from MP4)",
             codecBadge = "AAC",
             extension = "m4a",
             mimeType = "audio/mp4",
-            estimatedBytes = bytes,
-            isEstimatedSize = bytes != null,
+            formatId = mp4.source.formatId,
+            estimatedBytes = null,
+            isEstimatedSize = false,
             requiresMux = false
         )
     }
@@ -52,7 +53,7 @@ object DownloadComposerLogic {
         val effectiveTrackKey = when {
             option.format == DownloadFormat.AUDIO -> option.audioTrackKey ?: selectedAudioTrackKey
             option.requiresMux -> option.audioTrackKey ?: selectedAudioTrackKey
-            else -> selectedAudioTrackKey
+            else -> option.audioTrackKey
         }
         val effectiveBaseLang = effectiveTrackKey
             ?.substringBefore(':')
@@ -70,25 +71,46 @@ object DownloadComposerLogic {
                     when {
                         option.audioBitrateKbps != null && item.audioBitrateKbps != null ->
                             kotlin.math.abs(item.audioBitrateKbps - option.audioBitrateKbps) <= 12
-                        option.id == EXTRACT_FALLBACK_OPTION_ID -> item.format == DownloadFormat.AUDIO.key
+                        option.id == EXTRACT_FALLBACK_OPTION_ID ->
+                            item.audioBitrateKbps == null ||
+                                (!option.formatId.isNullOrBlank() && item.targetFormatId == option.formatId)
                         else -> item.audioBitrateKbps == null
                     }
                 }
             }
             if (!tierMatch) return@firstOrNull false
             if (!effectiveTrackKey.isNullOrBlank() && !item.audioTrackKey.isNullOrBlank()) {
-                if (item.audioTrackKey == effectiveTrackKey) return@firstOrNull true
-                val itemLang = item.audioLanguage?.let { AudioTrackSupport.baseLanguage(it) }
-                if (effectiveBaseLang != null && itemLang != null && itemLang == effectiveBaseLang) {
-                    return@firstOrNull true
-                }
-                return@firstOrNull false
+                return@firstOrNull item.audioTrackKey == effectiveTrackKey
             }
             if (!effectiveBaseLang.isNullOrBlank() && !item.audioLanguage.isNullOrBlank()) {
                 return@firstOrNull AudioTrackSupport.baseLanguage(item.audioLanguage) == effectiveBaseLang
             }
             true
         }
+    }
+
+    fun isLowStorage(estimatedBytes: Long?, availableBytes: Long?): Boolean {
+        val needed = estimatedBytes?.takeIf { it > 0L } ?: return false
+        val free = availableBytes?.takeIf { it >= 0L } ?: return false
+        return needed > free
+    }
+
+    fun formatNativeAudioNote(options: List<DownloadFormatOption>): String {
+        val exts = options
+            .filter { it.format == DownloadFormat.AUDIO && it.extension != "mp3" }
+            .map {
+                when (val ext = it.extension.lowercase(Locale.US)) {
+                    "webm" -> "WebM"
+                    else -> ext.uppercase(Locale.US)
+                }
+            }
+            .distinct()
+        val label = when {
+            exts.isEmpty() -> "M4A/WebM"
+            exts.size == 1 -> exts.first()
+            else -> exts.joinToString("/")
+        }
+        return "Saves native $label audio directly without lossy MP3 re-encoding."
     }
 
     fun formatMatchBadgeLabel(status: String): String = when (status) {
@@ -125,7 +147,13 @@ object DownloadComposerLogic {
             parts.add("MP4")
         }
         item.audioLanguage?.takeIf { it.isNotBlank() }?.let { lang ->
-            parts.add(AudioTrackSupport.baseLanguage(lang)?.uppercase(Locale.US) ?: lang.uppercase(Locale.US))
+            val base = AudioTrackSupport.baseLanguage(lang)?.uppercase(Locale.US) ?: lang.uppercase(Locale.US)
+            val kindSuffix = when {
+                item.audioTrackKey?.endsWith(":desc") == true -> " (AD)"
+                item.audioTrackKey?.endsWith(":dub") == true -> " (Dub)"
+                else -> ""
+            }
+            parts.add("$base$kindSuffix")
         }
         return parts.joinToString(" · ")
     }

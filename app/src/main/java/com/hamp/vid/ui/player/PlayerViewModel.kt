@@ -1066,6 +1066,9 @@ class PlayerViewModel(
     fun refreshDownloadSources(format: DownloadFormat) =
         socialCoordinator.refreshDownloadSources(activeVideoId, format)
 
+    fun retryDownload(item: OfflineDownloadItem) =
+        socialCoordinator.retryDownload(item)
+
     fun removeDownloadFormat(item: OfflineDownloadItem) =
         socialCoordinator.removeDownloadFormat(item)
 

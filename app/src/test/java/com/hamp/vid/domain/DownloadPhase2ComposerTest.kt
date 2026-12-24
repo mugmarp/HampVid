@@ -1,8 +1,11 @@
 package com.hamp.vid.domain
 
 import com.hamp.vid.data.db.OfflineExtrasCodec
+import com.hamp.vid.data.download.DownloadRepository
 import com.hamp.vid.data.download.OfflineDownloadItem
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -138,8 +141,9 @@ class DownloadPhase2ComposerTest {
         assertEquals(DownloadFormat.AUDIO, fallback.format)
         assertEquals("m4a", fallback.extension)
         assertEquals("AAC", fallback.codecBadge)
-        assertEquals(8_388_608L, fallback.estimatedBytes)
-        assertTrue(fallback.isEstimatedSize)
+        assertEquals("18", fallback.formatId)
+        assertNull(fallback.estimatedBytes)
+        assertFalse(fallback.isEstimatedSize)
     }
 
     @Test
@@ -289,5 +293,112 @@ class DownloadPhase2ComposerTest {
         assertEquals(listOf("tr_en", "tr_es"), added.captions.tracks.map { it.id })
         assertEquals(2, added.captions.cuesByTrackId.size)
         assertEquals("en", added.captionsLang)
+    }
+
+    @Test
+    fun `findMatchingDownload keeps orig and desc distinct and ignores track selector for progressive MP4`() {
+        val enDescOption = DownloadFormatOption(
+            id = "mp4_720_desc",
+            format = DownloadFormat.MP4,
+            label = "720p",
+            detail = "H.264 · Muxed",
+            codecBadge = "H.264",
+            extension = "mp4",
+            mimeType = "video/mp4",
+            height = 720,
+            requiresMux = true,
+            audioTrackKey = "en:desc"
+        )
+        val enOrigSaved = sampleDownloadItem(
+            id = 10, fileName = "v_720p_f136_en.mp4", status = "completed",
+            resolutionHeight = 720, audioLanguage = "en", audioTrackKey = "en:orig"
+        )
+        assertNull(DownloadComposerLogic.findMatchingDownload(enDescOption, listOf(enOrigSaved), "en:desc"))
+
+        val progOption = DownloadFormatOption(
+            id = "mp4_360_prog",
+            format = DownloadFormat.MP4,
+            label = "360p",
+            detail = "H.264 · Direct",
+            codecBadge = "H.264",
+            extension = "mp4",
+            mimeType = "video/mp4",
+            height = 360,
+            requiresMux = false,
+            audioTrackKey = null
+        )
+        val progSaved = sampleDownloadItem(
+            id = 11, fileName = "v_360p_f18_en.mp4", status = "completed",
+            resolutionHeight = 360, audioLanguage = "en", audioTrackKey = "en:orig"
+        )
+        assertEquals(11, DownloadComposerLogic.findMatchingDownload(progOption, listOf(progSaved), "es:dub")?.id)
+    }
+
+    @Test
+    fun `findMatchingDownload does not match direct bitrate M4A against extract fallback option`() {
+        val fallbackOption = DownloadFormatOption(
+            id = DownloadComposerLogic.EXTRACT_FALLBACK_OPTION_ID,
+            format = DownloadFormat.AUDIO,
+            label = "AAC Audio",
+            detail = "Extracts AAC · M4A (from MP4)",
+            codecBadge = "AAC",
+            extension = "m4a",
+            mimeType = "audio/mp4",
+            formatId = "18",
+            audioBitrateKbps = null
+        )
+        val direct128 = sampleDownloadItem(
+            id = 20, fileName = "a_128k_f140_en.m4a", format = DownloadFormat.AUDIO.key,
+            resolutionHeight = null, audioBitrateKbps = 128, audioLanguage = "en", audioTrackKey = "en:orig"
+        ).copy(targetFormatId = "140")
+        assertNull(DownloadComposerLogic.findMatchingDownload(fallbackOption, listOf(direct128), null))
+
+        val extracted = sampleDownloadItem(
+            id = 21, fileName = "a_f18_en.m4a", format = DownloadFormat.AUDIO.key,
+            resolutionHeight = null, audioBitrateKbps = null, audioLanguage = "en", audioTrackKey = "en:orig"
+        ).copy(targetFormatId = "18")
+        assertEquals(21, DownloadComposerLogic.findMatchingDownload(fallbackOption, listOf(direct128, extracted), null)?.id)
+    }
+
+    @Test
+    fun `isLowStorage, formatNativeAudioNote, badge suffixes and qualified filenames behave accurately`() {
+        assertFalse(DownloadComposerLogic.isLowStorage(null, 100L))
+        assertFalse(DownloadComposerLogic.isLowStorage(500L, null))
+        assertFalse(DownloadComposerLogic.isLowStorage(500L, 1_000L))
+        assertTrue(DownloadComposerLogic.isLowStorage(2_000L, 1_000L))
+
+        val m4aOnly = DownloadFormatOption(
+            id = "a1", format = DownloadFormat.AUDIO, label = "128 kbps",
+            detail = "AAC · M4A", codecBadge = "AAC", extension = "m4a", mimeType = "audio/mp4"
+        )
+        val webmOnly = DownloadFormatOption(
+            id = "a2", format = DownloadFormat.AUDIO, label = "160 kbps",
+            detail = "Opus · WebM", codecBadge = "Opus", extension = "webm", mimeType = "audio/webm"
+        )
+        assertEquals(
+            "Saves native M4A audio directly without lossy MP3 re-encoding.",
+            DownloadComposerLogic.formatNativeAudioNote(listOf(m4aOnly))
+        )
+        assertEquals(
+            "Saves native M4A/WebM audio directly without lossy MP3 re-encoding.",
+            DownloadComposerLogic.formatNativeAudioNote(listOf(m4aOnly, webmOnly))
+        )
+
+        val descItem = sampleDownloadItem(
+            fileName = "v.mp4", resolutionHeight = 720, audioLanguage = "en", audioTrackKey = "en:desc"
+        )
+        val dubItem = sampleDownloadItem(
+            fileName = "v.mp4", resolutionHeight = 720, audioLanguage = "es", audioTrackKey = "es:dub"
+        )
+        assertEquals("720p · MP4 · EN (AD)", DownloadComposerLogic.formatDownloadBadge(descItem))
+        assertEquals("720p · MP4 · ES (Dub)", DownloadComposerLogic.formatDownloadBadge(dubItem))
+
+        val f30 = DownloadRepository.suggestQualifiedFileName("vid123", "mp4", height = 1080, fps = 30, formatId = "137", audioLang = "en")
+        val f60 = DownloadRepository.suggestQualifiedFileName("vid123", "mp4", height = 1080, fps = 60, formatId = "299", audioLang = "en")
+        assertNotEquals(f30, f60)
+
+        val origAudio = DownloadRepository.suggestQualifiedFileName("vid123", "m4a", audioBitrateKbps = 128, formatId = "140_en", audioLang = "en")
+        val descAudio = DownloadRepository.suggestQualifiedFileName("vid123", "m4a", audioBitrateKbps = 128, formatId = "140_desc", audioLang = "en")
+        assertNotEquals(origAudio, descAudio)
     }
 }

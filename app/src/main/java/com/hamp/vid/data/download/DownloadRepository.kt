@@ -74,6 +74,14 @@ class DownloadRepository(
         scope.coroutineContext[Job]?.cancel()
     }
 
+    /**
+     * Runs repository-owned post-enqueue work (e.g., offline captions/comments caching)
+     * on the download repository scope so leaving the player does not cancel it.
+     */
+    fun launchBackgroundTask(block: suspend () -> Unit): Job = scope.launch {
+        block()
+    }
+
     internal fun handleNotificationRetry(jobId: Int) {
         autoRecoveryAttempts.remove(jobId)
         failedClientsByJob.remove(jobId)
@@ -321,7 +329,9 @@ class DownloadRepository(
                 extension = ext,
                 height = resolvedHeight,
                 audioBitrateKbps = if (format == DownloadFormat.AUDIO) resolvedKbps else null,
-                audioLang = resolvedAudioLang
+                audioLang = resolvedAudioLang,
+                fps = if (format == DownloadFormat.MP4) selection.source.fps else null,
+                formatId = selection.source.formatId ?: spec.preferredFormatId
             )
             if (selection.requiresMux && pairedAudio != null) {
                 val audioBytes = pairedAudio.contentLength?.toLongOrNull()?.takeIf { it > 0 }
@@ -390,15 +400,22 @@ class DownloadRepository(
                 val audioOnlyCandidate = mp4.audioSource ?: mp4.source
                 val usesDirectAudio = mp4.audioSource != null
                 val expectedBytes = audioOnlyCandidate.contentLength?.toLongOrNull()?.takeIf { it > 0 }
-                val resolvedKbps = audioOnlyCandidate.bitrate?.takeIf { it > 0L }?.let { (it / 1000L).toInt().coerceAtLeast(1) }
-                    ?: spec.audioBitrateKbps
+                val resolvedKbps = if (usesDirectAudio) {
+                    audioOnlyCandidate.bitrate?.takeIf { it > 0L }?.let { (it / 1000L).toInt().coerceAtLeast(1) }
+                        ?: spec.audioBitrateKbps
+                } else {
+                    // Progressive MP4 bitrate combines video + audio; do not store it as audioBitrateKbps.
+                    spec.audioBitrateKbps
+                }
                 val resolvedAudioLang = audioOnlyCandidate.audioLanguage ?: spec.audioLanguage
+                val resolvedFormatId = audioOnlyCandidate.formatId ?: spec.preferredFormatId
                 return TransferPlan(
                     fileName = suggestQualifiedFileName(
                         videoId = videoId,
                         extension = "m4a",
                         audioBitrateKbps = resolvedKbps,
-                        audioLang = resolvedAudioLang
+                        audioLang = resolvedAudioLang,
+                        formatId = resolvedFormatId
                     ),
                     uri = audioOnlyCandidate.uri,
                     headers = audioOnlyCandidate.headers,
@@ -411,7 +428,7 @@ class DownloadRepository(
                     audioLanguage = resolvedAudioLang,
                     audioTrackKey = AudioTrackSupport.trackKey(audioOnlyCandidate),
                     audioTrackLabel = audioOnlyCandidate.audioTrackDisplayName,
-                    targetFormatId = audioOnlyCandidate.formatId ?: spec.preferredFormatId
+                    targetFormatId = resolvedFormatId
                 )
             }
         }
