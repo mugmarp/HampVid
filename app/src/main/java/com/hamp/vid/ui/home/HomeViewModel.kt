@@ -43,7 +43,7 @@ class HomeViewModel(
     val uiState: StateFlow<HomeUiState> = _uiState.asStateFlow()
 
     private var fetchJob: Job? = null
-    private var refreshNonce = 0
+    private var refreshNonce = kotlin.random.Random.nextInt(1, 10_000)
 
     init {
         loadCategory("All", forceRefresh = false, asPullToRefresh = false)

@@ -7,6 +7,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -175,89 +176,165 @@ internal fun VideoActionsRow(
     onOpenDownload: () -> Unit,
     onToggleAudioOnly: () -> Unit = {}
 ) {
+    val likeLabel = state.details?.likes?.takeIf { it.isNotBlank() && it != "0" } ?: "Like"
+    val showAudioAction = state.activeSource != null && !state.offlineOnly
+
+    data class ActionSpec(
+        val icon: androidx.compose.ui.graphics.vector.ImageVector,
+        val label: String,
+        val shortLabel: String,
+        val active: Boolean,
+        val enabled: Boolean = true,
+        val testTag: String,
+        val onClick: () -> Unit
+    )
+
+    val actions = buildList {
+        add(
+            ActionSpec(
+                icon = if (isLiked) Icons.Filled.Favorite else Icons.Outlined.FavoriteBorder,
+                label = likeLabel,
+                shortLabel = likeLabel,
+                active = isLiked,
+                testTag = "player_like_button",
+                onClick = onToggleLike
+            )
+        )
+        add(
+            ActionSpec(
+                icon = if (isDisliked) Icons.Filled.ThumbDown else Icons.Outlined.ThumbDown,
+                label = "Dislike",
+                shortLabel = "Dislike",
+                active = isDisliked,
+                testTag = "player_dislike_button",
+                onClick = onToggleDislike
+            )
+        )
+        add(
+            ActionSpec(
+                icon = Icons.Outlined.Share,
+                label = "Share",
+                shortLabel = "Share",
+                active = false,
+                testTag = "player_share_button",
+                onClick = {
+                    val share = Intent(Intent.ACTION_SEND).apply {
+                        type = "text/plain"
+                        putExtra(Intent.EXTRA_TEXT, state.watchUrl)
+                    }
+                    context.startActivity(Intent.createChooser(share, state.title))
+                }
+            )
+        )
+        add(
+            ActionSpec(
+                icon = if (isSaved) Icons.Filled.Bookmark else Icons.Outlined.BookmarkBorder,
+                label = "Save",
+                shortLabel = if (isSaved) "Saved" else "Save",
+                active = isSaved,
+                testTag = "player_save_button",
+                onClick = onToggleSave
+            )
+        )
+        add(
+            ActionSpec(
+                icon = Icons.AutoMirrored.Outlined.List,
+                label = "Playlist",
+                shortLabel = "List",
+                active = false,
+                testTag = "player_playlist_button",
+                onClick = onOpenPlaylistSheet
+            )
+        )
+        add(
+            ActionSpec(
+                icon = if (isDownloaded) Icons.Filled.CheckCircle else Icons.Outlined.CloudDownload,
+                label = when {
+                    state.resolvingDownload -> "Resolving…"
+                    isDownloaded -> "Downloaded"
+                    else -> "Download"
+                },
+                shortLabel = when {
+                    state.resolvingDownload -> "…"
+                    isDownloaded -> "Offline"
+                    else -> "DL"
+                },
+                active = isDownloaded,
+                enabled = !state.resolvingDownload,
+                testTag = "player_download_button",
+                onClick = onOpenDownload
+            )
+        )
+        if (showAudioAction) {
+            add(
+                ActionSpec(
+                    icon = if (state.audioOnlyMode) Icons.Filled.Headphones else Icons.Outlined.Headphones,
+                    label = if (state.audioOnlyMode) "Audio on" else "Play as audio",
+                    shortLabel = if (state.audioOnlyMode) "On" else "Audio",
+                    active = state.audioOnlyMode,
+                    testTag = "player_audio_only_button",
+                    onClick = onToggleAudioOnly
+                )
+            )
+        }
+    }
+
     Column {
-        LazyRow(
-            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        BoxWithConstraints(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 6.dp, vertical = 4.dp)
         ) {
-            item {
-                PlayerActionButton(
-                    icon = if (isLiked) Icons.Filled.Favorite else Icons.Outlined.FavoriteBorder,
-                    label = state.details?.likes?.takeIf { it.isNotBlank() && it != "0" } ?: "Like",
-                    active = isLiked,
-                    onClick = onToggleLike,
-                    testTag = "player_like_button"
-                )
-            }
-            item {
-                PlayerActionButton(
-                    icon = if (isDisliked) Icons.Filled.ThumbDown else Icons.Outlined.ThumbDown,
-                    label = "Dislike",
-                    active = isDisliked,
-                    onClick = onToggleDislike,
-                    testTag = "player_dislike_button"
-                )
-            }
-            item {
-                PlayerActionButton(
-                    icon = Icons.Outlined.Share,
-                    label = "Share",
-                    active = false,
-                    onClick = {
-                        val share = Intent(Intent.ACTION_SEND).apply {
-                            type = "text/plain"
-                            putExtra(Intent.EXTRA_TEXT, state.watchUrl)
+            val fitsSingleRow = maxWidth >= (actions.size * 48).dp
+            if (fitsSingleRow) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    actions.forEach { action ->
+                        PlayerActionButton(
+                            icon = action.icon,
+                            label = action.label,
+                            shortLabel = action.shortLabel,
+                            active = action.active,
+                            enabled = action.enabled,
+                            onClick = action.onClick,
+                            testTag = action.testTag,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
+            } else {
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    actions.chunked(4).forEach { rowItems ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            rowItems.forEach { action ->
+                                PlayerActionButton(
+                                    icon = action.icon,
+                                    label = action.label,
+                                    shortLabel = action.shortLabel,
+                                    active = action.active,
+                                    enabled = action.enabled,
+                                    onClick = action.onClick,
+                                    testTag = action.testTag,
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
+                            repeat(4 - rowItems.size) {
+                                Spacer(modifier = Modifier.weight(1f))
+                            }
                         }
-                        context.startActivity(Intent.createChooser(share, state.title))
-                    },
-                    testTag = "player_share_button"
-                )
-            }
-            item {
-                PlayerActionButton(
-                    icon = if (isSaved) Icons.Filled.Bookmark else Icons.Outlined.BookmarkBorder,
-                    label = "Save",
-                    active = isSaved,
-                    onClick = onToggleSave,
-                    testTag = "player_save_button"
-                )
-            }
-            item {
-                PlayerActionButton(
-                    icon = Icons.AutoMirrored.Outlined.List,
-                    label = "Playlist",
-                    active = false,
-                    onClick = onOpenPlaylistSheet,
-                    testTag = "player_playlist_button"
-                )
-            }
-            item {
-                PlayerActionButton(
-                    icon = if (isDownloaded) Icons.Filled.CheckCircle else Icons.Outlined.CloudDownload,
-                    label = when {
-                        state.resolvingDownload -> "Resolving…"
-                        isDownloaded -> "Downloaded"
-                        else -> "Download"
-                    },
-                    active = isDownloaded,
-                    enabled = !state.resolvingDownload,
-                    onClick = onOpenDownload,
-                    testTag = "player_download_button"
-                )
-            }
-            if (state.activeSource != null && !state.offlineOnly) {
-                item {
-                    PlayerActionButton(
-                        icon = if (state.audioOnlyMode) Icons.Filled.Headphones else Icons.Outlined.Headphones,
-                        label = if (state.audioOnlyMode) "Audio on" else "Audio",
-                        active = state.audioOnlyMode,
-                        onClick = onToggleAudioOnly,
-                        testTag = "player_audio_only_button"
-                    )
+                    }
                 }
             }
         }
-        Spacer(modifier = Modifier.height(6.dp))
+        Spacer(modifier = Modifier.height(4.dp))
         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant, thickness = 0.5.dp)
     }
 }

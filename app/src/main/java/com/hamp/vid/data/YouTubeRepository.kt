@@ -125,11 +125,7 @@ class YouTubeRepository(
         val (mixResult, okCount) = fetchTopicMix(
             queries = HOME_TOPIC_POOLS[poolIdx],
             country = country,
-            shuffleSeed = if (safeSeed > 0 || forceRefresh) {
-                safeSeed * 31L + (System.currentTimeMillis() / 1_000L)
-            } else {
-                null
-            },
+            shuffleSeed = safeSeed * 31L + (System.currentTimeMillis() / 1_000L),
             fallbackError = firstError
         )
         if (mixResult.items.isNotEmpty() && shouldCacheMix(okCount, HOME_TOPIC_POOLS[poolIdx].size)) {

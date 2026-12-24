@@ -62,7 +62,9 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -112,6 +114,7 @@ internal fun BoxScope.PlayerControlsLayer(
     }
     val density = LocalDensity.current
     var bottomBarHeightPx by remember { mutableIntStateOf(0) }
+    var showRemainingTime by rememberSaveable { mutableStateOf(false) }
     val measuredBottomBarDp = with(density) { bottomBarHeightPx.toDp() }
     val isLive = state.details?.liveState == LiveState.LIVE || state.details?.livestream == true
     val autoAdvanceSeconds = props.autoAdvanceSecondsLeft
@@ -726,31 +729,69 @@ internal fun BoxScope.PlayerControlsLayer(
                             )
                         }
                     } else if (showNativeVideo) {
-                        val timeLabel = "${formatPlayerTime(props.displayedPositionMs)} / ${
-                            if (props.durationMs > 0L) formatPlayerTime(props.durationMs) else state.details?.duration ?: "--:--"
-                        }"
+                        val hasDuration = props.durationMs > 0L
+                        val primaryTime = if (showRemainingTime && hasDuration) {
+                            val remaining = (props.durationMs - props.displayedPositionMs).coerceAtLeast(0L)
+                            "-${formatPlayerTime(remaining)}"
+                        } else {
+                            formatPlayerTime(props.displayedPositionMs)
+                        }
+                        val totalTime = if (hasDuration) formatPlayerTime(props.durationMs) else state.details?.duration ?: "--:--"
+                        val timeLabel = "$primaryTime / $totalTime"
                         Row(
                             modifier = Modifier
                                 .weight(1f)
-                                .padding(end = 6.dp),
+                                .padding(end = 4.dp),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            horizontalArrangement = Arrangement.spacedBy(2.dp)
                         ) {
-                            Text(
-                                text = timeLabel,
-                                color = Color.White.copy(alpha = 0.90f),
-                                style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
-                                maxLines = 1,
-                                softWrap = false
-                            )
-                            if (currentChapter != null && !(isCompactWidth && timeLabel.length >= 15)) {
+                            Box(
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .clickable(
+                                        enabled = hasDuration,
+                                        role = Role.Button,
+                                        onClickLabel = if (showRemainingTime) "Show elapsed time" else "Show remaining time"
+                                    ) {
+                                        showRemainingTime = !showRemainingTime
+                                    }
+                                    .padding(horizontal = 4.dp, vertical = 4.dp)
+                                    .testTag("player_timestamp_toggle"),
+                                contentAlignment = Alignment.CenterStart
+                            ) {
                                 Text(
-                                    text = "· ${currentChapter.title}",
-                                    color = Color.White.copy(alpha = 0.68f),
-                                    style = MaterialTheme.typography.labelSmall,
+                                    text = timeLabel,
+                                    color = Color.White.copy(alpha = 0.90f),
+                                    style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
                                     maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
+                                    softWrap = false
                                 )
+                            }
+                            if (currentChapter != null && !(isCompactWidth && timeLabel.length >= 15)) {
+                                Box(
+                                    modifier = Modifier
+                                        .weight(1f, fill = false)
+                                        .minimumInteractiveComponentSize()
+                                        .clip(RoundedCornerShape(6.dp))
+                                        .clickable(
+                                            role = Role.Button,
+                                            onClickLabel = "Open chapters"
+                                        ) {
+                                            props.onOpenChapters()
+                                        }
+                                        .padding(horizontal = 4.dp, vertical = 4.dp)
+                                        .testTag("player_chapter_label_button"),
+                                    contentAlignment = Alignment.CenterStart
+                                ) {
+                                    Text(
+                                        text = "· ${currentChapter.title}",
+                                        color = Color.White.copy(alpha = 0.78f),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
                             }
                         }
                     } else {

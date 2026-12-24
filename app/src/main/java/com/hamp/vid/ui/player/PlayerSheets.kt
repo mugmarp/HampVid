@@ -93,6 +93,7 @@ import com.hamp.vid.R
 import com.hamp.vid.data.db.PlaylistModel
 import com.hamp.vid.domain.ContentType
 import com.hamp.vid.domain.DownloadFormat
+import com.hamp.vid.domain.MediaSelection
 import com.hamp.vid.domain.QualityOption
 import com.hamp.vid.ui.theme.HampVidSemantic
 
@@ -121,6 +122,10 @@ internal fun PlayerModalSheets(
     onDismissPlaylistSheet: () -> Unit,
     showQueueSheet: Boolean = false,
     onDismissQueueSheet: () -> Unit = {},
+    showChaptersSheet: Boolean = false,
+    onDismissChaptersSheet: () -> Unit = {},
+    currentPositionMs: Long = 0L,
+    onSeekToPosition: (Long) -> Unit = {},
     onSelectQueueIndex: (Int) -> Unit = {},
     onRemoveQueueIndex: (Int) -> Unit = {},
     onToggleAutoplayNext: () -> Unit = {},
@@ -244,13 +249,7 @@ internal fun PlayerModalSheets(
         var draftSpeed by remember(showSpeedSheet, state.playbackSpeed) {
             mutableFloatStateOf(state.playbackSpeed.coerceIn(0.25f, 3.0f))
         }
-        val speedRowState = rememberLazyListState()
-        LaunchedEffect(showSpeedSheet) {
-            val idx = speedPresets.indexOfFirst { abs(it - draftSpeed) < 0.02f }
-            if (idx >= 0) {
-                speedRowState.scrollToItem((idx - 1).coerceAtLeast(0))
-            }
-        }
+        val speedRows = remember(speedPresets) { speedPresets.chunked(4) }
         ModalBottomSheet(
             onDismissRequest = onDismissSpeedSheet,
             sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
@@ -291,53 +290,60 @@ internal fun PlayerModalSheets(
                     }
                 }
 
-                // Compact horizontal pill strip so every preset (0.25x–3.0x) fits comfortably in landscape
-                LazyRow(
-                    state = speedRowState,
+                // 4x3 grid so every playback speed (0.25x–3.0x) is visible without horizontal scrolling
+                Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .testTag("speed_horizontal_picker"),
-                    contentPadding = PaddingValues(horizontal = 2.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        .testTag("speed_grid_picker"),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    items(speedPresets, key = { it }) { preset ->
-                        val selected = abs(draftSpeed - preset) < 0.01f
-                        val label = formatSpeedLabel(preset)
-                        Box(
-                            modifier = Modifier
-                                .minimumInteractiveComponentSize()
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(
-                                    if (selected) MaterialTheme.colorScheme.primary
-                                    else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
-                                )
-                                .border(
-                                    width = 1.dp,
-                                    color = if (selected) MaterialTheme.colorScheme.primary
-                                    else MaterialTheme.colorScheme.outlineVariant,
-                                    shape = RoundedCornerShape(12.dp)
-                                )
-                                .selectable(
-                                    selected = selected,
-                                    role = Role.RadioButton,
-                                    onClick = {
-                                        draftSpeed = preset
-                                        onSelectSpeed(preset)
-                                        onDismissSpeedSheet()
-                                    }
-                                )
-                                .padding(horizontal = 14.dp, vertical = 10.dp)
-                                .testTag("speed_chip_${(preset * 100).roundToInt()}"),
-                            contentAlignment = Alignment.Center
+                    speedRows.forEach { rowPresets ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            Text(
-                                text = label,
-                                color = if (selected) MaterialTheme.colorScheme.onPrimary
-                                else MaterialTheme.colorScheme.onSurface,
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                                maxLines = 1
-                            )
+                            rowPresets.forEach { preset ->
+                                val selected = abs(draftSpeed - preset) < 0.01f
+                                val label = formatSpeedLabel(preset)
+                                Box(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .heightIn(min = 48.dp)
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .background(
+                                            if (selected) MaterialTheme.colorScheme.primary
+                                            else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
+                                        )
+                                        .border(
+                                            width = 1.dp,
+                                            color = if (selected) MaterialTheme.colorScheme.primary
+                                            else MaterialTheme.colorScheme.outlineVariant,
+                                            shape = RoundedCornerShape(12.dp)
+                                        )
+                                        .selectable(
+                                            selected = selected,
+                                            role = Role.RadioButton,
+                                            onClick = {
+                                                draftSpeed = preset
+                                                onSelectSpeed(preset)
+                                                onDismissSpeedSheet()
+                                            }
+                                        )
+                                        .padding(horizontal = 4.dp, vertical = 10.dp)
+                                        .testTag("speed_chip_${(preset * 100).roundToInt()}"),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        text = label,
+                                        color = if (selected) MaterialTheme.colorScheme.onPrimary
+                                        else MaterialTheme.colorScheme.onSurface,
+                                        style = MaterialTheme.typography.titleSmall.copy(fontFeatureSettings = "tnum"),
+                                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                        maxLines = 1,
+                                        softWrap = false
+                                    )
+                                }
+                            }
                         }
                     }
                 }
@@ -394,6 +400,86 @@ internal fun PlayerModalSheets(
                             imageVector = Icons.Filled.Add,
                             contentDescription = "Increase speed by 0.25x"
                         )
+                    }
+                }
+            }
+        }
+    }
+
+    if (showChaptersSheet) {
+        val chapters = state.details?.chapters.orEmpty()
+        val activeChapter = MediaSelection.chapterAt(chapters, currentPositionMs)
+        ModalBottomSheet(
+            onDismissRequest = onDismissChaptersSheet,
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+            containerColor = MaterialTheme.colorScheme.surface
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .padding(horizontal = 18.dp, vertical = 6.dp)
+                    .padding(bottom = 20.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                SheetHeader("Chapters", onDismissChaptersSheet)
+                if (chapters.isEmpty()) {
+                    Text(
+                        text = "No chapters available for this video.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = HampVidSemantic.colors.foregroundMuted,
+                        modifier = Modifier.padding(vertical = 12.dp)
+                    )
+                } else {
+                    LazyColumn(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 380.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        items(chapters, key = { "sheet_chap_${it.startMs}_${it.title}" }) { chapter ->
+                            val isActive = activeChapter == chapter
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 50.dp)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(
+                                        if (isActive) MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
+                                        else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
+                                    )
+                                    .border(
+                                        width = 1.dp,
+                                        color = if (isActive) MaterialTheme.colorScheme.primary
+                                        else MaterialTheme.colorScheme.outlineVariant,
+                                        shape = RoundedCornerShape(12.dp)
+                                    )
+                                    .clickable(role = Role.Button) {
+                                        onSeekToPosition(chapter.startMs)
+                                        onDismissChaptersSheet()
+                                    }
+                                    .padding(horizontal = 14.dp, vertical = 10.dp)
+                                    .testTag("chapters_sheet_item_${chapter.startMs}"),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                Text(
+                                    text = formatPlayerTime(chapter.startMs),
+                                    style = MaterialTheme.typography.labelLarge.copy(fontFeatureSettings = "tnum"),
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                                Text(
+                                    text = chapter.title,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = if (isActive) FontWeight.SemiBold else FontWeight.Normal,
+                                    color = MaterialTheme.colorScheme.onBackground,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -961,6 +1047,8 @@ internal fun PlayerActionButton(
     label: String,
     active: Boolean,
     enabled: Boolean = true,
+    shortLabel: String = label,
+    modifier: Modifier = Modifier,
     onClick: () -> Unit,
     testTag: String
 ) {
@@ -975,25 +1063,41 @@ internal fun PlayerActionButton(
     } else {
         MaterialTheme.colorScheme.outlineVariant
     }
-    Box(
-        modifier = Modifier
+    Column(
+        modifier = modifier
             .minimumInteractiveComponentSize()
-            .size(48.dp)
-            .clip(CircleShape)
+            .heightIn(min = 52.dp)
+            .clip(RoundedCornerShape(12.dp))
             .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+            .padding(horizontal = 2.dp, vertical = 4.dp)
             .testTag(testTag),
-        contentAlignment = Alignment.Center
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(3.dp, Alignment.CenterVertically)
     ) {
         Box(
             modifier = Modifier
-                .size(42.dp)
+                .size(34.dp)
                 .clip(CircleShape)
                 .background(bgColor)
                 .border(0.75.dp, borderColor, CircleShape),
             contentAlignment = Alignment.Center
         ) {
-            Icon(imageVector = icon, contentDescription = label, tint = tint, modifier = Modifier.size(20.dp))
+            Icon(
+                imageVector = icon,
+                contentDescription = label,
+                tint = tint,
+                modifier = Modifier.size(18.dp)
+            )
         }
+        Text(
+            text = shortLabel,
+            style = MaterialTheme.typography.labelSmall,
+            color = if (active) MaterialTheme.colorScheme.primary else HampVidSemantic.colors.foregroundMuted,
+            fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
+            maxLines = 1,
+            softWrap = false,
+            overflow = TextOverflow.Ellipsis
+        )
     }
 }
 

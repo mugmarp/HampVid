@@ -221,6 +221,7 @@ fun PlayerScreen(
     var showQualitySheet by remember { mutableStateOf(false) }
     var showPlaylistSheet by remember { mutableStateOf(false) }
     var showQueueSheet by remember { mutableStateOf(false) }
+    var showChaptersSheet by remember { mutableStateOf(false) }
     var showNativeDiagnostics by remember { mutableStateOf(false) }
     var autoAdvanceDismissedForVideo by remember(state.videoId, state.playbackSessionNonce) { mutableStateOf(false) }
     var autoAdvanceSecondsLeft by remember(state.videoId, state.playbackSessionNonce) { mutableStateOf<Int?>(null) }
@@ -377,7 +378,8 @@ fun PlayerScreen(
         showAudioTracksSheet ||
         showQualitySheet ||
         showPlaylistSheet ||
-        showQueueSheet
+        showQueueSheet ||
+        showChaptersSheet
 
     val activeSource = state.activeSource
     val isLiveStream = state.details?.liveState == LiveState.LIVE || state.details?.livestream == true
@@ -807,6 +809,10 @@ fun PlayerScreen(
         onOpenQueue = {
             controlsInteractionToken++
             showQueueSheet = true
+        },
+        onOpenChapters = {
+            controlsInteractionToken++
+            showChaptersSheet = true
         },
         onToggleAutoplayNext = {
             controlsInteractionToken++
@@ -1303,6 +1309,15 @@ fun PlayerScreen(
         onDismissPlaylistSheet = { showPlaylistSheet = false },
         showQueueSheet = showQueueSheet,
         onDismissQueueSheet = { showQueueSheet = false },
+        showChaptersSheet = showChaptersSheet,
+        onDismissChaptersSheet = { showChaptersSheet = false },
+        currentPositionMs = displayedPositionMs,
+        onSeekToPosition = { targetMs ->
+            if (isSeekable) {
+                controlsInteractionToken++
+                HampVidPlaybackHost.performUserSeek(targetMs, fastKeyFrame = false)
+            }
+        },
         onSelectQueueIndex = { index ->
             HampVidPlaybackHost.prepareForFreshPlayback(autoPlay = true)
             viewModel.playQueueIndex(index)

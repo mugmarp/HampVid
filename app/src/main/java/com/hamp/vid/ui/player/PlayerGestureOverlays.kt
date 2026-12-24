@@ -401,9 +401,9 @@ internal fun BoxScope.PlayerVerticalGaugeOverlay(
     val barHeight = if (isCompactHeight) 74.dp else 108.dp
     val displayGauge = gauge ?: lastGauge
     val gaugeAlignment = if (displayGauge?.mode == PlayerDragMode.BRIGHTNESS) {
-        Alignment.CenterStart
-    } else {
         Alignment.CenterEnd
+    } else {
+        Alignment.CenterStart
     }
 
     AnimatedVisibility(

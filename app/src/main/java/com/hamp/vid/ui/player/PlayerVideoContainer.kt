@@ -90,6 +90,7 @@ internal data class VideoContainerProps(
     val onOpenSpeed: () -> Unit,
     val onOpenQuality: () -> Unit,
     val onOpenQueue: () -> Unit = {},
+    val onOpenChapters: () -> Unit = {},
     val onToggleAutoplayNext: () -> Unit = {},
     val onPlayOnline: () -> Unit,
     val onRetryDetails: () -> Unit,
@@ -173,8 +174,13 @@ internal fun PlayerVideoContainer(
                         } else {
                             AspectRatioFrameLayout.RESIZE_MODE_FIT
                         }
+                        view.keepScreenOn = props.isPlaying &&
+                            !props.isInPipMode &&
+                            !state.audioOnlyMode &&
+                            props.attachVideoSurface
                     },
                     onRelease = { view ->
+                        view.keepScreenOn = false
                         view.player = null
                     },
                     modifier = Modifier.fillMaxSize()
