@@ -355,14 +355,23 @@ class NativeDownloadService : JobService() {
                             }
                             publish = output
                         }
+                        if (processing != "extract-audio" && processing != "mux-av") {
+                            downloads.withItemLock(latestRow.name) {
+                                if (work.stopped.get() || !downloads.store.owns(id, current.run)) {
+                                    throw TransferStopped()
+                                }
+                                downloads.store.state(id, "processing")
+                            }
+                        }
                         downloads.metrics.setPhase(id, "validating")
                         downloads.notifyChanged()
-                        notify(params, current, "Validating file", ongoing = true, work = work, indeterminate = true, actionMode = NotificationActionMode.ACTIVE)
+                        notify(params, current, "Validating file", ongoing = true, work = work, indeterminate = true, actionMode = NotificationActionMode.NONE)
                         MediaValidation.check(
                             publish,
                             data.optJSONObject("catalogue")?.optString("format") == "audio",
                             data.optJSONObject("catalogue")?.optString("mimeType")
                         )
+                        if (work.stopped.get()) throw TransferStopped()
                         FileOutputStream(publish, true).use { it.fd.sync() }
                         downloads.metrics.setPhase(id, "publishing")
                         downloads.withItemLock(latestRow.name) {
@@ -783,15 +792,6 @@ class NativeDownloadService : JobService() {
         internal fun computeProgressPercent(doneBytes: Long, totalBytes: Long): Int? {
             if (totalBytes <= 0L) return null
             return ((doneBytes.coerceAtLeast(0L) * 100L) / totalBytes).toInt().coerceIn(0, 100)
-        }
-
-        private fun formatBytesCompact(bytes: Long): String {
-            val safe = bytes.coerceAtLeast(0L)
-            return when {
-                safe >= 1024L * 1024L -> String.format(Locale.US, "%.1f MB", safe / (1024.0 * 1024.0))
-                safe >= 1024L -> "${safe / 1024L} KB"
-                else -> "$safe B"
-            }
         }
     }
 }

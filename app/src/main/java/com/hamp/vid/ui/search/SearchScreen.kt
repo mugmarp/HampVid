@@ -399,7 +399,7 @@ fun SearchScreen(
                                 }
 
                                 columnCount > 1 -> {
-                                    items(resultRows, key = { row -> row.first().id }) { row ->
+                                    items(resultRows, key = { row -> row.joinToString("_") { it.id } }) { row ->
                                         Row(
                                             modifier = Modifier
                                                 .fillMaxWidth()

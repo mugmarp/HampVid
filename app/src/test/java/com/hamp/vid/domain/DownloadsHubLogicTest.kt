@@ -2,6 +2,7 @@ package com.hamp.vid.domain
 
 import com.hamp.vid.data.download.NativeDownloads
 import com.hamp.vid.data.download.OfflineDownloadItem
+import com.hamp.vid.ui.library.LibraryTab
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -188,7 +189,10 @@ class DownloadsHubLogicTest {
         )
         assertEquals(listOf("720p", "MP4", "EN AD", "CC"), DownloadsHubLogic.formatFormatTags(dlItem))
         assertEquals("Calculating…", DownloadsHubLogic.formatStorageUsed(null))
+        assertEquals("Calculating…", DownloadsHubLogic.formatStorageUsed(null, includeSuffix = false))
         assertEquals("42.5 MB used", DownloadsHubLogic.formatStorageUsed(42.5))
+        assertEquals("42.5 MB", DownloadsHubLogic.formatStorageUsed(42.5, includeSuffix = false))
+        assertEquals("0.0 MB", DownloadsHubLogic.formatStorageUsed(0.0, includeSuffix = false))
         assertEquals("1.50 GB used", DownloadsHubLogic.formatStorageUsed(1536.0))
 
         assertEquals(
@@ -196,12 +200,43 @@ class DownloadsHubLogicTest {
             DownloadsHubLogic.formatNotificationProgress(42, 0L, 0L, null)
         )
         assertEquals(
+            "0% downloaded",
+            DownloadsHubLogic.formatNotificationProgress(-5, 0L, 0L, null)
+        )
+        assertEquals(
+            "100% downloaded",
+            DownloadsHubLogic.formatNotificationProgress(120, 0L, 0L, null)
+        )
+        assertEquals(
             "42% · 2.0 MB/s · 18s left",
             DownloadsHubLogic.formatNotificationProgress(42, 10L * 1024L * 1024L, 2L * 1024L * 1024L, 18L)
+        )
+        assertEquals(
+            "42% · 2.0 MB/s",
+            DownloadsHubLogic.formatNotificationProgress(42, 10L * 1024L * 1024L, 2L * 1024L * 1024L, 0L)
+        )
+        assertEquals(
+            "42% · 2.0 MB/s",
+            DownloadsHubLogic.formatNotificationProgress(42, 10L * 1024L * 1024L, 2L * 1024L * 1024L, null)
+        )
+        assertEquals(
+            "0 B downloaded",
+            DownloadsHubLogic.formatNotificationProgress(null, -10L, 0L, null)
         )
         assertEquals(
             "5.0 MB · 1.0 MB/s",
             DownloadsHubLogic.formatNotificationProgress(null, 5L * 1024L * 1024L, 1L * 1024L * 1024L, 12L)
         )
+    }
+
+    @Test
+    fun `library tab keys resolve expected destinations`() {
+        assertEquals(LibraryTab.HISTORY, LibraryTab.fromKey("history"))
+        assertEquals(LibraryTab.SAVED, LibraryTab.fromKey("saved"))
+        assertEquals(LibraryTab.LIKED, LibraryTab.fromKey("liked"))
+        assertEquals(LibraryTab.PLAYLISTS, LibraryTab.fromKey("playlists"))
+        assertEquals(LibraryTab.OFFLINE, LibraryTab.fromKey("offline"))
+        assertEquals(LibraryTab.HISTORY, LibraryTab.fromKey("unknown"))
+        assertEquals(LibraryTab.HISTORY, LibraryTab.fromKey(null))
     }
 }

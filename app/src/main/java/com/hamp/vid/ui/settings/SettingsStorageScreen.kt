@@ -208,7 +208,7 @@ fun SettingsStorageScreen(
                 SettingsRow(
                     icon = Icons.Outlined.CloudDownload,
                     label = "Offline downloads",
-                    value = if (storageUsedMB == null) "—" else DownloadsHubLogic.formatStorageUsed(storageUsedMB).removeSuffix(" used"),
+                    value = if (storageUsedMB == null) "—" else DownloadsHubLogic.formatStorageUsed(storageUsedMB, includeSuffix = false),
                     detail = "Saved files on this device",
                     onClick = onOpenDownloadsHub,
                     testTag = "settings_offline_storage_row"
@@ -242,8 +242,8 @@ fun SettingsStorageScreen(
     }
 
     if (showConcurrencyDialog) {
-        var wifiDraft by remember(maxWifiDownloads) { mutableStateOf(maxWifiDownloads.toFloat()) }
-        var cellDraft by remember(maxCellularDownloads) { mutableStateOf(maxCellularDownloads.toFloat()) }
+        var wifiDraft by rememberSaveable(maxWifiDownloads) { mutableStateOf(maxWifiDownloads.toFloat()) }
+        var cellDraft by rememberSaveable(maxCellularDownloads) { mutableStateOf(maxCellularDownloads.toFloat()) }
         AlertDialog(
             onDismissRequest = { showConcurrencyDialog = false },
             containerColor = MaterialTheme.colorScheme.surface,

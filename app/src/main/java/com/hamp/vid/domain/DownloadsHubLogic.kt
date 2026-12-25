@@ -203,11 +203,11 @@ object DownloadsHubLogic {
         )
     }
 
-    fun formatStorageUsed(storageUsedMB: Double?): String {
+    fun formatStorageUsed(storageUsedMB: Double?, includeSuffix: Boolean = true): String {
         val mb = storageUsedMB ?: return "Calculating…"
         val bytes = (mb.coerceAtLeast(0.0) * 1024.0 * 1024.0).toLong()
         val label = DownloadComposerLogic.formatBytesHuman(bytes) ?: "0.0 MB"
-        return "$label used"
+        return if (includeSuffix) "$label used" else label
     }
 
     fun formatSpeed(bytesPerSec: Long): String? {

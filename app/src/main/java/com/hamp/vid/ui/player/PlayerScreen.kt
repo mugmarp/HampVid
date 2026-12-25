@@ -62,6 +62,7 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -232,7 +233,7 @@ fun PlayerScreen(
     var gaugeToken by remember { mutableIntStateOf(0) }
     var descriptionExpanded by remember { mutableStateOf(false) }
 
-    var showDownloadSheet by remember { mutableStateOf(false) }
+    var showDownloadSheet by rememberSaveable { mutableStateOf(false) }
     LaunchedEffect(autoOpenDownload, state.videoId) {
         if (autoOpenDownload) {
             showDownloadSheet = true

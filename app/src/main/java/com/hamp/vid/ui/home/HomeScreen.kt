@@ -292,7 +292,7 @@ fun HomeScreen(
                             }
 
                             columnCount > 1 -> {
-                                items(videoRows, key = { row -> row.first().id }) { row ->
+                                items(videoRows, key = { row -> row.joinToString("_") { it.id } }) { row ->
                                     Row(
                                         modifier = Modifier
                                             .fillMaxWidth()

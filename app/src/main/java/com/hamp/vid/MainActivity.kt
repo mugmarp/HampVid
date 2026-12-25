@@ -412,8 +412,7 @@ private fun HampVidAppShell(
                 localUri = localUri,
                 playlistId = playlistId,
                 startIndex = startIndex,
-                queueOfflineDownloads = queueOfflineDownloads,
-                autoOpenDownload = autoOpenDownload
+                queueOfflineDownloads = queueOfflineDownloads
             )
         ) {
             launchSingleTop = true
@@ -811,7 +810,7 @@ private fun HampVidAppShell(
                             )
                             if (networkProfile.isOffline) {
                                 TextButton(
-                                    onClick = { openLibraryTab("downloads") },
+                                    onClick = { openLibraryTab("offline") },
                                     modifier = Modifier
                                         .heightIn(min = 48.dp)
                                         .testTag("offline_banner_downloads_button")
