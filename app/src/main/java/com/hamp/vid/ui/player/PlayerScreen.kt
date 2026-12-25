@@ -626,15 +626,24 @@ fun PlayerScreen(
         isScrubbing,
         isHorizontalGestureScrubbing
     ) {
-        if (isLiveStream || runtime.durationMs <= 0L) return@LaunchedEffect
+        // While actively playing, HampVidPlaybackHost's 250ms loop drives SponsorBlock checks.
+        // Keep this effect strictly for paused state (manual skip pill & settings updates).
+        if (isLiveStream || runtime.durationMs <= 0L || runtime.isPlaying) return@LaunchedEffect
         val targetMs = viewModel.onPlaybackPositionForSponsorBlock(
             positionMs = runtime.positionMs,
             durationMs = runtime.durationMs,
             isScrubbing = isScrubbing || isHorizontalGestureScrubbing,
-            isPlaying = runtime.isPlaying
+            isPlaying = false
         )
         if (targetMs != null) {
             HampVidPlaybackHost.performUserSeek(targetMs, fastKeyFrame = false)
+        }
+    }
+
+    LaunchedEffect(runtime.isPlaying) {
+        if (!runtime.isPlaying && isHoldSpeedActive) {
+            isHoldSpeedActive = false
+            exoPlayer?.setPlaybackSpeed(speedBeforeHold)
         }
     }
 
@@ -916,7 +925,7 @@ fun PlayerScreen(
         },
         onHoldSpeedStart = {
             val player = exoPlayer
-            if (player != null && !isHoldSpeedActive) {
+            if (player != null && player.isPlaying && !isHoldSpeedActive) {
                 speedBeforeHold = state.playbackSpeed
                 isHoldSpeedActive = true
                 player.setPlaybackSpeed(state.holdSpeed)
@@ -1018,14 +1027,16 @@ fun PlayerScreen(
         onSeekBy = { deltaMs -> performSeekBy(deltaMs) },
         onScrubChange = { target, precisionScale ->
             val hasStoryboard = state.details?.storyboardSpec != null
-            if (!isScrubbing) {
+            val startingScrub = !isScrubbing
+            if (startingScrub) {
                 scrubOriginPositionMs = exoPlayer?.currentPosition?.coerceAtLeast(0L) ?: runtime.positionMs
+                lastLivePreviewSeekAtMs = SystemClock.uptimeMillis()
                 HampVidPlaybackHost.beginUserScrub(pauseForLivePreview = !hasStoryboard)
             }
             isScrubbing = true
             scrubPositionMs = target
             fineScrubScale = precisionScale
-            if (!hasStoryboard && isSeekable) {
+            if (!startingScrub && !hasStoryboard && isSeekable) {
                 val now = SystemClock.uptimeMillis()
                 val interval = if (state.offlineOnly) 180L else 360L
                 if (now - lastLivePreviewSeekAtMs >= interval) {

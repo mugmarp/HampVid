@@ -36,6 +36,7 @@ import org.junit.runner.RunWith
 import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowLooper
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [35])
@@ -351,5 +352,45 @@ class PlayerPipAndBackgroundTest {
         HampVidPlaybackHost.setShouldAutoPlay(true)
         HampVidPlaybackHost.pauseAndSuspendForStop(forceAutoPlayOff = true)
         assertFalse(HampVidPlaybackHost.shouldAutoPlay)
+    }
+
+    @Test
+    fun livePreviewScrubResumesPlaybackAfterJumpAndKeepsPausedStateWhenPaused() {
+        val serviceController = Robolectric.buildService(HampVidPlaybackService::class.java)
+        serviceController.create()
+        try {
+            val player = HampVidPlaybackHost.exoPlayer
+            assertNotNull(player)
+            player!!
+
+            // Case 1: Playing before scrub -> resumes automatically after finishUserScrub
+            HampVidPlaybackHost.setShouldAutoPlay(true)
+            player.playWhenReady = true
+            ShadowLooper.idleMainLooper()
+
+            HampVidPlaybackHost.beginUserScrub(pauseForLivePreview = true)
+            ShadowLooper.idleMainLooper()
+            assertFalse(player.playWhenReady)
+            assertTrue("shouldAutoPlay must remain true during live-preview scrub pause", HampVidPlaybackHost.shouldAutoPlay)
+
+            HampVidPlaybackHost.finishUserScrub(15_000L)
+            ShadowLooper.idleMainLooper()
+            assertTrue("Playback must resume after releasing seekbar", player.playWhenReady)
+            assertTrue(HampVidPlaybackHost.shouldAutoPlay)
+
+            // Case 2: Paused before scrub -> stays paused after finishUserScrub
+            player.pause()
+            ShadowLooper.idleMainLooper()
+            assertFalse(player.playWhenReady)
+            assertFalse(HampVidPlaybackHost.shouldAutoPlay)
+
+            HampVidPlaybackHost.beginUserScrub(pauseForLivePreview = true)
+            ShadowLooper.idleMainLooper()
+            HampVidPlaybackHost.finishUserScrub(30_000L)
+            ShadowLooper.idleMainLooper()
+            assertFalse("Paused video must stay paused after seeking", player.playWhenReady)
+        } finally {
+            serviceController.destroy()
+        }
     }
 }

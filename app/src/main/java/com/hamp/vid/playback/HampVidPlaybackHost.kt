@@ -192,7 +192,8 @@ object HampVidPlaybackHost {
             isInPipMode ||
             canAutoEnterPip
         val keepAudio = backgroundEnabled && (player.isPlaying || player.playWhenReady)
-        val wasAutoPlay = shouldAutoPlay || player.playWhenReady
+        val scrubbingWhilePlaying = wasPlayingBeforeLiveScrub == true
+        val wasAutoPlay = shouldAutoPlay || player.playWhenReady || scrubbingWhilePlaying
         val snapPos = snapshotCurrentPosition()
         val dur = player.duration.takeIf { it != C.TIME_UNSET && it > 0L }
             ?: _runtimeState.value.durationMs
@@ -201,8 +202,12 @@ object HampVidPlaybackHost {
         }
         viewModel.savePlaybackSnapshot(positionMs = snapPos, autoPlay = wasAutoPlay)
         if (!inPipOrTransition && !keepAudio) {
-            if (wasAutoPlay && player.playWhenReady) {
+            if (wasAutoPlay && (player.playWhenReady || scrubbingWhilePlaying)) {
                 pausedByLifecycle = true
+            }
+            if (scrubbingWhilePlaying) {
+                isUserScrubbing = false
+                wasPlayingBeforeLiveScrub = null
             }
             if (player.isPlaying || player.playWhenReady) {
                 player.pause()
@@ -392,7 +397,9 @@ object HampVidPlaybackHost {
                 shouldAutoPlay = true
                 maybeStartStallWatchdog()
             } else {
-                if (!pausedByLifecycle) {
+                // Keep shouldAutoPlay intact during temporary live-preview scrub pauses so
+                // finishUserScrub resumes playback when the user releases the seekbar.
+                if (!pausedByLifecycle && wasPlayingBeforeLiveScrub == null) {
                     shouldAutoPlay = false
                 }
                 stopStallWatchdog()
