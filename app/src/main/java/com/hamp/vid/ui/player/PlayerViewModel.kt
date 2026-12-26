@@ -556,7 +556,8 @@ class PlayerViewModel(
                     !next -> "Switched back to video"
                     cur.audioOnlySavesData -> "Audio only · video data paused"
                     else -> "Audio only · same data for this format"
-                }
+                },
+                feedbackError = null
             )
         }
         return next
@@ -939,13 +940,17 @@ class PlayerViewModel(
                     }
                 }
                 .onFailure { err ->
-                    val errMsg = err.message ?: "Captions could not be loaded."
+                    val mapped = com.hamp.vid.data.AppErrorMapper.from(
+                        err,
+                        context = com.hamp.vid.domain.ErrorContext.PLAYBACK
+                    )
                     _uiState.update {
                         if (it.selectedCaptionTrackId == trackId) {
                             it.copy(
                                 captionLoading = false,
-                                captionError = errMsg,
-                                feedbackMessage = errMsg
+                                captionError = mapped.message,
+                                feedbackMessage = mapped.message,
+                                feedbackError = mapped
                             )
                         } else it
                     }
@@ -1075,7 +1080,7 @@ class PlayerViewModel(
     fun deleteDownloadsForVideo() = socialCoordinator.deleteDownloadsForVideo(activeVideoId)
 
     fun clearFeedback() {
-        _uiState.update { it.copy(feedbackMessage = null) }
+        _uiState.update { it.copy(feedbackMessage = null, feedbackError = null) }
     }
 
     override fun maybePrefetchNext(positionMs: Long, durationMs: Long) {

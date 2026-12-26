@@ -14,6 +14,7 @@ import com.hamp.vid.domain.SponsorCategory
 import com.hamp.vid.domain.SponsorSegment
 import com.hamp.vid.domain.SponsorSkipBehavior
 import com.hamp.vid.domain.SponsorSkipUndoState
+import com.hamp.vid.domain.UserFacingError
 
 internal val YOUTUBE_VIDEO_ID_REGEX = Regex("^[\\w-]{6,20}$")
 
@@ -86,7 +87,13 @@ data class PlayerUiState(
     val resolvingDownload: Boolean = false,
     val downloadSourcesRefreshing: Boolean = false,
     val downloadSourcesError: String? = null,
+    val downloadSourcesErrorDetail: UserFacingError? = null,
+    val videoSourcesError: String? = null,
+    val videoSourcesErrorDetail: UserFacingError? = null,
+    val audioSourcesError: String? = null,
+    val audioSourcesErrorDetail: UserFacingError? = null,
     val feedbackMessage: String? = null,
+    val feedbackError: UserFacingError? = null,
     val playbackSpeed: Float = 1.0f,
     val holdSpeed: Float = com.hamp.vid.data.PlaybackPreferences.DEFAULT_HOLD_SPEED,
     val seekIntervalSeconds: Int = com.hamp.vid.data.PlaybackPreferences.DEFAULT_SEEK_INTERVAL_SECONDS,

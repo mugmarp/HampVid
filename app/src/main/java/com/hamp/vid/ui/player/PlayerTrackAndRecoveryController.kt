@@ -217,6 +217,7 @@ internal class PlayerTrackAndRecoveryController(
                     availableAdaptiveHeights = emptyList(),
                     playbackError = null,
                     feedbackMessage = "Connection improved: restoring adaptive quality",
+                    feedbackError = null,
                     qualityOptions = MediaSelection.buildQualityOptions(
                         candidates = cur.allCandidates,
                         rawSources = cur.details?.nativePlaybackCandidates ?: cur.allCandidates,
@@ -258,7 +259,7 @@ internal class PlayerTrackAndRecoveryController(
         if (!state.offlineOnly && !MediaSelection.isFreshRemoteSource(chosen)) {
             pendingManualQualityHeight = if (option.isAuto) null else option.targetHeight
             uiState.update {
-                it.copy(feedbackMessage = "Refreshing stream URL for ${option.label}…")
+                it.copy(feedbackMessage = "Refreshing stream URL for ${option.label}…", feedbackError = null)
             }
             onRetryDetails(false, false)
             return
@@ -388,6 +389,7 @@ internal class PlayerTrackAndRecoveryController(
                 selectedQualityHeight = nextSelected,
                 autoMaxHeightCeiling = nextCeiling,
                 feedbackMessage = nextFeedback,
+                feedbackError = if (unsupportedSelected) null else cur.feedbackError,
                 qualityOptions = MediaSelection.buildQualityOptions(
                     candidates = cur.allCandidates,
                     rawSources = cur.details?.nativePlaybackCandidates ?: cur.allCandidates,
@@ -431,6 +433,7 @@ internal class PlayerTrackAndRecoveryController(
                 candidateIndex = preferredIdx,
                 selectedAudioTrackId = matched.id,
                 feedbackMessage = "Audio: ${matched.label}",
+                feedbackError = null,
                 qualityOptions = MediaSelection.buildQualityOptions(
                     candidates = combined,
                     rawSources = rawSources,
@@ -515,7 +518,8 @@ internal class PlayerTrackAndRecoveryController(
             val qualityText = manualHeight?.let { "${it}p" } ?: active.qualityLabel.ifBlank { "Selected quality" }
             uiState.update { cur ->
                 cur.copy(
-                    feedbackMessage = "$qualityText is buffering slowly — tap Quality to switch to Auto"
+                    feedbackMessage = "$qualityText is buffering slowly — tap Quality to switch to Auto",
+                    feedbackError = null
                 )
             }
             return false
@@ -610,7 +614,8 @@ internal class PlayerTrackAndRecoveryController(
                             "${manualTier}p stalled repeatedly — adapting to ${nextCeil}p"
                         } else {
                             "Slow connection: adapting quality to ${nextCeil}p"
-                        }
+                        },
+                        feedbackError = null
                     )
                 }
                 return true
@@ -650,6 +655,7 @@ internal class PlayerTrackAndRecoveryController(
                     selectedQualityHeight = null,
                     playbackError = null,
                     feedbackMessage = "Slow connection: switching to ${nextSource.qualityLabel}",
+                    feedbackError = null,
                     qualityOptions = MediaSelection.buildQualityOptions(
                         candidates = cur.allCandidates,
                         rawSources = cur.details?.nativePlaybackCandidates ?: cur.allCandidates,

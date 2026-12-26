@@ -662,12 +662,9 @@ private fun HampVidAppShell(
     LaunchedEffect(saveOfflineFeedback) {
         val event = saveOfflineFeedback ?: return@LaunchedEffect
         saveOfflineSheetVm.consumeFeedback()
-        if (!event.queuedDownload && com.hamp.vid.ui.components.looksLikeErrorMessage(event.message)) {
-            val mapped = com.hamp.vid.data.AppErrorMapper.fromMessage(
-                rawMessage = event.message,
-                context = com.hamp.vid.domain.ErrorContext.DOWNLOAD_ACTION
-            )
-            globalErrorSnackbarController.show(mapped)
+        val errorDetail = event.errorDetail
+        if (!event.queuedDownload && errorDetail != null) {
+            globalErrorSnackbarController.show(errorDetail)
         } else {
             val result = globalSnackbarHostState.showSnackbar(
                 message = event.message,

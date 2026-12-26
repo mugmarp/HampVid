@@ -255,18 +255,14 @@ fun LibraryScreen(
         }
     }
     val errorSnackbarController = com.hamp.vid.ui.components.rememberErrorSnackbarController(snackbarHostState)
-    LaunchedEffect(state.snackbarMessage) {
+    LaunchedEffect(state.snackbarMessage, state.snackbarError) {
+        val err = state.snackbarError
         val msg = state.snackbarMessage
-        if (msg != null) {
-            if (com.hamp.vid.ui.components.looksLikeErrorMessage(msg)) {
-                val mapped = com.hamp.vid.data.AppErrorMapper.fromMessage(
-                    rawMessage = msg,
-                    context = com.hamp.vid.domain.ErrorContext.GENERIC
-                )
-                errorSnackbarController.show(mapped)
-            } else {
-                snackbarHostState.showSnackbar(msg)
-            }
+        if (err != null) {
+            errorSnackbarController.show(err)
+            viewModel.clearSnackbar()
+        } else if (msg != null) {
+            snackbarHostState.showSnackbar(msg)
             viewModel.clearSnackbar()
         }
     }

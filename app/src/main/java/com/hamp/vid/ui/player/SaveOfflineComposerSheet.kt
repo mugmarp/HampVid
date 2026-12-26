@@ -193,12 +193,15 @@ internal fun SaveOfflineComposerSheet(
         }
     }
 
+    val activeFormatError = state.errorFor(selectedFormat)
+    val activeFormatErrorDetail = state.errorDetailFor(selectedFormat)
+
     // Trigger lazy refresh if current candidates lack HD MP4 or only yielded a single option for the chosen mode.
-    // Do not auto-fire a second failing cascade on tab switch once an error is already shown.
+    // Scope error guards per format tab so a Video error does not stick on or block Audio (and vice versa).
     var requestedRefreshFor by remember(state.videoId) { mutableStateOf<Set<DownloadFormat>>(emptySet()) }
-    LaunchedEffect(selectedFormat, formatOptions.size, state.detailsLoading, state.offlineOnly, state.downloadSourcesError) {
+    LaunchedEffect(selectedFormat, formatOptions.size, state.detailsLoading, state.offlineOnly, activeFormatError, activeFormatErrorDetail) {
         if (state.detailsLoading || state.offlineOnly) return@LaunchedEffect
-        if (!state.downloadSourcesError.isNullOrBlank()) return@LaunchedEffect
+        if (!activeFormatError.isNullOrBlank() || activeFormatErrorDetail != null) return@LaunchedEffect
         val onlyLowRes = selectedFormat == DownloadFormat.MP4 &&
             formatOptions.isNotEmpty() &&
             formatOptions.all { (it.height ?: 0) <= 360 && !it.requiresMux }
@@ -386,7 +389,8 @@ internal fun SaveOfflineComposerSheet(
                     if (formatOptions.isEmpty()) {
                         EmptyFormatState(
                             refreshing = state.downloadSourcesRefreshing || state.detailsLoading,
-                            errorMessage = state.downloadSourcesError,
+                            errorMessage = activeFormatError,
+                            errorDetail = activeFormatErrorDetail,
                             onRetry = { onRefreshSources(selectedFormat) }
                         )
                     } else {
@@ -1227,6 +1231,7 @@ private fun CaptionTrackChip(
 private fun EmptyFormatState(
     refreshing: Boolean,
     errorMessage: String?,
+    errorDetail: com.hamp.vid.domain.UserFacingError? = null,
     onRetry: () -> Unit
 ) {
     if (refreshing) {
@@ -1250,9 +1255,9 @@ private fun EmptyFormatState(
                 )
             }
         }
-    } else if (!errorMessage.isNullOrBlank()) {
-        val mappedError = remember(errorMessage) {
-            com.hamp.vid.data.AppErrorMapper.fromMessage(
+    } else if (errorDetail != null || !errorMessage.isNullOrBlank()) {
+        val mappedError = remember(errorMessage, errorDetail) {
+            errorDetail ?: com.hamp.vid.data.AppErrorMapper.fromMessage(
                 rawMessage = errorMessage,
                 context = com.hamp.vid.domain.ErrorContext.DOWNLOAD_FORMATS
             )

@@ -772,18 +772,14 @@ fun PlayerScreen(
     }
 
     val errorSnackbarController = com.hamp.vid.ui.components.rememberErrorSnackbarController(snackbarHostState)
-    LaunchedEffect(state.feedbackMessage) {
+    LaunchedEffect(state.feedbackMessage, state.feedbackError) {
+        val err = state.feedbackError
         val msg = state.feedbackMessage
-        if (msg != null) {
-            if (com.hamp.vid.ui.components.looksLikeErrorMessage(msg)) {
-                val mapped = com.hamp.vid.data.AppErrorMapper.fromMessage(
-                    rawMessage = msg,
-                    context = com.hamp.vid.domain.ErrorContext.GENERIC
-                )
-                errorSnackbarController.show(mapped)
-            } else {
-                snackbarHostState.showSnackbar(msg)
-            }
+        if (err != null) {
+            errorSnackbarController.show(err)
+            viewModel.clearFeedback()
+        } else if (msg != null) {
+            snackbarHostState.showSnackbar(msg)
             viewModel.clearFeedback()
         }
     }

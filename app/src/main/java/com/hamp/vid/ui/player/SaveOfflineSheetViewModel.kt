@@ -24,15 +24,18 @@ import com.hamp.vid.data.db.OfflineExtrasCodec
 import com.hamp.vid.data.db.OfflineVideoExtrasEntity
 import com.hamp.vid.data.download.DownloadRepository
 import com.hamp.vid.data.download.OfflineDownloadItem
+import com.hamp.vid.data.AppErrorMapper
 import com.hamp.vid.domain.CaptionCue
 import com.hamp.vid.domain.CaptionTrack
 import com.hamp.vid.domain.LiveComment
 import com.hamp.vid.domain.DownloadComposerLogic
 import com.hamp.vid.domain.DownloadFormat
 import com.hamp.vid.domain.DownloadRequestSpec
+import com.hamp.vid.domain.ErrorContext
 import com.hamp.vid.domain.LiveVideo
 import com.hamp.vid.domain.LiveVideoDetails
 import com.hamp.vid.domain.ResolutionPurpose
+import com.hamp.vid.domain.UserFacingError
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -55,9 +58,28 @@ internal data class SaveOfflineSheetState(
     val detailsLoading: Boolean = false,
     val downloadSourcesRefreshing: Boolean = false,
     val downloadSourcesError: String? = null,
+    val downloadSourcesErrorDetail: UserFacingError? = null,
+    val videoSourcesError: String? = null,
+    val videoSourcesErrorDetail: UserFacingError? = null,
+    val audioSourcesError: String? = null,
+    val audioSourcesErrorDetail: UserFacingError? = null,
     val resolvingDownload: Boolean = false,
     val offlineOnly: Boolean = false
-)
+) {
+    fun errorFor(format: DownloadFormat): String? =
+        if (format == DownloadFormat.AUDIO) {
+            audioSourcesError ?: downloadSourcesError.takeIf { videoSourcesError == null && audioSourcesErrorDetail == null && videoSourcesErrorDetail == null }
+        } else {
+            videoSourcesError ?: downloadSourcesError.takeIf { audioSourcesError == null && videoSourcesErrorDetail == null && audioSourcesErrorDetail == null }
+        }
+
+    fun errorDetailFor(format: DownloadFormat): UserFacingError? =
+        if (format == DownloadFormat.AUDIO) {
+            audioSourcesErrorDetail ?: downloadSourcesErrorDetail.takeIf { videoSourcesErrorDetail == null && audioSourcesError == null && videoSourcesError == null }
+        } else {
+            videoSourcesErrorDetail ?: downloadSourcesErrorDetail.takeIf { audioSourcesErrorDetail == null && videoSourcesError == null && audioSourcesError == null }
+        }
+}
 
 internal fun PlayerUiState.toSaveOfflineSheetState(): SaveOfflineSheetState = SaveOfflineSheetState(
     videoId = videoId,
@@ -69,6 +91,11 @@ internal fun PlayerUiState.toSaveOfflineSheetState(): SaveOfflineSheetState = Sa
     detailsLoading = detailsLoading,
     downloadSourcesRefreshing = downloadSourcesRefreshing,
     downloadSourcesError = downloadSourcesError,
+    downloadSourcesErrorDetail = downloadSourcesErrorDetail,
+    videoSourcesError = videoSourcesError,
+    videoSourcesErrorDetail = videoSourcesErrorDetail,
+    audioSourcesError = audioSourcesError,
+    audioSourcesErrorDetail = audioSourcesErrorDetail,
     resolvingDownload = resolvingDownload,
     offlineOnly = offlineOnly
 )
@@ -173,7 +200,8 @@ internal fun cacheOfflineExtrasForDownload(
 
 internal data class DownloadFeedbackEvent(
     val message: String,
-    val queuedDownload: Boolean = false
+    val queuedDownload: Boolean = false,
+    val errorDetail: UserFacingError? = null
 )
 
 /**
@@ -252,6 +280,11 @@ internal class SaveOfflineSheetViewModel(
             detailsLoading = reusable == null,
             downloadSourcesRefreshing = false,
             downloadSourcesError = null,
+            downloadSourcesErrorDetail = null,
+            videoSourcesError = null,
+            videoSourcesErrorDetail = null,
+            audioSourcesError = null,
+            audioSourcesErrorDetail = null,
             resolvingDownload = false,
             offlineOnly = false
         )
@@ -262,6 +295,7 @@ internal class SaveOfflineSheetViewModel(
 
     private fun fetchDetails(videoId: String, purpose: ResolutionPurpose) {
         fetchDetailsJob?.cancel()
+        val isAudio = purpose == ResolutionPurpose.DOWNLOAD_AUDIO
         fetchDetailsJob = viewModelScope.launch {
             try {
                 val resolved = youTubeRepository.fetchYouTubeVideo(videoId, purpose)
@@ -274,17 +308,28 @@ internal class SaveOfflineSheetViewModel(
                         details = resolved,
                         captionTracks = resolved.captionTracks,
                         detailsLoading = false,
-                        downloadSourcesError = null
+                        downloadSourcesError = null,
+                        downloadSourcesErrorDetail = null,
+                        videoSourcesError = if (isAudio) current.videoSourcesError else null,
+                        videoSourcesErrorDetail = if (isAudio) current.videoSourcesErrorDetail else null,
+                        audioSourcesError = if (isAudio) null else current.audioSourcesError,
+                        audioSourcesErrorDetail = if (isAudio) null else current.audioSourcesErrorDetail
                     )
                 }
             } catch (e: CancellationException) {
                 throw e
             } catch (err: Exception) {
+                val mapped = AppErrorMapper.from(err, context = ErrorContext.DOWNLOAD_FORMATS)
                 _sheetState.update { current ->
                     if (current?.videoId != videoId) return@update current
                     current.copy(
                         detailsLoading = false,
-                        downloadSourcesError = err.message ?: "Could not load downloadable formats."
+                        downloadSourcesError = mapped.message,
+                        downloadSourcesErrorDetail = mapped,
+                        videoSourcesError = if (isAudio) current.videoSourcesError else mapped.message,
+                        videoSourcesErrorDetail = if (isAudio) current.videoSourcesErrorDetail else mapped,
+                        audioSourcesError = if (isAudio) mapped.message else current.audioSourcesError,
+                        audioSourcesErrorDetail = if (isAudio) mapped else current.audioSourcesErrorDetail
                     )
                 }
             }
@@ -297,12 +342,21 @@ internal class SaveOfflineSheetViewModel(
         if (refreshJob?.isActive == true && activeRefreshFormat == format) return
         refreshJob?.cancel()
         activeRefreshFormat = format
+        val isAudio = format == DownloadFormat.AUDIO
         refreshJob = viewModelScope.launch {
             _sheetState.update { state ->
                 if (state?.videoId != targetId) return@update state
-                state.copy(downloadSourcesRefreshing = true, downloadSourcesError = null)
+                state.copy(
+                    downloadSourcesRefreshing = true,
+                    downloadSourcesError = null,
+                    downloadSourcesErrorDetail = null,
+                    videoSourcesError = if (isAudio) state.videoSourcesError else null,
+                    videoSourcesErrorDetail = if (isAudio) state.videoSourcesErrorDetail else null,
+                    audioSourcesError = if (isAudio) null else state.audioSourcesError,
+                    audioSourcesErrorDetail = if (isAudio) null else state.audioSourcesErrorDetail
+                )
             }
-            val purpose = if (format == DownloadFormat.AUDIO) {
+            val purpose = if (isAudio) {
                 ResolutionPurpose.DOWNLOAD_AUDIO
             } else {
                 ResolutionPurpose.DOWNLOAD_VIDEO
@@ -330,18 +384,29 @@ internal class SaveOfflineSheetViewModel(
                         captionTracks = state.captionTracks.ifEmpty { mergedDetails.captionTracks },
                         detailsLoading = false,
                         downloadSourcesRefreshing = false,
-                        downloadSourcesError = null
+                        downloadSourcesError = null,
+                        downloadSourcesErrorDetail = null,
+                        videoSourcesError = if (isAudio) state.videoSourcesError else null,
+                        videoSourcesErrorDetail = if (isAudio) state.videoSourcesErrorDetail else null,
+                        audioSourcesError = if (isAudio) null else state.audioSourcesError,
+                        audioSourcesErrorDetail = if (isAudio) null else state.audioSourcesErrorDetail
                     )
                 }
             } catch (e: CancellationException) {
                 throw e
             } catch (err: Exception) {
+                val mapped = AppErrorMapper.from(err, context = ErrorContext.DOWNLOAD_FORMATS)
                 _sheetState.update { state ->
                     if (state?.videoId != targetId) return@update state
                     state.copy(
                         detailsLoading = false,
                         downloadSourcesRefreshing = false,
-                        downloadSourcesError = err.message ?: "Could not refresh download formats."
+                        downloadSourcesError = mapped.message,
+                        downloadSourcesErrorDetail = mapped,
+                        videoSourcesError = if (isAudio) state.videoSourcesError else mapped.message,
+                        videoSourcesErrorDetail = if (isAudio) state.videoSourcesErrorDetail else mapped,
+                        audioSourcesError = if (isAudio) mapped.message else state.audioSourcesError,
+                        audioSourcesErrorDetail = if (isAudio) mapped else state.audioSourcesErrorDetail
                     )
                 }
             } finally {
@@ -397,8 +462,10 @@ internal class SaveOfflineSheetViewModel(
                 }
             }
             val resolvedDetails = detailsResult.getOrElse { err ->
+                val mapped = AppErrorMapper.from(err, context = ErrorContext.DOWNLOAD_ACTION)
                 _feedbackEvent.value = DownloadFeedbackEvent(
-                    message = err.message ?: "Stream extraction failed."
+                    message = mapped.message,
+                    errorDetail = mapped
                 )
                 return@launch
             }
@@ -422,8 +489,10 @@ internal class SaveOfflineSheetViewModel(
                     )
                 }
                 .onFailure { err ->
+                    val mapped = AppErrorMapper.from(err, context = ErrorContext.DOWNLOAD_ACTION)
                     _feedbackEvent.value = DownloadFeedbackEvent(
-                        message = err.message ?: "Download source could not be resolved."
+                        message = mapped.message,
+                        errorDetail = mapped
                     )
                 }
         }
@@ -437,8 +506,10 @@ internal class SaveOfflineSheetViewModel(
                     message = "Retrying ${DownloadComposerLogic.formatDownloadBadge(item)}…"
                 )
             }.onFailure { err ->
+                val mapped = AppErrorMapper.from(err, context = ErrorContext.DOWNLOAD_ACTION)
                 _feedbackEvent.value = DownloadFeedbackEvent(
-                    message = err.message ?: "Could not retry download."
+                    message = mapped.message,
+                    errorDetail = mapped
                 )
             }
         }
@@ -456,8 +527,10 @@ internal class SaveOfflineSheetViewModel(
                     message = "Removed ${DownloadComposerLogic.formatDownloadBadge(item)}."
                 )
             }.onFailure { err ->
+                val mapped = AppErrorMapper.from(err, context = ErrorContext.DOWNLOAD_ACTION)
                 _feedbackEvent.value = DownloadFeedbackEvent(
-                    message = err.message ?: "Could not remove saved format."
+                    message = mapped.message,
+                    errorDetail = mapped
                 )
             }
         }

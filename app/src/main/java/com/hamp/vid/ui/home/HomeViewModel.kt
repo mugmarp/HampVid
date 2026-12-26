@@ -6,7 +6,10 @@ import com.hamp.vid.data.SubscriptionBadgeTracker
 import com.hamp.vid.data.YouTubeRepository
 import com.hamp.vid.data.db.HistoryEntity
 import com.hamp.vid.data.db.LibraryRepository
+import com.hamp.vid.data.AppErrorMapper
+import com.hamp.vid.domain.ErrorContext
 import com.hamp.vid.domain.LiveVideo
+import com.hamp.vid.domain.UserFacingError
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -24,7 +27,9 @@ data class HomeUiState(
     val isLoading: Boolean = true,
     val isRefreshing: Boolean = false,
     val error: String? = null,
+    val errorDetail: UserFacingError? = null,
     val refreshError: String? = null,
+    val refreshErrorDetail: UserFacingError? = null,
     val isDiscoveryMix: Boolean = false
 )
 
@@ -69,7 +74,7 @@ class HomeViewModel(
     }
 
     fun clearRefreshError() {
-        _uiState.update { it.copy(refreshError = null) }
+        _uiState.update { it.copy(refreshError = null, refreshErrorDetail = null) }
     }
 
     private fun loadCategory(
@@ -85,7 +90,9 @@ class HomeViewModel(
                 isLoading = !asPullToRefresh,
                 isRefreshing = asPullToRefresh,
                 error = if (asPullToRefresh) it.error else null,
-                refreshError = null
+                errorDetail = if (asPullToRefresh) it.errorDetail else null,
+                refreshError = null,
+                refreshErrorDetail = null
             )
         }
         fetchJob = viewModelScope.launch {
@@ -108,7 +115,9 @@ class HomeViewModel(
                         isLoading = false,
                         isRefreshing = false,
                         error = null,
+                        errorDetail = null,
                         refreshError = null,
+                        refreshErrorDetail = null,
                         isDiscoveryMix = result.isDiscoveryMix
                     )
                 }
@@ -130,7 +139,8 @@ class HomeViewModel(
             } catch (e: CancellationException) {
                 throw e
             } catch (err: Exception) {
-                val msg = err.message ?: "Could not load videos."
+                val mapped = AppErrorMapper.from(err, context = ErrorContext.HOME_FEED)
+                val msg = mapped.message
                 _uiState.update { current ->
                     val keepItems = asPullToRefresh && current.videos.isNotEmpty()
                     current.copy(
@@ -138,7 +148,9 @@ class HomeViewModel(
                         isLoading = false,
                         isRefreshing = false,
                         error = if (keepItems) null else msg,
-                        refreshError = if (keepItems) msg else null
+                        errorDetail = if (keepItems) null else mapped,
+                        refreshError = if (keepItems) msg else null,
+                        refreshErrorDetail = if (keepItems) mapped else null
                     )
                 }
             }

@@ -95,10 +95,11 @@ fun HomeScreen(
         wasRefreshing = state.isRefreshing
     }
     val errorSnackbarController = com.hamp.vid.ui.components.rememberErrorSnackbarController(snackbarHostState)
-    LaunchedEffect(state.refreshError) {
+    LaunchedEffect(state.refreshError, state.refreshErrorDetail) {
+        val detail = state.refreshErrorDetail
         val msg = state.refreshError
-        if (msg != null) {
-            val mapped = com.hamp.vid.data.AppErrorMapper.fromMessage(
+        if (detail != null || msg != null) {
+            val mapped = detail ?: com.hamp.vid.data.AppErrorMapper.fromMessage(
                 rawMessage = msg,
                 context = com.hamp.vid.domain.ErrorContext.HOME_FEED
             )
@@ -205,10 +206,10 @@ fun HomeScreen(
                                 }
                             }
 
-                            state.error != null -> {
+                            state.error != null || state.errorDetail != null -> {
                                 item(key = "error_state") {
-                                    val mappedError = remember(state.error) {
-                                        com.hamp.vid.data.AppErrorMapper.fromMessage(
+                                    val mappedError = remember(state.error, state.errorDetail) {
+                                        state.errorDetail ?: com.hamp.vid.data.AppErrorMapper.fromMessage(
                                             rawMessage = state.error,
                                             context = com.hamp.vid.domain.ErrorContext.HOME_FEED
                                         )

@@ -7,7 +7,10 @@ import com.hamp.vid.data.PlaybackPreferences
 import com.hamp.vid.data.YouTubeRepository
 import com.hamp.vid.data.db.HistoryEntity
 import com.hamp.vid.data.db.LibraryRepository
+import com.hamp.vid.data.AppErrorMapper
+import com.hamp.vid.domain.ErrorContext
 import com.hamp.vid.domain.LiveVideo
+import com.hamp.vid.domain.UserFacingError
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -28,7 +31,9 @@ data class SearchUiState(
     val isLoading: Boolean = false,
     val isRefreshing: Boolean = false,
     val error: String? = null,
-    val refreshError: String? = null
+    val errorDetail: UserFacingError? = null,
+    val refreshError: String? = null,
+    val refreshErrorDetail: UserFacingError? = null
 )
 
 class SearchViewModel(
@@ -80,7 +85,9 @@ class SearchViewModel(
                     isLoading = false,
                     isRefreshing = false,
                     error = null,
-                    refreshError = null
+                    errorDetail = null,
+                    refreshError = null,
+                    refreshErrorDetail = null
                 )
             }
             return
@@ -105,7 +112,9 @@ class SearchViewModel(
                 isLoading = true,
                 isRefreshing = false,
                 error = null,
+                errorDetail = null,
                 refreshError = null,
+                refreshErrorDetail = null,
                 results = emptyList()
             )
         }
@@ -129,7 +138,9 @@ class SearchViewModel(
                 isLoading = true,
                 isRefreshing = false,
                 error = null,
-                refreshError = null
+                errorDetail = null,
+                refreshError = null,
+                refreshErrorDetail = null
             )
         }
         searchJob = viewModelScope.launch {
@@ -163,7 +174,9 @@ class SearchViewModel(
                 isLoading = true,
                 isRefreshing = false,
                 error = null,
-                refreshError = null
+                errorDetail = null,
+                refreshError = null,
+                refreshErrorDetail = null
             )
         }
         searchJob = viewModelScope.launch {
@@ -182,7 +195,9 @@ class SearchViewModel(
                 isLoading = true,
                 isRefreshing = false,
                 error = null,
-                refreshError = null
+                errorDetail = null,
+                refreshError = null,
+                refreshErrorDetail = null
             )
         }
         searchJob = viewModelScope.launch {
@@ -200,7 +215,9 @@ class SearchViewModel(
                 isLoading = !keepExisting,
                 isRefreshing = keepExisting,
                 error = if (keepExisting) it.error else null,
-                refreshError = null
+                errorDetail = if (keepExisting) it.errorDetail else null,
+                refreshError = null,
+                refreshErrorDetail = null
             )
         }
         searchJob = viewModelScope.launch {
@@ -211,7 +228,7 @@ class SearchViewModel(
     fun retrySearch() = submitSearchNow()
 
     fun clearRefreshError() {
-        _uiState.update { it.copy(refreshError = null) }
+        _uiState.update { it.copy(refreshError = null, refreshErrorDetail = null) }
     }
 
     private suspend fun executeSearch(normalized: String, forceRefresh: Boolean, asPullToRefresh: Boolean) {
@@ -225,21 +242,26 @@ class SearchViewModel(
                     isLoading = false,
                     isRefreshing = false,
                     error = null,
-                    refreshError = null
+                    errorDetail = null,
+                    refreshError = null,
+                    refreshErrorDetail = null
                 )
             }
         } catch (e: CancellationException) {
             throw e
         } catch (err: Exception) {
             if (_uiState.value.query.trim() != normalized) return
-            val msg = err.message ?: "Could not search YouTube."
+            val mapped = AppErrorMapper.from(err, context = ErrorContext.SEARCH)
+            val msg = mapped.message
             _uiState.update { current ->
                 val keepItems = asPullToRefresh && current.resultsQuery == normalized && current.results.isNotEmpty()
                 current.copy(
                     isLoading = false,
                     isRefreshing = false,
                     error = if (keepItems) null else msg,
-                    refreshError = if (keepItems) msg else null
+                    errorDetail = if (keepItems) null else mapped,
+                    refreshError = if (keepItems) msg else null,
+                    refreshErrorDetail = if (keepItems) mapped else null
                 )
             }
         }

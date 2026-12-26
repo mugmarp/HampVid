@@ -1,5 +1,6 @@
 package com.hamp.vid.ui.player
 
+import com.hamp.vid.data.AppErrorMapper
 import com.hamp.vid.data.YouTubeRepository
 import com.hamp.vid.data.account.YouTubeAccountApi
 import com.hamp.vid.data.account.YouTubeSyncRepository
@@ -14,6 +15,7 @@ import com.hamp.vid.domain.CaptionCue
 import com.hamp.vid.domain.DownloadComposerLogic
 import com.hamp.vid.domain.DownloadFormat
 import com.hamp.vid.domain.DownloadRequestSpec
+import com.hamp.vid.domain.ErrorContext
 import com.hamp.vid.domain.LiveState
 import com.hamp.vid.domain.LiveVideoDetails
 import com.hamp.vid.domain.ResolutionPurpose
@@ -217,15 +219,16 @@ internal class PlayerSocialAndOfflineCoordinator(
             if (youTubeSyncRepository.authManager.state.value.hasYouTubeScope) {
                 val rating = if (wasLiked) "none" else "like"
                 youTubeSyncRepository.rateVideoWithSync(targetId, rating, meta = meta)
-                    .onSuccess { msg -> uiState.update { it.copy(feedbackMessage = msg) } }
+                    .onSuccess { msg -> uiState.update { it.copy(feedbackMessage = msg, feedbackError = null) } }
                     .onFailure { err ->
                         if (wasDisliked) {
                             libraryRepository.setDisliked(targetId, disliked = true, meta = meta)
                         } else {
                             libraryRepository.toggleLike(targetId, meta, currentlyLiked = !wasLiked)
                         }
+                        val mapped = AppErrorMapper.from(err, context = ErrorContext.RATING)
                         uiState.update {
-                            it.copy(feedbackMessage = err.message ?: "YouTube rating sync failed.")
+                            it.copy(feedbackMessage = mapped.message, feedbackError = mapped)
                         }
                     }
             }
@@ -243,20 +246,21 @@ internal class PlayerSocialAndOfflineCoordinator(
             if (youTubeSyncRepository.authManager.state.value.hasYouTubeScope) {
                 val rating = if (wasDisliked) "none" else "dislike"
                 youTubeSyncRepository.rateVideoWithSync(targetId, rating, meta = meta)
-                    .onSuccess { msg -> uiState.update { it.copy(feedbackMessage = msg) } }
+                    .onSuccess { msg -> uiState.update { it.copy(feedbackMessage = msg, feedbackError = null) } }
                     .onFailure { err ->
                         if (!wasDisliked && wasLiked) {
                             libraryRepository.toggleLike(targetId, meta, currentlyLiked = false)
                         } else {
                             libraryRepository.setDisliked(targetId, disliked = wasDisliked, meta = meta)
                         }
+                        val mapped = AppErrorMapper.from(err, context = ErrorContext.RATING)
                         uiState.update {
-                            it.copy(feedbackMessage = err.message ?: "YouTube rating sync failed.")
+                            it.copy(feedbackMessage = mapped.message, feedbackError = mapped)
                         }
                     }
             } else {
                 uiState.update {
-                    it.copy(feedbackMessage = if (wasDisliked) "Dislike removed" else "Disliked")
+                    it.copy(feedbackMessage = if (wasDisliked) "Dislike removed" else "Disliked", feedbackError = null)
                 }
             }
         }
@@ -287,9 +291,10 @@ internal class PlayerSocialAndOfflineCoordinator(
                 thumbnail = state.thumbnail,
                 currentlySubscribed = currentlySubscribed
             ).onSuccess { msg ->
-                uiState.update { it.copy(feedbackMessage = msg) }
+                uiState.update { it.copy(feedbackMessage = msg, feedbackError = null) }
             }.onFailure { err ->
-                uiState.update { it.copy(feedbackMessage = err.message ?: "Saved locally; YouTube sync failed.") }
+                val mapped = AppErrorMapper.from(err, context = ErrorContext.SUBSCRIPTION)
+                uiState.update { it.copy(feedbackMessage = mapped.message, feedbackError = mapped) }
             }
         }
         return !currentlySubscribed
@@ -312,18 +317,20 @@ internal class PlayerSocialAndOfflineCoordinator(
             if (currentlyAdded) {
                 youTubeSyncRepository.removeVideoFromPlaylistWithSync(playlistId, targetId)
                     .onSuccess { msg ->
-                        uiState.update { it.copy(feedbackMessage = "$msg ($playlistName)") }
+                        uiState.update { it.copy(feedbackMessage = "$msg ($playlistName)", feedbackError = null) }
                     }
                     .onFailure { err ->
-                        uiState.update { it.copy(feedbackMessage = err.message ?: "Could not update playlist.") }
+                        val mapped = AppErrorMapper.from(err, context = ErrorContext.PLAYLIST)
+                        uiState.update { it.copy(feedbackMessage = mapped.message, feedbackError = mapped) }
                     }
             } else {
                 youTubeSyncRepository.addVideoToPlaylistWithSync(playlistId, targetId, meta)
                     .onSuccess { msg ->
-                        uiState.update { it.copy(feedbackMessage = "$msg ($playlistName)") }
+                        uiState.update { it.copy(feedbackMessage = "$msg ($playlistName)", feedbackError = null) }
                     }
                     .onFailure { err ->
-                        uiState.update { it.copy(feedbackMessage = err.message ?: "Could not add to playlist.") }
+                        val mapped = AppErrorMapper.from(err, context = ErrorContext.PLAYLIST)
+                        uiState.update { it.copy(feedbackMessage = mapped.message, feedbackError = mapped) }
                     }
             }
         }
@@ -337,7 +344,7 @@ internal class PlayerSocialAndOfflineCoordinator(
         val format = spec.format
         if (currentState.detailsLoading) {
             uiState.update {
-                it.copy(feedbackMessage = "Video information is still loading. Please wait.")
+                it.copy(feedbackMessage = "Video information is still loading. Please wait.", feedbackError = null)
             }
             return
         }
@@ -357,10 +364,12 @@ internal class PlayerSocialAndOfflineCoordinator(
                 }
             }
             val resolvedDetails = detailsResult.getOrElse { err ->
+                val mapped = AppErrorMapper.from(err, context = ErrorContext.DOWNLOAD_ACTION)
                 uiState.update {
                     it.copy(
                         resolvingDownload = false,
-                        feedbackMessage = err.message ?: "Stream extraction failed."
+                        feedbackMessage = mapped.message,
+                        feedbackError = mapped
                     )
                 }
                 return@launch
@@ -374,15 +383,18 @@ internal class PlayerSocialAndOfflineCoordinator(
                     uiState.update {
                         it.copy(
                             resolvingDownload = false,
-                            feedbackMessage = "Download queued: ${resolvedDetails.title.ifBlank { targetId }}"
+                            feedbackMessage = "Download queued: ${resolvedDetails.title.ifBlank { targetId }}",
+                            feedbackError = null
                         )
                     }
                 }
                 .onFailure { err ->
+                    val mapped = AppErrorMapper.from(err, context = ErrorContext.DOWNLOAD_ACTION)
                     uiState.update {
                         it.copy(
                             resolvingDownload = false,
-                            feedbackMessage = err.message ?: "Download source could not be resolved."
+                            feedbackMessage = mapped.message,
+                            feedbackError = mapped
                         )
                     }
                 }
@@ -393,9 +405,15 @@ internal class PlayerSocialAndOfflineCoordinator(
         scope.launch {
             runCatching {
                 downloadRepository.resumeOrRetryDownload(item)
-                uiState.update { it.copy(feedbackMessage = "Retrying ${DownloadComposerLogic.formatDownloadBadge(item)}…") }
+                uiState.update {
+                    it.copy(
+                        feedbackMessage = "Retrying ${DownloadComposerLogic.formatDownloadBadge(item)}…",
+                        feedbackError = null
+                    )
+                }
             }.onFailure { err ->
-                uiState.update { it.copy(feedbackMessage = err.message ?: "Could not retry download.") }
+                val mapped = AppErrorMapper.from(err, context = ErrorContext.DOWNLOAD_ACTION)
+                uiState.update { it.copy(feedbackMessage = mapped.message, feedbackError = mapped) }
             }
         }
     }
@@ -405,9 +423,20 @@ internal class PlayerSocialAndOfflineCoordinator(
         if (refreshDownloadSourcesJob?.isActive == true && activeRefreshFormat == format) return
         refreshDownloadSourcesJob?.cancel()
         activeRefreshFormat = format
+        val isAudio = format == DownloadFormat.AUDIO
         refreshDownloadSourcesJob = scope.launch {
-            uiState.update { it.copy(downloadSourcesRefreshing = true, downloadSourcesError = null) }
-            val purpose = if (format == DownloadFormat.AUDIO) {
+            uiState.update {
+                it.copy(
+                    downloadSourcesRefreshing = true,
+                    downloadSourcesError = null,
+                    downloadSourcesErrorDetail = null,
+                    videoSourcesError = if (isAudio) it.videoSourcesError else null,
+                    videoSourcesErrorDetail = if (isAudio) it.videoSourcesErrorDetail else null,
+                    audioSourcesError = if (isAudio) null else it.audioSourcesError,
+                    audioSourcesErrorDetail = if (isAudio) null else it.audioSourcesErrorDetail
+                )
+            }
+            val purpose = if (isAudio) {
                 ResolutionPurpose.DOWNLOAD_AUDIO
             } else {
                 ResolutionPurpose.DOWNLOAD_VIDEO
@@ -431,17 +460,28 @@ internal class PlayerSocialAndOfflineCoordinator(
                         details = mergedDetails,
                         captionTracks = state.captionTracks.ifEmpty { mergedDetails.captionTracks },
                         downloadSourcesRefreshing = false,
-                        downloadSourcesError = null
+                        downloadSourcesError = null,
+                        downloadSourcesErrorDetail = null,
+                        videoSourcesError = if (isAudio) state.videoSourcesError else null,
+                        videoSourcesErrorDetail = if (isAudio) state.videoSourcesErrorDetail else null,
+                        audioSourcesError = if (isAudio) null else state.audioSourcesError,
+                        audioSourcesErrorDetail = if (isAudio) null else state.audioSourcesErrorDetail
                     )
                 }
             } catch (e: CancellationException) {
                 throw e
             } catch (err: Exception) {
                 if (activeVideoIdProvider() != targetId) return@launch
+                val mapped = AppErrorMapper.from(err, context = ErrorContext.DOWNLOAD_FORMATS)
                 uiState.update {
                     it.copy(
                         downloadSourcesRefreshing = false,
-                        downloadSourcesError = err.message ?: "Could not refresh download formats."
+                        downloadSourcesError = mapped.message,
+                        downloadSourcesErrorDetail = mapped,
+                        videoSourcesError = if (isAudio) it.videoSourcesError else mapped.message,
+                        videoSourcesErrorDetail = if (isAudio) it.videoSourcesErrorDetail else mapped,
+                        audioSourcesError = if (isAudio) mapped.message else it.audioSourcesError,
+                        audioSourcesErrorDetail = if (isAudio) mapped else it.audioSourcesErrorDetail
                     )
                 }
             } finally {
@@ -480,9 +520,15 @@ internal class PlayerSocialAndOfflineCoordinator(
                 if (!stillHasVideo) {
                     libraryRepository.deleteOfflineExtras(item.videoId)
                 }
-                uiState.update { it.copy(feedbackMessage = "Removed ${DownloadComposerLogic.formatDownloadBadge(item)}.") }
+                uiState.update {
+                    it.copy(
+                        feedbackMessage = "Removed ${DownloadComposerLogic.formatDownloadBadge(item)}.",
+                        feedbackError = null
+                    )
+                }
             }.onFailure { err ->
-                uiState.update { it.copy(feedbackMessage = err.message ?: "Could not remove saved format.") }
+                val mapped = AppErrorMapper.from(err, context = ErrorContext.DOWNLOAD_ACTION)
+                uiState.update { it.copy(feedbackMessage = mapped.message, feedbackError = mapped) }
             }
         }
     }
@@ -491,7 +537,7 @@ internal class PlayerSocialAndOfflineCoordinator(
         scope.launch {
             downloadRepository.removeDownloadsByVideoId(targetId)
             runCatching { libraryRepository.deleteOfflineExtras(targetId) }
-            uiState.update { it.copy(feedbackMessage = "Removed saved formats for this video.") }
+            uiState.update { it.copy(feedbackMessage = "Removed saved formats for this video.", feedbackError = null) }
         }
     }
 }

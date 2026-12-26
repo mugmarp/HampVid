@@ -12,8 +12,12 @@ import com.hamp.vid.data.db.LocalVideoMetadata
 import com.hamp.vid.data.db.PlaylistModel
 import com.hamp.vid.data.download.DownloadRepository
 import com.hamp.vid.data.download.OfflineDownloadItem
+import com.hamp.vid.data.AppErrorMapper
 import com.hamp.vid.domain.DownloadHubFilter
 import com.hamp.vid.domain.DownloadHubSort
+import com.hamp.vid.domain.ErrorCategory
+import com.hamp.vid.domain.ErrorContext
+import com.hamp.vid.domain.UserFacingError
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -52,7 +56,8 @@ data class LibraryUiState(
     val downloadsFilter: DownloadHubFilter = DownloadHubFilter.ALL,
     val downloadsSort: DownloadHubSort = DownloadHubSort.NEWEST,
     val downloadsSearchQuery: String = "",
-    val snackbarMessage: String? = null
+    val snackbarMessage: String? = null,
+    val snackbarError: UserFacingError? = null
 )
 
 class LibraryViewModel(
@@ -150,13 +155,15 @@ class LibraryViewModel(
                             playlistNameInput = "",
                             syncToYouTube = false,
                             selectedPlaylistId = newId,
-                            snackbarMessage = if (wantsSync) "Created playlist on YouTube & device" else null
+                            snackbarMessage = if (wantsSync) "Created playlist on YouTube & device" else null,
+                            snackbarError = null
                         )
                     }
                 }
                 .onFailure { err ->
+                    val mapped = AppErrorMapper.from(err, context = ErrorContext.PLAYLIST)
                     _uiState.update {
-                        it.copy(snackbarMessage = err.message ?: "Playlist could not be created.")
+                        it.copy(snackbarMessage = mapped.message, snackbarError = mapped)
                     }
                 }
         }
@@ -169,13 +176,15 @@ class LibraryViewModel(
                 .onSuccess { summary ->
                     _uiState.update {
                         it.copy(
-                            snackbarMessage = "Synced ${summary.playlistCount} playlists & ${summary.subscriptionCount} subscriptions"
+                            snackbarMessage = "Synced ${summary.playlistCount} playlists & ${summary.subscriptionCount} subscriptions",
+                            snackbarError = null
                         )
                     }
                 }
                 .onFailure { err ->
+                    val mapped = AppErrorMapper.from(err, context = ErrorContext.YOUTUBE_SYNC)
                     _uiState.update {
-                        it.copy(snackbarMessage = err.message ?: "YouTube sync failed.")
+                        it.copy(snackbarMessage = mapped.message, snackbarError = mapped)
                     }
                 }
         }
@@ -203,15 +212,18 @@ class LibraryViewModel(
                         it.copy(
                             promotingPlaylistId = null,
                             selectedPlaylistId = newId,
-                            snackbarMessage = "Uploaded playlist to your YouTube account"
+                            snackbarMessage = "Uploaded playlist to your YouTube account",
+                            snackbarError = null
                         )
                     }
                 }
                 .onFailure { err ->
+                    val mapped = AppErrorMapper.from(err, context = ErrorContext.PLAYLIST)
                     _uiState.update {
                         it.copy(
                             promotingPlaylistId = null,
-                            snackbarMessage = err.message ?: "Could not upload playlist to YouTube."
+                            snackbarMessage = mapped.message,
+                            snackbarError = mapped
                         )
                     }
                 }
@@ -222,10 +234,11 @@ class LibraryViewModel(
         viewModelScope.launch {
             youTubeSyncRepository.deletePlaylistWithSync(playlistId)
                 .onSuccess { msg ->
-                    _uiState.update { it.copy(selectedPlaylistId = null, snackbarMessage = msg) }
+                    _uiState.update { it.copy(selectedPlaylistId = null, snackbarMessage = msg, snackbarError = null) }
                 }
                 .onFailure { err ->
-                    _uiState.update { it.copy(snackbarMessage = err.message ?: "Could not delete playlist.") }
+                    val mapped = AppErrorMapper.from(err, context = ErrorContext.PLAYLIST)
+                    _uiState.update { it.copy(snackbarMessage = mapped.message, snackbarError = mapped) }
                 }
         }
     }
@@ -276,14 +289,17 @@ class LibraryViewModel(
                         editingPlaylist = null,
                         editPlaylistNameInput = "",
                         isSavingPlaylistEdit = false,
-                        snackbarMessage = msg
+                        snackbarMessage = msg,
+                        snackbarError = null
                     )
                 }
             }.onFailure { err ->
+                val mapped = AppErrorMapper.from(err, context = ErrorContext.PLAYLIST)
                 _uiState.update {
                     it.copy(
                         isSavingPlaylistEdit = false,
-                        snackbarMessage = err.message ?: "Could not update playlist."
+                        snackbarMessage = mapped.message,
+                        snackbarError = mapped
                     )
                 }
             }
@@ -301,7 +317,8 @@ class LibraryViewModel(
                     }
                 }
                 .onFailure { err ->
-                    _uiState.update { it.copy(snackbarMessage = err.message ?: "Could not remove video from playlist.") }
+                    val mapped = AppErrorMapper.from(err, context = ErrorContext.PLAYLIST)
+                    _uiState.update { it.copy(snackbarMessage = mapped.message, snackbarError = mapped) }
                 }
         }
     }
@@ -322,7 +339,8 @@ class LibraryViewModel(
         viewModelScope.launch {
             runCatching { downloadRepository.pauseDownload(item.id) }
                 .onFailure { err ->
-                    _uiState.update { it.copy(snackbarMessage = err.message ?: "Could not pause download.") }
+                    val mapped = AppErrorMapper.from(err, context = ErrorContext.DOWNLOAD_ACTION)
+                    _uiState.update { it.copy(snackbarMessage = mapped.message, snackbarError = mapped) }
                 }
         }
     }
@@ -331,7 +349,8 @@ class LibraryViewModel(
         viewModelScope.launch {
             runCatching { downloadRepository.resumeOrRetryDownload(item) }
                 .onFailure { err ->
-                    _uiState.update { it.copy(snackbarMessage = err.message ?: "Open the video and retry downloading.") }
+                    val mapped = AppErrorMapper.from(err, context = ErrorContext.DOWNLOAD_ACTION)
+                    _uiState.update { it.copy(snackbarMessage = mapped.message, snackbarError = mapped) }
                 }
         }
     }
@@ -350,10 +369,11 @@ class LibraryViewModel(
                         else ->
                             if (summary.refreshingCount == 1) "Refreshing 1 expired link…" else "Refreshing ${summary.refreshingCount} expired links…"
                     }
-                    _uiState.update { it.copy(snackbarMessage = message) }
+                    _uiState.update { it.copy(snackbarMessage = message, snackbarError = null) }
                 }
                 .onFailure { err ->
-                    _uiState.update { it.copy(snackbarMessage = err.message ?: "Could not resume downloads.") }
+                    val mapped = AppErrorMapper.from(err, context = ErrorContext.DOWNLOAD_ACTION)
+                    _uiState.update { it.copy(snackbarMessage = mapped.message, snackbarError = mapped) }
                 }
         }
     }
@@ -379,10 +399,11 @@ class LibraryViewModel(
                         1 -> "Paused 1 download."
                         else -> "Paused $count downloads."
                     }
-                    _uiState.update { it.copy(snackbarMessage = message) }
+                    _uiState.update { it.copy(snackbarMessage = message, snackbarError = null) }
                 }
                 .onFailure { err ->
-                    _uiState.update { it.copy(snackbarMessage = err.message ?: "Could not pause downloads.") }
+                    val mapped = AppErrorMapper.from(err, context = ErrorContext.DOWNLOAD_ACTION)
+                    _uiState.update { it.copy(snackbarMessage = mapped.message, snackbarError = mapped) }
                 }
         }
     }
@@ -402,10 +423,11 @@ class LibraryViewModel(
                         1 -> "Cleared 1 queued item."
                         else -> "Cleared $count queued items."
                     }
-                    _uiState.update { it.copy(snackbarMessage = message) }
+                    _uiState.update { it.copy(snackbarMessage = message, snackbarError = null) }
                 }
                 .onFailure { err ->
-                    _uiState.update { it.copy(snackbarMessage = err.message ?: "Could not clear queue.") }
+                    val mapped = AppErrorMapper.from(err, context = ErrorContext.DOWNLOAD_ACTION)
+                    _uiState.update { it.copy(snackbarMessage = mapped.message, snackbarError = mapped) }
                 }
         }
     }
@@ -416,14 +438,22 @@ class LibraryViewModel(
         viewModelScope.launch {
             runCatching { downloadRepository.renameDownloadTitle(item.id, trimmed) }
                 .onSuccess { updated ->
+                    val renameError = if (updated) null else UserFacingError(
+                        title = "Couldn’t rename download",
+                        message = "That download item could not be updated.",
+                        category = ErrorCategory.NOT_FOUND,
+                        isRetryable = false
+                    )
                     _uiState.update {
                         it.copy(
-                            snackbarMessage = if (updated) "Renamed download." else "Could not rename download."
+                            snackbarMessage = if (updated) "Renamed download." else renameError?.message,
+                            snackbarError = renameError
                         )
                     }
                 }
                 .onFailure { err ->
-                    _uiState.update { it.copy(snackbarMessage = err.message ?: "Could not rename download.") }
+                    val mapped = AppErrorMapper.from(err, context = ErrorContext.DOWNLOAD_ACTION)
+                    _uiState.update { it.copy(snackbarMessage = mapped.message, snackbarError = mapped) }
                 }
         }
     }
@@ -437,7 +467,8 @@ class LibraryViewModel(
                     libraryRepository.deleteOfflineExtras(item.videoId)
                 }
             }.onFailure { err ->
-                _uiState.update { it.copy(snackbarMessage = err.message ?: "Could not delete download.") }
+                val mapped = AppErrorMapper.from(err, context = ErrorContext.DOWNLOAD_ACTION)
+                _uiState.update { it.copy(snackbarMessage = mapped.message, snackbarError = mapped) }
             }
         }
     }
@@ -449,7 +480,8 @@ class LibraryViewModel(
                     runCatching { libraryRepository.clearOfflineExtras() }
                 }
                 .onFailure { err ->
-                    _uiState.update { it.copy(snackbarMessage = err.message ?: "Some offline media could not be removed.") }
+                    val mapped = AppErrorMapper.from(err, context = ErrorContext.DOWNLOAD_ACTION)
+                    _uiState.update { it.copy(snackbarMessage = mapped.message, snackbarError = mapped) }
                 }
         }
     }
@@ -468,11 +500,13 @@ class LibraryViewModel(
                     runCatching {
                         downloadRepository.launchExportChooser(appContext, item, exportFile, exportName)
                     }.onFailure { err ->
-                        _uiState.update { it.copy(snackbarMessage = err.message ?: "Could not export file.") }
+                        val mapped = AppErrorMapper.from(err, context = ErrorContext.DOWNLOAD_ACTION)
+                        _uiState.update { it.copy(snackbarMessage = mapped.message, snackbarError = mapped) }
                     }
                 }
                 .onFailure { err ->
-                    _uiState.update { it.copy(snackbarMessage = err.message ?: "Could not export file.") }
+                    val mapped = AppErrorMapper.from(err, context = ErrorContext.DOWNLOAD_ACTION)
+                    _uiState.update { it.copy(snackbarMessage = mapped.message, snackbarError = mapped) }
                 }
         }
     }
@@ -482,15 +516,16 @@ class LibraryViewModel(
         viewModelScope.launch {
             downloadRepository.copyCompletedDownloadToUri(appContext, item, targetUri)
                 .onSuccess { savedName ->
-                    _uiState.update { it.copy(snackbarMessage = "Saved \"$savedName\"") }
+                    _uiState.update { it.copy(snackbarMessage = "Saved \"$savedName\"", snackbarError = null) }
                 }
                 .onFailure { err ->
-                    _uiState.update { it.copy(snackbarMessage = err.message ?: "Could not save file to device.") }
+                    val mapped = AppErrorMapper.from(err, context = ErrorContext.DOWNLOAD_ACTION)
+                    _uiState.update { it.copy(snackbarMessage = mapped.message, snackbarError = mapped) }
                 }
         }
     }
 
     fun clearSnackbar() {
-        _uiState.update { it.copy(snackbarMessage = null) }
+        _uiState.update { it.copy(snackbarMessage = null, snackbarError = null) }
     }
 }
