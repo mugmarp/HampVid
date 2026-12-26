@@ -75,6 +75,12 @@ internal class PlayerSocialAndOfflineCoordinator(
         offlineCaptionCuesByTrackId = emptyMap()
     }
 
+    fun cancelDownloadSourcesRefresh() {
+        refreshDownloadSourcesJob?.cancel()
+        refreshDownloadSourcesJob = null
+        activeRefreshFormat = null
+    }
+
     suspend fun awaitHistoryLookup(timeoutMs: Long = 150L) {
         kotlinx.coroutines.withTimeoutOrNull(timeoutMs) { historyLookupJob?.join() }
     }

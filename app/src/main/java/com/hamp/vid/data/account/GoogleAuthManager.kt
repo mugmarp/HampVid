@@ -37,6 +37,9 @@ import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.GoogleAuthProvider
 import com.google.firebase.auth.auth
 import com.hamp.vid.R
+import com.hamp.vid.data.AppErrorMapper
+import com.hamp.vid.domain.ErrorContext
+import com.hamp.vid.domain.UserFacingError
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
@@ -67,7 +70,8 @@ data class GoogleAuthState(
     val lastSyncedAt: Long? = null,
     val statusMessage: String? = null,
     val nonBlockingNotice: String? = null,
-    val errorMessage: String? = null
+    val errorMessage: String? = null,
+    val errorDetail: UserFacingError? = null
 ) {
     val isCloudSynced: Boolean get() = !firebaseUid.isNullOrBlank()
 }
@@ -208,7 +212,8 @@ class GoogleAuthManager(
                 it.copy(
                     isSignedIn = signedIn,
                     hasYouTubeScope = !token.isNullOrBlank(),
-                    errorMessage = null
+                    errorMessage = null,
+                    errorDetail = null
                 )
             }
         }
@@ -221,7 +226,8 @@ class GoogleAuthManager(
                 it.copy(
                     isSyncing = syncing,
                     statusMessage = statusMessage ?: it.statusMessage,
-                    errorMessage = if (syncing) null else it.errorMessage
+                    errorMessage = if (syncing) null else it.errorMessage,
+                    errorDetail = if (syncing) null else it.errorDetail
                 )
             }
         }
@@ -244,7 +250,8 @@ class GoogleAuthManager(
                     lastSyncedAt = now,
                     statusMessage = message,
                     nonBlockingNotice = null,
-                    errorMessage = null
+                    errorMessage = null,
+                    errorDetail = null
                 )
             }
         }
@@ -254,7 +261,8 @@ class GoogleAuthManager(
         message: String,
         expired: Boolean = false,
         expectedGeneration: Long? = null,
-        silent: Boolean = false
+        silent: Boolean = false,
+        errorDetail: UserFacingError? = null
     ) {
         synchronized(sessionLock) {
             if (expectedGeneration != null && expectedGeneration != sessionGeneration.get()) return
@@ -266,14 +274,15 @@ class GoogleAuthManager(
                 it.copy(
                     isSyncing = false,
                     hasYouTubeScope = if (expired) false else it.hasYouTubeScope,
-                    errorMessage = if (silent) it.errorMessage else message
+                    errorMessage = if (silent) it.errorMessage else message,
+                    errorDetail = if (silent) it.errorDetail else errorDetail
                 )
             }
         }
     }
 
     fun clearMessages() {
-        _state.update { it.copy(statusMessage = null, nonBlockingNotice = null, errorMessage = null) }
+        _state.update { it.copy(statusMessage = null, nonBlockingNotice = null, errorMessage = null, errorDetail = null) }
     }
 
     fun dismissNotice() {
@@ -333,7 +342,8 @@ class GoogleAuthManager(
                         email = email,
                         displayName = name,
                         avatarUrl = avatar,
-                        errorMessage = null
+                        errorMessage = null,
+                        errorDetail = null
                     )
                 }
                 true
@@ -356,6 +366,7 @@ class GoogleAuthManager(
             it.copy(
                 isAuthorizing = true,
                 errorMessage = null,
+                errorDetail = null,
                 nonBlockingNotice = null,
                 statusMessage = null
             )
@@ -443,6 +454,7 @@ class GoogleAuthManager(
                 it.copy(
                     isAuthorizing = false,
                     errorMessage = null,
+                    errorDetail = null,
                     statusMessage = "Google Sign-In was cancelled. Anonymous local mode remains active."
                 )
             }
@@ -488,12 +500,14 @@ class GoogleAuthManager(
             if (launchLegacyGoogleSignIn(hostActivity, clientId, onLegacySignInNeeded)) {
                 return false
             }
+            val mapped = AppErrorMapper.from(err, context = ErrorContext.AUTH)
             _state.update {
                 it.copy(
                     isAuthorizing = false,
                     errorMessage = err.errorMessage?.toString()
                         ?: err.message
-                        ?: formatProviderUnavailableMessage(gmsStatus, err)
+                        ?: formatProviderUnavailableMessage(gmsStatus, err),
+                    errorDetail = mapped
                 )
             }
             return false
@@ -501,10 +515,12 @@ class GoogleAuthManager(
             throw err
         } catch (err: Exception) {
             Log.e("Auth", "Google Sign-In failed", err)
+            val mapped = AppErrorMapper.from(err, context = ErrorContext.AUTH)
             _state.update {
                 it.copy(
                     isAuthorizing = false,
-                    errorMessage = err.message ?: "Google Sign-In failed."
+                    errorMessage = mapped.message,
+                    errorDetail = mapped
                 )
             }
             return false
@@ -525,6 +541,7 @@ class GoogleAuthManager(
                 it.copy(
                     isAuthorizing = false,
                     errorMessage = null,
+                    errorDetail = null,
                     statusMessage = "Google Sign-In was cancelled. Anonymous local mode remains active."
                 )
             }
@@ -563,6 +580,7 @@ class GoogleAuthManager(
                     it.copy(
                         isAuthorizing = false,
                         errorMessage = null,
+                        errorDetail = null,
                         statusMessage = "Google Sign-In was cancelled. Anonymous local mode remains active."
                     )
                 }
@@ -582,15 +600,18 @@ class GoogleAuthManager(
                 else ->
                     "Google Sign-In failed on this device (code ${err.statusCode})."
             }
-            _state.update { it.copy(isAuthorizing = false, errorMessage = message) }
+            val mapped = AppErrorMapper.from(err, context = ErrorContext.AUTH)
+            _state.update { it.copy(isAuthorizing = false, errorMessage = message, errorDetail = mapped.copy(message = message)) }
             false
         } catch (err: CancellationException) {
             throw err
         } catch (err: Exception) {
+            val mapped = AppErrorMapper.from(err, context = ErrorContext.AUTH)
             _state.update {
                 it.copy(
                     isAuthorizing = false,
-                    errorMessage = err.message ?: "Google Sign-In failed."
+                    errorMessage = mapped.message,
+                    errorDetail = mapped
                 )
             }
             false
@@ -624,7 +645,8 @@ class GoogleAuthManager(
                 displayName = name,
                 avatarUrl = avatar,
                 statusMessage = if (email != null) "Signed in as $email. Cloud sync active." else "Signed in. Cloud sync active.",
-                errorMessage = null
+                errorMessage = null,
+                errorDetail = null
             )
         }
     }
@@ -682,7 +704,7 @@ class GoogleAuthManager(
         activity: Activity,
         onResolutionNeeded: (IntentSenderRequest) -> Unit
     ): Boolean {
-        _state.update { it.copy(isAuthorizing = true, errorMessage = null, nonBlockingNotice = null) }
+        _state.update { it.copy(isAuthorizing = true, errorMessage = null, errorDetail = null, nonBlockingNotice = null) }
         return try {
             val authRequest = AuthorizationRequest.builder()
                 .setRequestedScopes(YOUTUBE_SCOPES)
@@ -711,14 +733,18 @@ class GoogleAuthManager(
                         isAuthorizing = false,
                         hasYouTubeScope = false,
                         errorMessage = null,
+                        errorDetail = null,
                         nonBlockingNotice = notice
                     )
                 }
             } else {
+                val mapped = AppErrorMapper.from(err, context = ErrorContext.AUTH)
+                val msg = "YouTube OAuth authorization failed (code ${err.statusCode}). Ensure Google Play Services and OAuth client configuration are active for this device."
                 _state.update {
                     it.copy(
                         isAuthorizing = false,
-                        errorMessage = "YouTube OAuth authorization failed (code ${err.statusCode}). Ensure Google Play Services and OAuth client configuration are active for this device."
+                        errorMessage = msg,
+                        errorDetail = mapped.copy(message = msg)
                     )
                 }
             }
@@ -731,14 +757,17 @@ class GoogleAuthManager(
                         isAuthorizing = false,
                         hasYouTubeScope = false,
                         errorMessage = null,
+                        errorDetail = null,
                         nonBlockingNotice = "Cloud Backup is active, but YouTube Sync is unavailable on this device."
                     )
                 }
             } else {
+                val mapped = AppErrorMapper.from(err, context = ErrorContext.AUTH)
                 _state.update {
                     it.copy(
                         isAuthorizing = false,
-                        errorMessage = err.message ?: "Could not authorize YouTube access."
+                        errorMessage = mapped.message,
+                        errorDetail = mapped
                     )
                 }
             }
@@ -759,6 +788,7 @@ class GoogleAuthManager(
                         isAuthorizing = false,
                         hasYouTubeScope = false,
                         errorMessage = null,
+                        errorDetail = null,
                         nonBlockingNotice = "Cloud Backup is active. YouTube Sync was cancelled or blocked (add $accountHint to OAuth Test Users if in Testing mode)."
                     )
                 }
@@ -766,7 +796,8 @@ class GoogleAuthManager(
                 _state.update {
                     it.copy(
                         isAuthorizing = false,
-                        errorMessage = "YouTube permission prompt was cancelled."
+                        errorMessage = "YouTube permission prompt was cancelled.",
+                        errorDetail = null
                     )
                 }
             }
@@ -790,18 +821,22 @@ class GoogleAuthManager(
                         isAuthorizing = false,
                         hasYouTubeScope = false,
                         errorMessage = null,
+                        errorDetail = null,
                         nonBlockingNotice = notice
                     )
                 }
             } else {
+                val mapped = AppErrorMapper.from(err, context = ErrorContext.AUTH)
+                val msg = if (err.statusCode == 16) {
+                    "YouTube permission prompt was cancelled."
+                } else {
+                    "YouTube permission failed (code ${err.statusCode})."
+                }
                 _state.update {
                     it.copy(
                         isAuthorizing = false,
-                        errorMessage = if (err.statusCode == 16) {
-                            "YouTube permission prompt was cancelled."
-                        } else {
-                            "YouTube permission failed (code ${err.statusCode})."
-                        }
+                        errorMessage = msg,
+                        errorDetail = if (err.statusCode == 16) null else mapped.copy(message = msg)
                     )
                 }
             }
@@ -814,14 +849,17 @@ class GoogleAuthManager(
                         isAuthorizing = false,
                         hasYouTubeScope = false,
                         errorMessage = null,
+                        errorDetail = null,
                         nonBlockingNotice = "Cloud Backup is active, but YouTube Sync could not connect."
                     )
                 }
             } else {
+                val mapped = AppErrorMapper.from(err, context = ErrorContext.AUTH)
                 _state.update {
                     it.copy(
                         isAuthorizing = false,
-                        errorMessage = err.message ?: "Could not complete YouTube authorization."
+                        errorMessage = mapped.message,
+                        errorDetail = mapped
                     )
                 }
             }
@@ -882,7 +920,7 @@ class GoogleAuthManager(
                         accessToken = result.accessToken
                         tokenAcquiredAtMs = System.currentTimeMillis()
                         isTestSession = false
-                        _state.update { it.copy(hasYouTubeScope = true, errorMessage = null) }
+                        _state.update { it.copy(hasYouTubeScope = true, errorMessage = null, errorDetail = null) }
                         result.accessToken
                     }
                 } else {
@@ -951,7 +989,8 @@ class GoogleAuthManager(
                         isAuthorizing = false,
                         statusMessage = "Connected to YouTube sync",
                         nonBlockingNotice = null,
-                        errorMessage = null
+                        errorMessage = null,
+                        errorDetail = null
                     )
                 }
                 true

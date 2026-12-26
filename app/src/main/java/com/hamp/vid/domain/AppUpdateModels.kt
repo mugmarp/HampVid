@@ -24,7 +24,10 @@ sealed class AppUpdateState {
         val release: AppReleaseInfo,
         val checkedAtMs: Long
     ) : AppUpdateState()
-    data class Error(val message: String) : AppUpdateState()
+    data class Error(
+        val message: String,
+        val errorDetail: UserFacingError? = null
+    ) : AppUpdateState()
 }
 
 data class SemVer(

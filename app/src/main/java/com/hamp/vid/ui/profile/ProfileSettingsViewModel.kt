@@ -28,10 +28,13 @@ import com.hamp.vid.data.db.LocalBackupCodec
 import com.hamp.vid.data.db.PlaylistModel
 import com.hamp.vid.data.db.SubscriptionEntity
 import com.hamp.vid.data.download.DownloadRepository
+import com.hamp.vid.data.AppErrorMapper
 import com.hamp.vid.domain.AppUpdateLogic
 import com.hamp.vid.domain.AppUpdateState
+import com.hamp.vid.domain.ErrorContext
 import com.hamp.vid.domain.SponsorCategory
 import com.hamp.vid.domain.SponsorSkipBehavior
+import com.hamp.vid.domain.UserFacingError
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -52,7 +55,10 @@ import java.util.concurrent.atomic.AtomicInteger
 sealed class ClearAllDataState {
     data object Idle : ClearAllDataState()
     data object InProgress : ClearAllDataState()
-    data class CloudDeleteFailed(val message: String) : ClearAllDataState()
+    data class CloudDeleteFailed(
+        val message: String,
+        val errorDetail: UserFacingError? = null
+    ) : ClearAllDataState()
 }
 
 class ProfileSettingsViewModel(
@@ -119,6 +125,9 @@ class ProfileSettingsViewModel(
 
     private val _backupErrorMessage = MutableStateFlow<String?>(null)
     val backupErrorMessage: StateFlow<String?> = _backupErrorMessage.asStateFlow()
+
+    private val _backupErrorDetail = MutableStateFlow<UserFacingError?>(null)
+    val backupErrorDetail: StateFlow<UserFacingError?> = _backupErrorDetail.asStateFlow()
 
     private val _pendingBackupImport = MutableStateFlow<HampVidBackupPayload?>(null)
     val pendingBackupImport: StateFlow<HampVidBackupPayload?> = _pendingBackupImport.asStateFlow()
@@ -262,13 +271,20 @@ class ProfileSettingsViewModel(
                     }
                     is GitHubReleaseFetchResult.Failed -> {
                         // Do not advance the 24h cooldown on transient errors so the user can retry.
-                        _updateState.value = AppUpdateState.Error(result.message)
+                        _updateState.value = AppUpdateState.Error(
+                            message = result.message,
+                            errorDetail = result.errorDetail
+                        )
                     }
                 }
             } catch (e: CancellationException) {
                 throw e
-            } catch (_: Exception) {
-                _updateState.value = AppUpdateState.Error("Couldn't check for updates right now.")
+            } catch (err: Exception) {
+                val mapped = AppErrorMapper.from(err, context = ErrorContext.APP_UPDATE)
+                _updateState.value = AppUpdateState.Error(
+                    message = mapped.message,
+                    errorDetail = mapped
+                )
             }
         }
     }
@@ -344,6 +360,7 @@ class ProfileSettingsViewModel(
             _backupBusy.value = true
             _backupStatusMessage.value = null
             _backupErrorMessage.value = null
+            _backupErrorDetail.value = null
             runCatching {
                 val payload = libraryRepository.buildBackupSnapshot()
                 withContext(Dispatchers.IO) {
@@ -356,7 +373,9 @@ class ProfileSettingsViewModel(
             }.onSuccess { payload ->
                 _backupStatusMessage.value = "Exported ${payload.totalItemCount} items to backup."
             }.onFailure { err ->
-                _backupErrorMessage.value = err.message ?: "Backup export failed."
+                val mapped = AppErrorMapper.from(err, context = ErrorContext.BACKUP_EXPORT)
+                _backupErrorMessage.value = mapped.message
+                _backupErrorDetail.value = mapped
             }
             _backupBusy.value = false
         }
@@ -369,6 +388,7 @@ class ProfileSettingsViewModel(
             _backupBusy.value = true
             _backupStatusMessage.value = null
             _backupErrorMessage.value = null
+            _backupErrorDetail.value = null
             runCatching {
                 withContext(Dispatchers.IO) {
                     val input = appContext.contentResolver.openInputStream(sourceUri)
@@ -381,7 +401,9 @@ class ProfileSettingsViewModel(
             }.onSuccess { payload ->
                 _pendingBackupImport.value = payload
             }.onFailure { err ->
-                _backupErrorMessage.value = err.message ?: "Could not read backup file."
+                val mapped = AppErrorMapper.from(err, context = ErrorContext.BACKUP_IMPORT)
+                _backupErrorMessage.value = mapped.message
+                _backupErrorDetail.value = mapped
             }
             _backupBusy.value = false
         }
@@ -411,6 +433,7 @@ class ProfileSettingsViewModel(
             _backupBusy.value = true
             _backupStatusMessage.value = null
             _backupErrorMessage.value = null
+            _backupErrorDetail.value = null
             runCatching {
                 libraryRepository.importBackupMerge(payload)
             }.onSuccess { summary ->
@@ -418,7 +441,9 @@ class ProfileSettingsViewModel(
                     summary.likesMerged + summary.dislikesMerged + summary.savesMerged + summary.historyMerged
                 _backupStatusMessage.value = "Backup merged ($added new or updated entries)."
             }.onFailure { err ->
-                _backupErrorMessage.value = err.message ?: "Backup restore failed."
+                val mapped = AppErrorMapper.from(err, context = ErrorContext.BACKUP_IMPORT)
+                _backupErrorMessage.value = mapped.message
+                _backupErrorDetail.value = mapped
             }
             _backupBusy.value = false
         }
@@ -431,6 +456,7 @@ class ProfileSettingsViewModel(
     fun clearBackupMessages() {
         _backupStatusMessage.value = null
         _backupErrorMessage.value = null
+        _backupErrorDetail.value = null
     }
 
     private val _clearAllState = MutableStateFlow<ClearAllDataState>(ClearAllDataState.Idle)
@@ -564,8 +590,10 @@ class ProfileSettingsViewModel(
                 subscriptionBadgeTracker.clearAll()
                 _clearAllState.value = ClearAllDataState.Idle
             }.onFailure { err ->
+                val mapped = AppErrorMapper.from(err, context = ErrorContext.CLOUD_SYNC)
                 _clearAllState.value = ClearAllDataState.CloudDeleteFailed(
-                    err.message ?: "Could not reach Cloud Backup to remove remote data."
+                    message = mapped.message,
+                    errorDetail = mapped
                 )
             }
         }

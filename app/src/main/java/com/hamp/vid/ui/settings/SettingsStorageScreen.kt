@@ -72,6 +72,7 @@ fun SettingsStorageScreen(
     val backupBusy by viewModel.backupBusy.collectAsStateWithLifecycle()
     val backupStatusMessage by viewModel.backupStatusMessage.collectAsStateWithLifecycle()
     val backupErrorMessage by viewModel.backupErrorMessage.collectAsStateWithLifecycle()
+    val backupErrorDetail by viewModel.backupErrorDetail.collectAsStateWithLifecycle()
     val pendingBackupImport by viewModel.pendingBackupImport.collectAsStateWithLifecycle()
 
     val context = LocalContext.current
@@ -195,8 +196,8 @@ fun SettingsStorageScreen(
         }
         backupErrorMessage?.let { err ->
             item(key = "backup_error_msg") {
-                val mapped = remember(err) {
-                    com.hamp.vid.data.AppErrorMapper.fromMessage(
+                val mapped = remember(backupErrorDetail, err) {
+                    backupErrorDetail ?: com.hamp.vid.data.AppErrorMapper.fromMessage(
                         rawMessage = err,
                         context = com.hamp.vid.domain.ErrorContext.BACKUP_IMPORT
                     )
@@ -433,8 +434,8 @@ fun SettingsStorageScreen(
             containerColor = MaterialTheme.colorScheme.surface,
             title = { Text("Could not delete Cloud Backup") },
             text = {
-                val mapped = remember(cloudDeleteFailure.message) {
-                    com.hamp.vid.data.AppErrorMapper.fromMessage(
+                val mapped = remember(cloudDeleteFailure.errorDetail, cloudDeleteFailure.message) {
+                    cloudDeleteFailure.errorDetail ?: com.hamp.vid.data.AppErrorMapper.fromMessage(
                         rawMessage = cloudDeleteFailure.message,
                         context = com.hamp.vid.domain.ErrorContext.CLOUD_SYNC
                     )

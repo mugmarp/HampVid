@@ -103,8 +103,8 @@ fun HomeScreen(
                 rawMessage = msg,
                 context = com.hamp.vid.domain.ErrorContext.HOME_FEED
             )
-            errorSnackbarController.show(mapped)
             viewModel.clearRefreshError()
+            errorSnackbarController.show(mapped)
         }
     }
     com.hamp.vid.ui.components.ErrorDetailsSheetHost(errorSnackbarController)

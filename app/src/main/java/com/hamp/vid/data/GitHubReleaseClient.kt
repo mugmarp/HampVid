@@ -14,10 +14,17 @@ import java.io.IOException
 import java.util.concurrent.TimeUnit
 import kotlin.coroutines.resume
 
+import com.hamp.vid.domain.ErrorCategory
+import com.hamp.vid.domain.ErrorContext
+import com.hamp.vid.domain.UserFacingError
+
 sealed class GitHubReleaseFetchResult {
     data class Found(val release: AppReleaseInfo) : GitHubReleaseFetchResult()
     data object NoReleases : GitHubReleaseFetchResult()
-    data class Failed(val message: String) : GitHubReleaseFetchResult()
+    data class Failed(
+        val message: String,
+        val errorDetail: UserFacingError? = null
+    ) : GitHubReleaseFetchResult()
 }
 
 interface GitHubReleaseApi {
@@ -43,7 +50,8 @@ class GitHubReleaseClient(
             call.enqueue(object : Callback {
                 override fun onFailure(call: Call, e: IOException) {
                     if (cont.isActive) {
-                        cont.resume(GitHubReleaseFetchResult.Failed("Couldn't reach GitHub. Check your connection."))
+                        val mapped = AppErrorMapper.from(e, context = ErrorContext.APP_UPDATE)
+                        cont.resume(GitHubReleaseFetchResult.Failed(mapped.message, mapped))
                     }
                 }
 
@@ -51,18 +59,50 @@ class GitHubReleaseClient(
                     response.use { res ->
                         val result = when {
                             res.code == 404 -> GitHubReleaseFetchResult.NoReleases
-                            res.code == 403 || res.code == 429 ->
-                                GitHubReleaseFetchResult.Failed("GitHub rate limit reached. Try again later.")
-                            !res.isSuccessful ->
-                                GitHubReleaseFetchResult.Failed("Update check failed (HTTP ${res.code}).")
+                            res.code == 403 || res.code == 429 -> {
+                                val detail = UserFacingError(
+                                    title = "Update check rate limited",
+                                    message = "GitHub rate limit reached. Try again later.",
+                                    category = ErrorCategory.QUOTA,
+                                    rawCode = "HTTP ${res.code}",
+                                    technicalDetails = "GitHub Releases API returned HTTP ${res.code}.",
+                                    isRetryable = true
+                                )
+                                GitHubReleaseFetchResult.Failed(detail.message, detail)
+                            }
+                            !res.isSuccessful -> {
+                                val detail = UserFacingError(
+                                    title = "Couldn’t check for updates",
+                                    message = "GitHub didn’t respond as expected. Please try again shortly.",
+                                    category = ErrorCategory.NETWORK,
+                                    rawCode = "HTTP ${res.code}",
+                                    technicalDetails = "GitHub Releases API returned HTTP ${res.code}.",
+                                    isRetryable = true
+                                )
+                                GitHubReleaseFetchResult.Failed(detail.message, detail)
+                            }
                             else -> {
                                 val contentLength = res.body?.contentLength() ?: -1L
                                 if (contentLength > MAX_RESPONSE_BYTES) {
-                                    GitHubReleaseFetchResult.Failed("GitHub response was unexpectedly large.")
+                                    val detail = UserFacingError(
+                                        title = "Couldn’t read update details",
+                                        message = "GitHub response was unexpectedly large.",
+                                        category = ErrorCategory.UNKNOWN,
+                                        technicalDetails = "Content-Length=$contentLength exceeded MAX_RESPONSE_BYTES=$MAX_RESPONSE_BYTES.",
+                                        isRetryable = true
+                                    )
+                                    GitHubReleaseFetchResult.Failed(detail.message, detail)
                                 } else {
                                     val bodyText = readBoundedBody(res)
                                     if (bodyText == null) {
-                                        GitHubReleaseFetchResult.Failed("GitHub response was unexpectedly large.")
+                                        val detail = UserFacingError(
+                                            title = "Couldn’t read update details",
+                                            message = "GitHub response was unexpectedly large.",
+                                            category = ErrorCategory.UNKNOWN,
+                                            technicalDetails = "Response body exceeded MAX_RESPONSE_BYTES=$MAX_RESPONSE_BYTES.",
+                                            isRetryable = true
+                                        )
+                                        GitHubReleaseFetchResult.Failed(detail.message, detail)
                                     } else {
                                         parseLatestReleaseJson(bodyText)
                                     }
@@ -101,7 +141,14 @@ class GitHubReleaseClient(
         internal fun parseLatestReleaseJson(rawBody: String): GitHubReleaseFetchResult {
             val trimmed = rawBody.trim()
             if (!trimmed.startsWith("{")) {
-                return GitHubReleaseFetchResult.Failed("Unexpected response from GitHub.")
+                val detail = UserFacingError(
+                    title = "Couldn’t check for updates",
+                    message = "Unexpected response from GitHub.",
+                    category = ErrorCategory.UNKNOWN,
+                    technicalDetails = "Response body did not start with JSON object.",
+                    isRetryable = true
+                )
+                return GitHubReleaseFetchResult.Failed(detail.message, detail)
             }
             return runCatching {
                 val obj = JSONObject(trimmed)
@@ -113,9 +160,15 @@ class GitHubReleaseClient(
                     return@runCatching GitHubReleaseFetchResult.NoReleases
                 }
                 if (AppUpdateLogic.parseSemVer(tag) == null) {
-                    return@runCatching GitHubReleaseFetchResult.Failed(
-                        "Latest release ($tag) can't be compared automatically. Check GitHub Releases."
+                    val detail = UserFacingError(
+                        title = "Update version couldn’t be compared",
+                        message = "Latest release ($tag) can't be compared automatically. Check GitHub Releases.",
+                        category = ErrorCategory.UNKNOWN,
+                        rawCode = tag,
+                        technicalDetails = "tag_name='$tag' did not match SemVer pattern.",
+                        isRetryable = false
                     )
+                    return@runCatching GitHubReleaseFetchResult.Failed(detail.message, detail)
                 }
                 val version = AppUpdateLogic.normalizeVersion(tag)
                 val title = obj.optString("name").trim().ifEmpty { "HampVid $tag" }
@@ -143,8 +196,12 @@ class GitHubReleaseClient(
                         isPrerelease = prerelease
                     )
                 )
-            }.getOrElse {
-                GitHubReleaseFetchResult.Failed("Couldn't read release details from GitHub.")
+            }.getOrElse { err ->
+                val detail = AppErrorMapper.from(err, context = ErrorContext.APP_UPDATE)
+                GitHubReleaseFetchResult.Failed(
+                    message = "Couldn't read release details from GitHub.",
+                    errorDetail = detail.copy(message = "Couldn't read release details from GitHub.")
+                )
             }
         }
     }

@@ -442,8 +442,26 @@ internal fun PlayerModalSheets(
                 if (state.captionLoading) {
                     Text("Loading captions…", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
-                state.captionError?.let {
-                    Text(it, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.primary)
+                state.captionError?.let { err ->
+                    val mapped = remember(state.captionErrorDetail, err) {
+                        state.captionErrorDetail ?: com.hamp.vid.data.AppErrorMapper.fromMessage(
+                            rawMessage = err,
+                            context = com.hamp.vid.domain.ErrorContext.PLAYBACK
+                        )
+                    }
+                    com.hamp.vid.ui.components.FriendlyErrorCard(
+                        error = mapped,
+                        compact = true,
+                        onRetry = {
+                            if (state.selectedCaptionTrackId != null) {
+                                viewModel.retryCaptions()
+                            } else {
+                                viewModel.refreshCaptionTracks()
+                            }
+                        },
+                        primaryActionLabel = "Retry captions",
+                        testTagPrefix = "player_captions_error"
+                    )
                 }
                 if (state.captionTracks.isEmpty()) {
                     Text(

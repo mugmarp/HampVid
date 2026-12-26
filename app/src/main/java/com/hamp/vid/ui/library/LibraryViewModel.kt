@@ -174,10 +174,35 @@ class LibraryViewModel(
         viewModelScope.launch {
             youTubeSyncRepository.syncAll()
                 .onSuccess { summary ->
+                    val statusMsg = buildString {
+                        append("Synced ${summary.playlistCount} playlists & ${summary.subscriptionCount} subscriptions")
+                        if (summary.replayedMutationCount > 0) {
+                            val label = if (summary.replayedMutationCount == 1) "queued change" else "queued changes"
+                            append(" · sent ${summary.replayedMutationCount} $label")
+                        }
+                    }
+                    val warningError = if (summary.warnings.isNotEmpty()) {
+                        val title = if (summary.replayedMutationCount > 0) {
+                            val label = if (summary.replayedMutationCount == 1) "queued change" else "queued changes"
+                            "Synced (${summary.replayedMutationCount} $label sent) with issues"
+                        } else {
+                            "Synced with a few issues"
+                        }
+                        UserFacingError(
+                            title = title,
+                            message = summary.warnings.first(),
+                            category = ErrorCategory.SYNC,
+                            technicalDetails = (listOf(statusMsg) + summary.warnings).joinToString("\n"),
+                            isRetryable = true,
+                            actionLabel = "Retry"
+                        )
+                    } else {
+                        null
+                    }
                     _uiState.update {
                         it.copy(
-                            snackbarMessage = "Synced ${summary.playlistCount} playlists & ${summary.subscriptionCount} subscriptions",
-                            snackbarError = null
+                            snackbarMessage = if (warningError != null) warningError.message else statusMsg,
+                            snackbarError = warningError
                         )
                     }
                 }

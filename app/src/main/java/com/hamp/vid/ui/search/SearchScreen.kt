@@ -113,8 +113,8 @@ fun SearchScreen(
                 rawMessage = msg,
                 context = com.hamp.vid.domain.ErrorContext.SEARCH
             )
-            errorSnackbarController.show(mapped)
             viewModel.clearRefreshError()
+            errorSnackbarController.show(mapped)
         }
     }
     com.hamp.vid.ui.components.ErrorDetailsSheetHost(errorSnackbarController)

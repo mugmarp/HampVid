@@ -453,32 +453,6 @@ fun ErrorDetailsSheetHost(controller: ErrorSnackbarController) {
     }
 }
 
-fun looksLikeErrorMessage(msg: String): Boolean {
-    val trimmed = msg.trim()
-    if (trimmed.startsWith("{") && trimmed.endsWith("}")) return true
-    val lower = trimmed.lowercase()
-    return lower.contains("failed") ||
-        lower.contains("could not") ||
-        lower.contains("couldn't") ||
-        lower.contains("couldn’t") ||
-        lower.contains("error") ||
-        lower.contains("expired") ||
-        lower.contains("quota") ||
-        lower.contains("permission") ||
-        lower.contains("exception") ||
-        lower.contains("http ") ||
-        lower.contains("timed out") ||
-        lower.contains("not a bot") ||
-        lower.contains("unavailable") ||
-        lower.contains("no space") ||
-        lower.contains("not found") ||
-        lower.contains("invalid") ||
-        lower.contains("blocked") ||
-        lower.contains("denied") ||
-        lower.contains("offline") ||
-        lower.contains("unreachable")
-}
-
 private fun errorIconFor(category: ErrorCategory): ImageVector = when (category) {
     ErrorCategory.NETWORK -> Icons.Outlined.WifiOff
     ErrorCategory.VERIFICATION -> Icons.Outlined.Shield

@@ -259,11 +259,11 @@ fun LibraryScreen(
         val err = state.snackbarError
         val msg = state.snackbarMessage
         if (err != null) {
+            viewModel.clearSnackbar()
             errorSnackbarController.show(err)
-            viewModel.clearSnackbar()
         } else if (msg != null) {
-            snackbarHostState.showSnackbar(msg)
             viewModel.clearSnackbar()
+            snackbarHostState.showSnackbar(msg)
         }
     }
     com.hamp.vid.ui.components.ErrorDetailsSheetHost(errorSnackbarController)

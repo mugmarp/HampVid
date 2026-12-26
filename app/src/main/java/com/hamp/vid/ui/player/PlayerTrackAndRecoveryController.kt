@@ -169,6 +169,7 @@ internal class PlayerTrackAndRecoveryController(
                 selectedAudioTrackId = initialAudioTrackId,
                 captionTracks = details.captionTracks,
                 playbackError = null,
+                playbackErrorDetail = null,
                 queue = updatedQueue
             )
         }
@@ -216,6 +217,7 @@ internal class PlayerTrackAndRecoveryController(
                     initialBitrateEstimateBps = profile.estimatedBitrateBps,
                     availableAdaptiveHeights = emptyList(),
                     playbackError = null,
+                    playbackErrorDetail = null,
                     feedbackMessage = "Connection improved: restoring adaptive quality",
                     feedbackError = null,
                     qualityOptions = MediaSelection.buildQualityOptions(
@@ -296,6 +298,7 @@ internal class PlayerTrackAndRecoveryController(
                 maxAudioBitrateBps = networkProfile.maxAudioBitrateBps,
                 availableAdaptiveHeights = nextAvailableHeights,
                 playbackError = null,
+                playbackErrorDetail = null,
                 qualityOptions = MediaSelection.buildQualityOptions(
                     candidates = nextCandidates,
                     rawSources = cur.details?.nativePlaybackCandidates ?: nextCandidates,
@@ -327,6 +330,7 @@ internal class PlayerTrackAndRecoveryController(
                 maxAudioBitrateBps = networkProfile.maxAudioBitrateBps,
                 availableAdaptiveHeights = nextAvailable,
                 playbackError = null,
+                playbackErrorDetail = null,
                 qualityOptions = MediaSelection.buildQualityOptions(
                     candidates = candidates,
                     rawSources = cur.details?.nativePlaybackCandidates ?: candidates,
@@ -493,6 +497,7 @@ internal class PlayerTrackAndRecoveryController(
                 maxAudioBitrateBps = networkProfile.maxAudioBitrateBps,
                 availableAdaptiveHeights = emptyList(),
                 playbackError = null,
+                playbackErrorDetail = null,
                 qualityOptions = MediaSelection.buildQualityOptions(
                     candidates = combined,
                     rawSources = details.nativePlaybackCandidates,
@@ -654,6 +659,7 @@ internal class PlayerTrackAndRecoveryController(
                     candidateIndex = lowerIdx,
                     selectedQualityHeight = null,
                     playbackError = null,
+                    playbackErrorDetail = null,
                     feedbackMessage = "Slow connection: switching to ${nextSource.qualityLabel}",
                     feedbackError = null,
                     qualityOptions = MediaSelection.buildQualityOptions(
@@ -725,6 +731,7 @@ internal class PlayerTrackAndRecoveryController(
                     candidateIndex = nextIndex,
                     selectedQualityHeight = null,
                     playbackError = null,
+                    playbackErrorDetail = null,
                     qualityOptions = MediaSelection.buildQualityOptions(
                         candidates = cur.allCandidates,
                         rawSources = cur.details?.nativePlaybackCandidates ?: cur.allCandidates,
@@ -744,7 +751,15 @@ internal class PlayerTrackAndRecoveryController(
         uiState.update {
             val label = current?.qualityLabel?.takeIf { q -> q.isNotBlank() } ?: "stream"
             val detail = errorMessage?.takeIf { msg -> msg.isNotBlank() } ?: "Stream refused or unreachable."
-            it.copy(playbackError = "Native playback failed ($label): $detail")
+            val raw = "Native playback failed ($label): $detail"
+            val mapped = com.hamp.vid.data.AppErrorMapper.fromMessage(
+                rawMessage = raw,
+                context = com.hamp.vid.domain.ErrorContext.PLAYBACK
+            )
+            it.copy(
+                playbackError = raw,
+                playbackErrorDetail = mapped
+            )
         }
         return false
     }

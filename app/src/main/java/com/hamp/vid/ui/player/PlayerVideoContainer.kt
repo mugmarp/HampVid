@@ -188,7 +188,6 @@ internal fun PlayerVideoContainer(
                         }
                         val activelyBuffering = props.isBuffering &&
                             exoPlayer.playWhenReady &&
-                            state.playbackError == null &&
                             !props.isEnded
                         view.keepScreenOn = (props.isPlaying || activelyBuffering) &&
                             !props.isInPipMode &&

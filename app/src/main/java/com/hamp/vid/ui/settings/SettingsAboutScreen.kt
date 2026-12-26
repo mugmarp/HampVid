@@ -99,10 +99,10 @@ fun SettingsAboutScreen(
         is AppUpdateState.Checking -> "Checking GitHub Releases…"
         is AppUpdateState.UpdateAvailable -> "Version ${state.release.versionName} available · Tap to view notes"
         is AppUpdateState.UpToDate -> "Up to date · ${AppUpdateLogic.formatRelativeLastChecked(state.checkedAtMs, System.currentTimeMillis())}"
-        is AppUpdateState.Error -> com.hamp.vid.data.AppErrorMapper.fromMessage(
+        is AppUpdateState.Error -> (state.errorDetail ?: com.hamp.vid.data.AppErrorMapper.fromMessage(
             rawMessage = state.message,
             context = com.hamp.vid.domain.ErrorContext.APP_UPDATE
-        ).message
+        )).message
         AppUpdateState.Idle -> {
             if (cachedNewerVersion != null) {
                 "Version $cachedNewerVersion available · Tap to refresh notes"
@@ -218,10 +218,10 @@ fun SettingsAboutScreen(
 
         if (updateState is AppUpdateState.Error) {
             item(key = "about_update_error") {
-                val errMsg = (updateState as AppUpdateState.Error).message
-                val mapped = remember(errMsg) {
-                    com.hamp.vid.data.AppErrorMapper.fromMessage(
-                        rawMessage = errMsg,
+                val errState = updateState as AppUpdateState.Error
+                val mapped = remember(errState.errorDetail, errState.message) {
+                    errState.errorDetail ?: com.hamp.vid.data.AppErrorMapper.fromMessage(
+                        rawMessage = errState.message,
                         context = com.hamp.vid.domain.ErrorContext.APP_UPDATE
                     )
                 }

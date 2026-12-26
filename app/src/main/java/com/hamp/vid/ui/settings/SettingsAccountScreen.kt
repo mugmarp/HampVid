@@ -252,8 +252,8 @@ fun SettingsAccountScreen(
         }
         authState.errorMessage?.let { err ->
             item(key = "account_error") {
-                val mapped = remember(err) {
-                    com.hamp.vid.data.AppErrorMapper.fromMessage(
+                val mapped = remember(authState.errorDetail, err) {
+                    authState.errorDetail ?: com.hamp.vid.data.AppErrorMapper.fromMessage(
                         rawMessage = err,
                         context = com.hamp.vid.domain.ErrorContext.AUTH
                     )

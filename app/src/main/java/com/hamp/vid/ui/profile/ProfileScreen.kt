@@ -386,8 +386,9 @@ fun ProfileScreen(
                             } else {
                                 com.hamp.vid.domain.ErrorContext.CLOUD_SYNC
                             }
-                            val mapped = remember(profileErrorRaw, profileErrorContext) {
-                                com.hamp.vid.data.AppErrorMapper.fromMessage(
+                            val authErrorDetail = authState.errorDetail.takeIf { authState.errorMessage != null }
+                            val mapped = remember(authErrorDetail, profileErrorRaw, profileErrorContext) {
+                                authErrorDetail ?: com.hamp.vid.data.AppErrorMapper.fromMessage(
                                     rawMessage = profileErrorRaw,
                                     context = profileErrorContext
                                 )

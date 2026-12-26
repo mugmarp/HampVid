@@ -1,7 +1,10 @@
 package com.hamp.vid.data.account
 
+import com.hamp.vid.data.AppErrorMapper
 import com.hamp.vid.data.cloud.FirestoreLibraryRepository
 import com.hamp.vid.data.db.LibraryRepository
+import com.hamp.vid.domain.ErrorCategory
+import com.hamp.vid.domain.ErrorContext
 import com.hamp.vid.data.db.LikedVideoEntity
 import com.hamp.vid.data.db.LocalVideoMetadata
 import com.hamp.vid.data.db.PendingSyncMutationEntity
@@ -97,14 +100,13 @@ class YouTubeSyncRepository(
                     throw expired
                 } catch (err: Exception) {
                     likedFetchSucceeded = false
-                    val reason = (err as? YouTubeApiException)?.reason
-                    syncWarnings.add(
-                        if (!reason.isNullOrBlank()) {
-                            "Liked Videos couldn't be refreshed ($reason)."
-                        } else {
-                            "Liked Videos couldn't be refreshed right now."
-                        }
-                    )
+                    val mapped = AppErrorMapper.from(err, context = ErrorContext.YOUTUBE_SYNC)
+                    val friendly = when (mapped.category) {
+                        ErrorCategory.QUOTA -> "Liked Videos sync hit a quota limit."
+                        ErrorCategory.NETWORK -> "Liked Videos couldn't be refreshed while offline."
+                        else -> "Liked Videos couldn't be refreshed right now."
+                    }
+                    syncWarnings.add(friendly)
                     emptyList()
                 }
                 if (likedItems.isNotEmpty() && playlists.none { it.playlistId == YouTubeAccountApi.LIKED_VIDEOS_PLAYLIST_ID }) {
@@ -268,18 +270,22 @@ class YouTubeSyncRepository(
         } catch (ce: CancellationException) {
             throw ce
         } catch (expired: YouTubeAuthExpiredException) {
+            val mapped = AppErrorMapper.from(expired, context = ErrorContext.YOUTUBE_SYNC)
             authManager.markSyncError(
-                expired.message ?: "YouTube session expired.",
+                mapped.message,
                 expired = true,
                 expectedGeneration = expectedGen,
-                silent = silentErrors
+                silent = silentErrors,
+                errorDetail = mapped
             )
             Result.failure(expired)
         } catch (err: Exception) {
+            val mapped = AppErrorMapper.from(err, context = ErrorContext.YOUTUBE_SYNC)
             authManager.markSyncError(
-                err.message ?: "YouTube sync failed.",
+                mapped.message,
                 expectedGeneration = expectedGen,
-                silent = silentErrors
+                silent = silentErrors,
+                errorDetail = mapped
             )
             Result.failure(err)
         }

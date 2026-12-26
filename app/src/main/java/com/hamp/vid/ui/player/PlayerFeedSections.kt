@@ -435,8 +435,8 @@ internal fun LazyListScope.playerFeedDetailsItems(
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 state.detailsError?.let { msg ->
-                    val mapped = remember(msg) {
-                        com.hamp.vid.data.AppErrorMapper.fromMessage(
+                    val mapped = remember(state.detailsErrorDetail, msg) {
+                        state.detailsErrorDetail ?: com.hamp.vid.data.AppErrorMapper.fromMessage(
                             rawMessage = msg,
                             context = com.hamp.vid.domain.ErrorContext.VIDEO_DETAILS
                         )
@@ -450,8 +450,8 @@ internal fun LazyListScope.playerFeedDetailsItems(
                     )
                 }
                 state.playbackError?.let { msg ->
-                    val mapped = remember(msg) {
-                        com.hamp.vid.data.AppErrorMapper.fromMessage(
+                    val mapped = remember(state.playbackErrorDetail, msg) {
+                        state.playbackErrorDetail ?: com.hamp.vid.data.AppErrorMapper.fromMessage(
                             rawMessage = msg,
                             context = com.hamp.vid.domain.ErrorContext.PLAYBACK
                         )
@@ -607,8 +607,8 @@ internal fun LazyListScope.playerFeedDetailsItems(
                     )
                 }
                 state.commentsError != null -> {
-                    val mapped = remember(state.commentsError) {
-                        com.hamp.vid.data.AppErrorMapper.fromMessage(
+                    val mapped = remember(state.commentsErrorDetail, state.commentsError) {
+                        state.commentsErrorDetail ?: com.hamp.vid.data.AppErrorMapper.fromMessage(
                             rawMessage = state.commentsError,
                             context = com.hamp.vid.domain.ErrorContext.COMMENTS
                         )
@@ -753,10 +753,18 @@ internal fun LazyListScope.playerFeedDetailsItems(
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     state.commentsPageError?.let { err ->
-                        Text(
-                            text = err,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.primary
+                        val mapped = remember(state.commentsPageErrorDetail, err) {
+                            state.commentsPageErrorDetail ?: com.hamp.vid.data.AppErrorMapper.fromMessage(
+                                rawMessage = err,
+                                context = com.hamp.vid.domain.ErrorContext.COMMENTS
+                            )
+                        }
+                        com.hamp.vid.ui.components.FriendlyErrorCard(
+                            error = mapped,
+                            compact = true,
+                            onRetry = if (!state.commentsLoadingMore) onLoadMoreComments else null,
+                            primaryActionLabel = "Retry more comments",
+                            testTagPrefix = "player_comments_page_error"
                         )
                     }
                     Button(
@@ -801,8 +809,8 @@ internal fun LazyListScope.playerFeedDetailsItems(
                 }
                 state.relatedError?.let { err ->
                     Spacer(modifier = Modifier.height(8.dp))
-                    val mapped = remember(err) {
-                        com.hamp.vid.data.AppErrorMapper.fromMessage(
+                    val mapped = remember(state.relatedErrorDetail, err) {
+                        state.relatedErrorDetail ?: com.hamp.vid.data.AppErrorMapper.fromMessage(
                             rawMessage = err,
                             context = com.hamp.vid.domain.ErrorContext.RELATED
                         )

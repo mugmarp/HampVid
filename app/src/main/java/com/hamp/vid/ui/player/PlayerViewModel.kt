@@ -254,6 +254,7 @@ class PlayerViewModel(
                 thumbnail = details.thumbnail,
                 detailsLoading = false,
                 detailsError = null,
+                detailsErrorDetail = null,
                 allCandidates = combined,
                 candidateIndex = 0,
                 selectedQualityHeight = null,
@@ -268,7 +269,8 @@ class PlayerViewModel(
                     preferSafeAvc = trackController.preferSafeAvc
                 ),
                 captionTracks = details.captionTracks,
-                playbackError = null
+                playbackError = null,
+                playbackErrorDetail = null
             )
         }
     }
@@ -279,7 +281,8 @@ class PlayerViewModel(
             it.copy(
                 relatedVideos = items,
                 relatedLoading = false,
-                relatedError = null
+                relatedError = null,
+                relatedErrorDetail = null
             )
         }
     }
@@ -481,6 +484,7 @@ class PlayerViewModel(
         commentsLoadMoreJob?.cancel()
         watchNextJob?.cancel()
         captionJob?.cancel()
+        socialCoordinator.cancelDownloadSourcesRefresh()
     }
 
     // --- History & progress ---
@@ -641,9 +645,11 @@ class PlayerViewModel(
                 details = null,
                 detailsLoading = true,
                 detailsError = null,
+                detailsErrorDetail = null,
                 allCandidates = emptyList(),
                 candidateIndex = 0,
                 playbackError = null,
+                playbackErrorDetail = null,
                 selectedQualityHeight = null,
                 autoMaxHeightCeiling = trackController.initialAutoCeiling(),
                 activeTrackHeight = null,
@@ -655,6 +661,7 @@ class PlayerViewModel(
                 captionLoading = false,
                 captionRefreshing = false,
                 captionError = null,
+                captionErrorDetail = null,
                 audioTracks = emptyList(),
                 selectedAudioTrackId = null,
                 sponsorSegments = emptyList(),
@@ -663,14 +670,27 @@ class PlayerViewModel(
                 relatedVideos = emptyList(),
                 relatedLoading = playbackPreferences.showRelatedContent.value,
                 relatedError = null,
+                relatedErrorDetail = null,
                 comments = emptyList(),
                 commentCount = null,
                 commentsLoading = true,
                 commentsError = null,
+                commentsErrorDetail = null,
                 commentsNextPage = null,
                 commentsDisabled = false,
                 commentsLoadingMore = false,
                 commentsPageError = null,
+                commentsPageErrorDetail = null,
+                resolvingDownload = false,
+                downloadSourcesRefreshing = false,
+                downloadSourcesError = null,
+                downloadSourcesErrorDetail = null,
+                videoSourcesError = null,
+                videoSourcesErrorDetail = null,
+                audioSourcesError = null,
+                audioSourcesErrorDetail = null,
+                feedbackMessage = null,
+                feedbackError = null,
                 queue = updatedQueue,
                 playbackSessionNonce = stateNow.playbackSessionNonce + 1,
                 historyResumedFromMs = null
@@ -716,9 +736,11 @@ class PlayerViewModel(
                 details = null,
                 detailsLoading = !nextOfflineOnly,
                 detailsError = null,
+                detailsErrorDetail = null,
                 allCandidates = nextOfflineCandidates,
                 candidateIndex = 0,
                 playbackError = null,
+                playbackErrorDetail = null,
                 selectedQualityHeight = null,
                 autoMaxHeightCeiling = trackController.initialAutoCeiling(),
                 activeTrackHeight = nextOfflineCandidates.firstOrNull()?.height,
@@ -737,6 +759,7 @@ class PlayerViewModel(
                 captionLoading = false,
                 captionRefreshing = false,
                 captionError = null,
+                captionErrorDetail = null,
                 audioTracks = emptyList(),
                 selectedAudioTrackId = null,
                 sponsorSegments = emptyList(),
@@ -745,15 +768,27 @@ class PlayerViewModel(
                 relatedVideos = emptyList(),
                 relatedLoading = !nextOfflineOnly && playbackPreferences.showRelatedContent.value,
                 relatedError = null,
+                relatedErrorDetail = null,
                 comments = emptyList(),
                 commentCount = null,
                 commentsLoading = !nextOfflineOnly,
                 commentsError = null,
+                commentsErrorDetail = null,
                 commentsNextPage = null,
                 commentsDisabled = false,
                 commentsLoadingMore = false,
                 commentsPageError = null,
+                commentsPageErrorDetail = null,
                 resolvingDownload = false,
+                downloadSourcesRefreshing = false,
+                downloadSourcesError = null,
+                downloadSourcesErrorDetail = null,
+                videoSourcesError = null,
+                videoSourcesErrorDetail = null,
+                audioSourcesError = null,
+                audioSourcesErrorDetail = null,
+                feedbackMessage = null,
+                feedbackError = null,
                 playlistId = if (clearPlaylist) null else cur.playlistId,
                 playlistName = if (clearPlaylist) null else cur.playlistName,
                 queue = nextQueue,
@@ -855,7 +890,8 @@ class PlayerViewModel(
                 maxAudioBitrateBps = trackController.networkProfile.maxAudioBitrateBps,
                 activeTrackHeight = null,
                 availableAdaptiveHeights = emptyList(),
-                playbackError = null
+                playbackError = null,
+                playbackErrorDetail = null
             )
         }
         detailsJob?.cancel()
@@ -927,7 +963,8 @@ class PlayerViewModel(
                 selectedCaptionTrackId = trackId,
                 captionCues = emptyList(),
                 captionLoading = true,
-                captionError = null
+                captionError = null,
+                captionErrorDetail = null
             )
         }
         captionJob = viewModelScope.launch {
@@ -935,7 +972,12 @@ class PlayerViewModel(
                 .onSuccess { cues ->
                     _uiState.update {
                         if (it.selectedCaptionTrackId == trackId) {
-                            it.copy(captionCues = cues, captionLoading = false, captionError = null)
+                            it.copy(
+                                captionCues = cues,
+                                captionLoading = false,
+                                captionError = null,
+                                captionErrorDetail = null
+                            )
                         } else it
                     }
                 }
@@ -949,6 +991,7 @@ class PlayerViewModel(
                             it.copy(
                                 captionLoading = false,
                                 captionError = mapped.message,
+                                captionErrorDetail = mapped,
                                 feedbackMessage = mapped.message,
                                 feedbackError = mapped
                             )
@@ -966,7 +1009,7 @@ class PlayerViewModel(
         if (activeOfflineOnly) return
         val targetId = activeVideoId
         viewModelScope.launch {
-            _uiState.update { it.copy(captionRefreshing = true, captionError = null) }
+            _uiState.update { it.copy(captionRefreshing = true, captionError = null, captionErrorDetail = null) }
             runCatching { youTubeRepository.fetchYouTubeVideo(targetId, ResolutionPurpose.PLAYBACK) }
                 .onSuccess { details ->
                     if (targetId != activeVideoId) return@onSuccess
@@ -1024,10 +1067,15 @@ class PlayerViewModel(
                 }
                 .onFailure { err ->
                     if (targetId != activeVideoId) return@onFailure
+                    val mapped = com.hamp.vid.data.AppErrorMapper.from(
+                        err,
+                        context = com.hamp.vid.domain.ErrorContext.PLAYBACK
+                    )
                     _uiState.update {
                         it.copy(
                             captionRefreshing = false,
-                            captionError = err.message ?: "Caption tracks could not be refreshed."
+                            captionError = mapped.message,
+                            captionErrorDetail = mapped
                         )
                     }
                 }
@@ -1148,11 +1196,15 @@ class PlayerViewModel(
         }.onFailure { err ->
             if (targetVideoId != activeVideoId) return@onFailure
             sponsorBlockCoordinator.onDetailsFailed()
-            val message = err.message ?: "Video details could not be loaded."
+            val mapped = com.hamp.vid.data.AppErrorMapper.from(
+                err,
+                context = com.hamp.vid.domain.ErrorContext.VIDEO_DETAILS
+            )
             _uiState.update {
                 it.copy(
                     detailsLoading = false,
-                    detailsError = message
+                    detailsError = mapped.message,
+                    detailsErrorDetail = mapped
                 )
             }
         }
@@ -1166,8 +1218,10 @@ class PlayerViewModel(
             cur.copy(
                 relatedLoading = showRelated && cur.relatedVideos.isEmpty(),
                 relatedError = if (showRelated && cur.relatedVideos.isEmpty()) null else if (!showRelated) null else cur.relatedError,
+                relatedErrorDetail = if (showRelated && cur.relatedVideos.isEmpty()) null else if (!showRelated) null else cur.relatedErrorDetail,
                 commentsLoading = cur.comments.isEmpty() && !cur.commentsDisabled,
-                commentsError = if (cur.comments.isEmpty() && !cur.commentsDisabled) null else cur.commentsError
+                commentsError = if (cur.comments.isEmpty() && !cur.commentsDisabled) null else cur.commentsError,
+                commentsErrorDetail = if (cur.comments.isEmpty() && !cur.commentsDisabled) null else cur.commentsErrorDetail
             )
         }
         runCatching { youTubeRepository.fetchYouTubeWatchNext(targetVideoId) }
@@ -1189,28 +1243,52 @@ class PlayerViewModel(
                     val resolvedCommentsNext = if (keepExistingComments) cur.commentsNextPage else commentsResp?.nextPage
                     val resolvedCommentsDisabled = if (keepExistingComments) cur.commentsDisabled else (commentsResp?.disabled ?: false)
                     val resolvedCommentsError = if (keepExistingComments || commentsResp != null) null else result.commentsError
+                    val resolvedCommentsErrorDetail = resolvedCommentsError?.let {
+                        com.hamp.vid.data.AppErrorMapper.fromMessage(
+                            rawMessage = it,
+                            context = com.hamp.vid.domain.ErrorContext.COMMENTS
+                        )
+                    }
                     cur.copy(
                         relatedVideos = resolvedRelated,
                         relatedLoading = false,
                         relatedError = resolvedRelatedError,
+                        relatedErrorDetail = resolvedRelatedError?.let {
+                            com.hamp.vid.data.AppErrorMapper.fromMessage(
+                                rawMessage = it,
+                                context = com.hamp.vid.domain.ErrorContext.RELATED
+                            )
+                        },
                         comments = resolvedComments,
                         commentCount = resolvedCommentCount,
                         commentsNextPage = resolvedCommentsNext,
                         commentsDisabled = resolvedCommentsDisabled,
                         commentsLoading = false,
-                        commentsError = resolvedCommentsError
+                        commentsError = resolvedCommentsError,
+                        commentsErrorDetail = resolvedCommentsErrorDetail
                     )
                 }
             }
             .onFailure { err ->
                 if (targetVideoId != activeVideoId) return@onFailure
-                val msg = err.message ?: "Related items could not be loaded."
+                val mappedRelated = com.hamp.vid.data.AppErrorMapper.from(
+                    err,
+                    context = com.hamp.vid.domain.ErrorContext.RELATED
+                )
+                val mappedComments = com.hamp.vid.data.AppErrorMapper.from(
+                    err,
+                    context = com.hamp.vid.domain.ErrorContext.COMMENTS
+                )
                 _uiState.update { cur ->
+                    val showRelErr = cur.showRelatedContent && cur.relatedVideos.isEmpty()
+                    val showComErr = cur.comments.isEmpty() && !cur.commentsDisabled
                     cur.copy(
                         relatedLoading = false,
-                        relatedError = if (cur.showRelatedContent && cur.relatedVideos.isEmpty()) msg else null,
+                        relatedError = if (showRelErr) mappedRelated.message else null,
+                        relatedErrorDetail = if (showRelErr) mappedRelated else null,
                         commentsLoading = false,
-                        commentsError = if (cur.comments.isEmpty() && !cur.commentsDisabled) msg else null
+                        commentsError = if (showComErr) mappedComments.message else null,
+                        commentsErrorDetail = if (showComErr) mappedComments else null
                     )
                 }
             }
@@ -1219,25 +1297,30 @@ class PlayerViewModel(
     private fun loadRelated(targetVideoId: String) {
         relatedJob?.cancel()
         if (!playbackPreferences.showRelatedContent.value) {
-            _uiState.update { it.copy(relatedLoading = false, relatedError = null) }
+            _uiState.update { it.copy(relatedLoading = false, relatedError = null, relatedErrorDetail = null) }
             return
         }
         if (!YOUTUBE_VIDEO_ID_REGEX.matches(targetVideoId)) return
         _uiState.update { cur ->
-            if (cur.videoId != targetVideoId) cur else cur.copy(relatedLoading = true, relatedError = null)
+            if (cur.videoId != targetVideoId) cur else cur.copy(relatedLoading = true, relatedError = null, relatedErrorDetail = null)
         }
         relatedJob = viewModelScope.launch {
             runCatching { youTubeRepository.fetchYouTubeRelated(targetVideoId) }
                 .onSuccess { items ->
                     if (targetVideoId != activeVideoId) return@onSuccess
-                    _uiState.update { it.copy(relatedVideos = items, relatedLoading = false) }
+                    _uiState.update { it.copy(relatedVideos = items, relatedLoading = false, relatedError = null, relatedErrorDetail = null) }
                 }
                 .onFailure { err ->
                     if (targetVideoId != activeVideoId) return@onFailure
+                    val mapped = com.hamp.vid.data.AppErrorMapper.from(
+                        err,
+                        context = com.hamp.vid.domain.ErrorContext.RELATED
+                    )
                     _uiState.update {
                         it.copy(
                             relatedLoading = false,
-                            relatedError = err.message ?: "Related videos could not be loaded."
+                            relatedError = mapped.message,
+                            relatedErrorDetail = mapped
                         )
                     }
                 }
@@ -1248,7 +1331,7 @@ class PlayerViewModel(
         commentsJob?.cancel()
         if (!YOUTUBE_VIDEO_ID_REGEX.matches(targetVideoId)) return
         _uiState.update { cur ->
-            if (cur.videoId != targetVideoId) cur else cur.copy(commentsLoading = true, commentsError = null)
+            if (cur.videoId != targetVideoId) cur else cur.copy(commentsLoading = true, commentsError = null, commentsErrorDetail = null)
         }
         commentsJob = viewModelScope.launch {
             runCatching { youTubeRepository.fetchYouTubeComments(targetVideoId) }
@@ -1261,16 +1344,22 @@ class PlayerViewModel(
                             commentsNextPage = resp.nextPage,
                             commentsDisabled = resp.disabled,
                             commentsLoading = false,
-                            commentsError = null
+                            commentsError = null,
+                            commentsErrorDetail = null
                         )
                     }
                 }
                 .onFailure { err ->
                     if (targetVideoId != activeVideoId) return@onFailure
+                    val mapped = com.hamp.vid.data.AppErrorMapper.from(
+                        err,
+                        context = com.hamp.vid.domain.ErrorContext.COMMENTS
+                    )
                     _uiState.update {
                         it.copy(
                             commentsLoading = false,
-                            commentsError = err.message ?: "Comments could not be loaded."
+                            commentsError = mapped.message,
+                            commentsErrorDetail = mapped
                         )
                     }
                 }
@@ -1284,7 +1373,7 @@ class PlayerViewModel(
         val targetId = state.videoId
         commentsLoadMoreJob?.cancel()
         commentsLoadMoreJob = viewModelScope.launch {
-            _uiState.update { it.copy(commentsLoadingMore = true, commentsPageError = null) }
+            _uiState.update { it.copy(commentsLoadingMore = true, commentsPageError = null, commentsPageErrorDetail = null) }
             runCatching { youTubeRepository.fetchYouTubeComments(targetId, next) }
                 .onSuccess { resp ->
                     if (targetId != activeVideoId) return@onSuccess
@@ -1294,16 +1383,22 @@ class PlayerViewModel(
                             comments = merged,
                             commentsNextPage = resp.nextPage,
                             commentsLoadingMore = false,
-                            commentsPageError = null
+                            commentsPageError = null,
+                            commentsPageErrorDetail = null
                         )
                     }
                 }
                 .onFailure { err ->
                     if (targetId != activeVideoId) return@onFailure
+                    val mapped = com.hamp.vid.data.AppErrorMapper.from(
+                        err,
+                        context = com.hamp.vid.domain.ErrorContext.COMMENTS
+                    )
                     _uiState.update {
                         it.copy(
                             commentsLoadingMore = false,
-                            commentsPageError = err.message ?: "More comments could not be loaded."
+                            commentsPageError = mapped.message,
+                            commentsPageErrorDetail = mapped
                         )
                     }
                 }

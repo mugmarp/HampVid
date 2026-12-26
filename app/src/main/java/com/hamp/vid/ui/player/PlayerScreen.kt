@@ -776,11 +776,11 @@ fun PlayerScreen(
         val err = state.feedbackError
         val msg = state.feedbackMessage
         if (err != null) {
+            viewModel.clearFeedback()
             errorSnackbarController.show(err)
-            viewModel.clearFeedback()
         } else if (msg != null) {
-            snackbarHostState.showSnackbar(msg)
             viewModel.clearFeedback()
+            snackbarHostState.showSnackbar(msg)
         }
     }
     com.hamp.vid.ui.components.ErrorDetailsSheetHost(errorSnackbarController)
