@@ -18,8 +18,15 @@ android {
         applicationId = "com.hamp.vid"
         minSdk = 26
         targetSdk = 36
-        versionCode = 1
-        versionName = "1.0.0"
+        versionCode = (project.findProperty("versionCode") as String?)?.let { raw ->
+            val trimmed = raw.trim()
+            trimmed.toIntOrNull()?.takeIf { it > 0 }
+                ?: throw org.gradle.api.GradleException("Invalid -PversionCode='$raw': must be a positive integer.")
+        } ?: 1
+        versionName = (project.findProperty("versionName") as String?)?.let { raw ->
+            raw.trim().takeIf { it.isNotEmpty() }
+                ?: throw org.gradle.api.GradleException("Invalid -PversionName='$raw': must be non-empty.")
+        } ?: "1.0.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
