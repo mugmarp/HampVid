@@ -334,7 +334,20 @@ class LibraryRepository(
         dao.pruneHistory()
         dao.pruneVideoCatalog()
         if (cloudSync != null && isCloudSyncActive()) {
-            cloudSync.upsertLibraryItemProgress(videoId, meta.title, meta.channel, meta.thumbnail, safeProgress, now)
+            val result = cloudSync.upsertLibraryItemProgress(
+                videoId,
+                meta.title,
+                meta.channel,
+                meta.thumbnail,
+                safeProgress,
+                now
+            )
+            result.onFailure { err ->
+                android.util.Log.w(
+                    "LibraryRepository",
+                    "Cloud history progress sync failed for $videoId: ${err.message ?: err.javaClass.simpleName}"
+                )
+            }
         }
     }
 
@@ -889,8 +902,8 @@ class LibraryRepository(
         }
     }
 
-    suspend fun clearRemoteAccountCache() {
-        dao.clearRemoteAccountCache()
+    suspend fun clearRemoteAccountCache(clearSyncedLikes: Boolean = false) {
+        dao.clearRemoteAccountCache(clearSyncedLikes = clearSyncedLikes)
     }
 
     suspend fun clearHistory() {

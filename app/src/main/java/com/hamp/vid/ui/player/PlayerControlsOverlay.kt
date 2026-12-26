@@ -39,7 +39,6 @@ import androidx.compose.material.icons.filled.FastRewind
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.filled.PlayCircle
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Replay
 import androidx.compose.material.icons.filled.SkipNext
@@ -49,7 +48,6 @@ import androidx.compose.material.icons.outlined.Fullscreen
 import androidx.compose.material.icons.outlined.FullscreenExit
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.filled.LockOpen
-import androidx.compose.material.icons.outlined.PauseCircle
 import androidx.compose.material.icons.outlined.PictureInPictureAlt
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -354,7 +352,7 @@ internal fun BoxScope.PlayerControlsLayer(
                     }
                 }
 
-                if (isCompactWidth && props.pipSupported && showNativeVideo) {
+                if (props.pipSupported && showNativeVideo && !state.isFullscreen) {
                     PlayerControlPill(
                         onClick = props.onEnterPip,
                         testTag = "player_pip_button",
@@ -373,29 +371,53 @@ internal fun BoxScope.PlayerControlsLayer(
                     }
                 }
 
-                if (showNativeVideo && (!state.offlineOnly || state.queue.size > 1) && (!isCompactWidth || (!showQueuePill && !props.pipSupported))) {
-                    PlayerControlPill(
-                        onClick = props.onToggleAutoplayNext,
-                        testTag = "player_autoplay_button"
+                if (showNativeVideo && (!state.offlineOnly || state.queue.size > 1) && (!isCompactWidth || !showQueuePill)) {
+                    val autoplayOn = state.autoplayNextEnabled
+                    Box(
+                        modifier = Modifier
+                            .minimumInteractiveComponentSize()
+                            .clip(RoundedCornerShape(14.dp))
+                            .clickable(
+                                role = Role.Switch,
+                                onClickLabel = if (autoplayOn) "Turn autoplay next off" else "Turn autoplay next on",
+                                onClick = props.onToggleAutoplayNext
+                            )
+                            .padding(horizontal = 2.dp, vertical = 4.dp)
+                            .testTag("player_autoplay_button"),
+                        contentAlignment = Alignment.Center
                     ) {
-                        Icon(
-                            imageVector = if (state.autoplayNextEnabled) {
-                                Icons.Filled.PlayCircle
-                            } else {
-                                Icons.Outlined.PauseCircle
-                            },
-                            contentDescription = if (state.autoplayNextEnabled) {
-                                "Autoplay next on"
-                            } else {
-                                "Autoplay next off"
-                            },
-                            tint = if (state.autoplayNextEnabled) {
-                                MaterialTheme.colorScheme.primary
-                            } else {
-                                Color.White.copy(alpha = 0.7f)
-                            },
-                            modifier = Modifier.size(16.dp)
-                        )
+                        Box(
+                            modifier = Modifier
+                                .width(34.dp)
+                                .height(18.dp)
+                                .clip(RoundedCornerShape(9.dp))
+                                .background(
+                                    if (autoplayOn) Color.White.copy(alpha = 0.34f)
+                                    else Color.White.copy(alpha = 0.14f)
+                                )
+                                .border(
+                                    0.75.dp,
+                                    Color.White.copy(alpha = if (autoplayOn) 0.55f else 0.25f),
+                                    RoundedCornerShape(9.dp)
+                                )
+                                .padding(2.dp),
+                            contentAlignment = if (autoplayOn) Alignment.CenterEnd else Alignment.CenterStart
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(14.dp)
+                                    .clip(CircleShape)
+                                    .background(if (autoplayOn) Color.White else Color.White.copy(alpha = 0.72f)),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = if (autoplayOn) Icons.Filled.PlayArrow else Icons.Filled.Pause,
+                                    contentDescription = if (autoplayOn) "Autoplay next on" else "Autoplay next off",
+                                    tint = Color.Black.copy(alpha = 0.85f),
+                                    modifier = Modifier.size(10.dp)
+                                )
+                            }
+                        }
                     }
                 }
 
@@ -894,24 +916,6 @@ internal fun BoxScope.PlayerControlsLayer(
                                 )
                             }
 
-                            if (!isCompactWidth && props.pipSupported) {
-                                PlayerControlPill(
-                                    onClick = props.onEnterPip,
-                                    testTag = "player_pip_button",
-                                    enabled = props.canEnterPipManually
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Outlined.PictureInPictureAlt,
-                                        contentDescription = stringResource(R.string.cd_pip_enter),
-                                        tint = if (props.canEnterPipManually) {
-                                            Color.White
-                                        } else {
-                                            Color.White.copy(alpha = 0.4f)
-                                        },
-                                        modifier = Modifier.size(16.dp)
-                                    )
-                                }
-                            }
                         }
 
                         if (!state.autoFullscreenEnabled) {

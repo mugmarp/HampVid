@@ -29,6 +29,8 @@ class PlayerGestureUtilsTest {
         assertEquals(PlayerDragMode.BRIGHTNESS, PlayerGestureMath.resolveDragMode(200f, 485f, width, height, guard, enforceBottomGuard = false))
         assertEquals(PlayerDragMode.VOLUME, PlayerGestureMath.resolveDragMode(800f, 485f, width, height, guard, enforceBottomGuard = false))
         assertEquals(PlayerDragMode.NONE, PlayerGestureMath.resolveDragMode(500f, 250f, width, height, guard))
+        assertEquals(PlayerDragMode.NONE, PlayerGestureMath.resolveDragMode(280f, 250f, width, height, guard))
+        assertEquals(PlayerDragMode.NONE, PlayerGestureMath.resolveDragMode(720f, 250f, width, height, guard))
 
         assertEquals(PlayerDragMode.BRIGHTNESS, PlayerGestureMath.resolveDragMode(200f, 250f, width, height, guard))
         assertEquals(PlayerDragMode.VOLUME, PlayerGestureMath.resolveDragMode(800f, 250f, width, height, guard))
@@ -160,7 +162,10 @@ class PlayerGestureUtilsTest {
         assertEquals(null, PlayerGestureMath.resolvePinchZoomTarget(0f, 200f))
 
         assertTrue(PlayerGestureMath.canStartCenterVerticalNav(500f, 250f, 1000f, 500f, 30f))
+        assertTrue(PlayerGestureMath.canStartCenterVerticalNav(280f, 250f, 1000f, 500f, 30f))
+        assertTrue(PlayerGestureMath.canStartCenterVerticalNav(720f, 250f, 1000f, 500f, 30f))
         assertFalse(PlayerGestureMath.canStartCenterVerticalNav(150f, 250f, 1000f, 500f, 30f))
+        assertFalse(PlayerGestureMath.canStartCenterVerticalNav(850f, 250f, 1000f, 500f, 30f))
         assertFalse(PlayerGestureMath.canStartCenterVerticalNav(500f, 15f, 1000f, 500f, 30f))
         assertFalse(PlayerGestureMath.canStartCenterVerticalNav(500f, 485f, 1000f, 500f, 30f))
     }

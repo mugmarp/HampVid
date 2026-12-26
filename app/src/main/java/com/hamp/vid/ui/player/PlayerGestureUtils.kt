@@ -100,8 +100,8 @@ object PlayerGestureMath {
         if (enforceBottomGuard && startY > heightPx - guard) return PlayerDragMode.NONE
         val xRatio = startX / widthPx
         return when {
-            xRatio < 0.36f -> PlayerDragMode.BRIGHTNESS
-            xRatio > 0.64f -> PlayerDragMode.VOLUME
+            xRatio < 0.25f -> PlayerDragMode.BRIGHTNESS
+            xRatio > 0.75f -> PlayerDragMode.VOLUME
             else -> PlayerDragMode.NONE
         }
     }
@@ -187,7 +187,7 @@ object PlayerGestureMath {
         val guard = edgeGuardPx.coerceAtLeast(0f)
         if (startY < guard || startY > heightPx - guard) return false
         val xRatio = startX / widthPx
-        return xRatio in 0.36f..0.64f
+        return xRatio in 0.25f..0.75f
     }
 
     fun resolvePinchZoomTarget(initialSpanPx: Float, currentSpanPx: Float): Boolean? {

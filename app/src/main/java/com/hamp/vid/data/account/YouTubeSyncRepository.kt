@@ -1155,10 +1155,10 @@ class YouTubeSyncRepository(
         )
     }
 
-    suspend fun signOutAndClearRemoteCache() {
+    suspend fun signOutAndClearRemoteCache(clearSyncedLikes: Boolean = false) {
         authManager.signOut()
         dbCommitMutex.withLock {
-            libraryRepository.clearRemoteAccountCache()
+            libraryRepository.clearRemoteAccountCache(clearSyncedLikes = clearSyncedLikes)
         }
     }
 

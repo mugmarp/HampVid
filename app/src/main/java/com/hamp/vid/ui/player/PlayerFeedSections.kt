@@ -24,7 +24,6 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.outlined.List
 import androidx.compose.material.icons.automirrored.outlined.PlaylistPlay
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.CheckCircle
@@ -169,7 +168,8 @@ private data class VideoActionSpec(
     val active: Boolean,
     val enabled: Boolean = true,
     val testTag: String,
-    val onClick: () -> Unit
+    val onClick: () -> Unit,
+    val onLongClick: (() -> Unit)? = null
 )
 
 @Composable
@@ -233,21 +233,12 @@ internal fun VideoActionsRow(
         add(
             VideoActionSpec(
                 icon = if (isSaved) Icons.Filled.Bookmark else Icons.Outlined.BookmarkBorder,
-                label = "Save",
+                label = if (isSaved) "Saved — manage playlists" else "Save to playlist",
                 shortLabel = if (isSaved) "Saved" else "Save",
                 active = isSaved,
                 testTag = "player_save_button",
-                onClick = onToggleSave
-            )
-        )
-        add(
-            VideoActionSpec(
-                icon = Icons.AutoMirrored.Outlined.List,
-                label = "Playlist",
-                shortLabel = "List",
-                active = false,
-                testTag = "player_playlist_button",
-                onClick = onOpenPlaylistSheet
+                onClick = onOpenPlaylistSheet,
+                onLongClick = onToggleSave
             )
         )
         add(
@@ -304,6 +295,7 @@ internal fun VideoActionsRow(
                             active = action.active,
                             enabled = action.enabled,
                             onClick = action.onClick,
+                            onLongClick = action.onLongClick,
                             testTag = action.testTag,
                             modifier = Modifier.weight(1f)
                         )
@@ -327,6 +319,7 @@ internal fun VideoActionsRow(
                                     active = action.active,
                                     enabled = action.enabled,
                                     onClick = action.onClick,
+                                    onLongClick = action.onLongClick,
                                     testTag = action.testTag,
                                     modifier = Modifier.weight(1f)
                                 )

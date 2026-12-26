@@ -7,7 +7,9 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -22,6 +24,7 @@ import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.Sync
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -40,6 +43,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.hamp.vid.R
@@ -54,6 +59,8 @@ fun SettingsAccountScreen(
 ) {
     val authState by viewModel.authState.collectAsStateWithLifecycle()
     val pendingMutationCount by viewModel.pendingMutationCount.collectAsStateWithLifecycle()
+    val likedIds by viewModel.likedVideoIds.collectAsStateWithLifecycle()
+    var clearLikesOnSignOut by remember { mutableStateOf(false) }
     val context = LocalContext.current
     val activity = remember(context) { context.findActivity() }
     val authLauncher = rememberLauncherForActivityResult(
@@ -269,22 +276,69 @@ fun SettingsAccountScreen(
 
     if (confirmSignOut) {
         AlertDialog(
-            onDismissRequest = { confirmSignOut = false },
+            onDismissRequest = {
+                confirmSignOut = false
+                clearLikesOnSignOut = false
+            },
             containerColor = MaterialTheme.colorScheme.surface,
             title = { Text("Sign out of Google?") },
-            text = { Text("Synced YouTube data will be cleared from cache. Local playlists and history stay on this device.") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text("Synced YouTube subscriptions and playlists will be cleared from cache. Local playlists, history, saves, and downloads stay on this device.")
+                    if (pendingMutationCount > 0) {
+                        val pendingLabel = if (pendingMutationCount == 1) {
+                            "1 unsent offline change will be discarded."
+                        } else {
+                            "$pendingMutationCount unsent offline changes will be discarded."
+                        }
+                        Text(
+                            text = pendingLabel,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = HampVidSemantic.colors.destructive,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .minimumInteractiveComponentSize()
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable(role = Role.Checkbox) { clearLikesOnSignOut = !clearLikesOnSignOut }
+                            .padding(vertical = 2.dp)
+                            .testTag("settings_signout_clear_likes_checkbox_row"),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Checkbox(
+                            checked = clearLikesOnSignOut,
+                            onCheckedChange = null
+                        )
+                        Text(
+                            text = "Also remove cached liked videos (${likedIds.size}) from this device",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                    }
+                }
+            },
             confirmButton = {
                 TextButton(
                     onClick = {
-                        viewModel.signOut()
+                        viewModel.signOut(clearSyncedLikes = clearLikesOnSignOut)
                         confirmSignOut = false
+                        clearLikesOnSignOut = false
                     }
                 ) {
                     Text("Sign out", color = HampVidSemantic.colors.destructive)
                 }
             },
             dismissButton = {
-                TextButton(onClick = { confirmSignOut = false }) { Text("Cancel") }
+                TextButton(
+                    onClick = {
+                        confirmSignOut = false
+                        clearLikesOnSignOut = false
+                    }
+                ) { Text("Cancel") }
             }
         )
     }

@@ -352,12 +352,15 @@ interface HampVidDao {
     }
 
     @Transaction
-    suspend fun clearRemoteAccountCache() {
+    suspend fun clearRemoteAccountCache(clearSyncedLikes: Boolean = false) {
         clearRemoteSubscriptions()
         clearRemotePlaylists()
         clearPartialLocalPlaylistItemRemoteIds()
         clearPartialLocalPlaylistRemoteIds()
         clearPendingMutations()
+        if (clearSyncedLikes) {
+            clearLikes()
+        }
         pruneVideoCatalog()
     }
 

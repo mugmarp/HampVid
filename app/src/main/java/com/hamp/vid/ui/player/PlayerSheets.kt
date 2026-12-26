@@ -5,9 +5,11 @@ import android.content.pm.PackageManager
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -34,6 +36,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.PlaylistPlay
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CloudDone
@@ -46,6 +49,7 @@ import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material.icons.filled.Repeat
 import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material.icons.outlined.AddCircleOutline
+import androidx.compose.material.icons.outlined.BookmarkBorder
 import androidx.compose.material.icons.outlined.CloudDownload
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -118,6 +122,8 @@ internal fun PlayerModalSheets(
     onSelectQualityOption: (QualityOption) -> Unit,
     showPlaylistSheet: Boolean,
     onDismissPlaylistSheet: () -> Unit,
+    isSaved: Boolean = false,
+    onToggleSave: () -> Unit = {},
     showQueueSheet: Boolean = false,
     onDismissQueueSheet: () -> Unit = {},
     showChaptersSheet: Boolean = false,
@@ -619,11 +625,58 @@ internal fun PlayerModalSheets(
                     .padding(bottom = 24.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                SheetHeader("Add to playlist", onDismissPlaylistSheet)
+                SheetHeader("Save to…", onDismissPlaylistSheet)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .minimumInteractiveComponentSize()
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(
+                            if (isSaved) MaterialTheme.colorScheme.primary.copy(alpha = 0.10f)
+                            else Color.Transparent
+                        )
+                        .clickable(role = Role.Checkbox) { onToggleSave() }
+                        .padding(horizontal = 4.dp, vertical = 10.dp)
+                        .testTag("save_sheet_quick_saved_row"),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(38.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(MaterialTheme.colorScheme.background),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = if (isSaved) Icons.Filled.Bookmark else Icons.Outlined.BookmarkBorder,
+                            contentDescription = "Saved",
+                            tint = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Saved (Watch later)",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = MaterialTheme.colorScheme.onBackground
+                        )
+                        Text(
+                            text = "This device & HampVid Cloud Backup",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = HampVidSemantic.colors.foregroundMuted
+                        )
+                    }
+                    Icon(
+                        imageVector = if (isSaved) Icons.Filled.CheckCircle else Icons.Outlined.AddCircleOutline,
+                        contentDescription = if (isSaved) "Remove from Saved" else "Add to Saved",
+                        tint = if (isSaved) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                 val editablePlaylists = playlists.filterNot { it.isLikedVideosSystemPlaylist }
                 if (editablePlaylists.isEmpty()) {
                     Text(
-                        text = "Create a playlist in Library to organize this video.",
+                        text = "Create a playlist in Library to organize this video further.",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -997,6 +1050,7 @@ internal fun PlayerControlPill(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 internal fun PlayerActionButton(
     icon: ImageVector,
@@ -1006,6 +1060,7 @@ internal fun PlayerActionButton(
     shortLabel: String = label,
     modifier: Modifier = Modifier,
     onClick: () -> Unit,
+    onLongClick: (() -> Unit)? = null,
     testTag: String
 ) {
     val tint = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
@@ -1024,7 +1079,18 @@ internal fun PlayerActionButton(
             .minimumInteractiveComponentSize()
             .heightIn(min = 52.dp)
             .clip(RoundedCornerShape(12.dp))
-            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+            .then(
+                if (onLongClick != null) {
+                    Modifier.combinedClickable(
+                        enabled = enabled,
+                        role = Role.Button,
+                        onClick = onClick,
+                        onLongClick = onLongClick
+                    )
+                } else {
+                    Modifier.clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+                }
+            )
             .padding(horizontal = 2.dp, vertical = 4.dp)
             .testTag(testTag),
         horizontalAlignment = Alignment.CenterHorizontally,

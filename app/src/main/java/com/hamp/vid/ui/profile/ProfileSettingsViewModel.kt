@@ -547,9 +547,9 @@ class ProfileSettingsViewModel(
         }
     }
 
-    fun signOut() {
+    fun signOut(clearSyncedLikes: Boolean = false) {
         viewModelScope.launch {
-            youTubeSyncRepository.signOutAndClearRemoteCache()
+            youTubeSyncRepository.signOutAndClearRemoteCache(clearSyncedLikes = clearSyncedLikes)
         }
     }
 

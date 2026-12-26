@@ -152,6 +152,7 @@ fun LibraryScreen(
     var confirmClearQueue by rememberSaveable { mutableStateOf(false) }
     var confirmClearOffline by rememberSaveable { mutableStateOf(false) }
     var pendingResumeItemId by rememberSaveable { mutableStateOf<Int?>(null) }
+    var userPullPending by remember { mutableStateOf(false) }
     var pendingResumeAll by rememberSaveable { mutableStateOf(false) }
     var pendingSaveItemId by rememberSaveable { mutableStateOf<Int?>(null) }
     val downloadToDelete = remember(downloads, downloadToDeleteId) {
@@ -363,7 +364,7 @@ fun LibraryScreen(
                                     enabled = !authState.isSyncing,
                                     modifier = Modifier.testTag("library_sync_youtube_button")
                                 ) {
-                                    if (authState.isSyncing) {
+                                    if (authState.isSyncing && !userPullPending) {
                                         CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
                                     } else {
                                         Icon(
@@ -412,8 +413,15 @@ fun LibraryScreen(
                 )
             val canPullOffline = activePlaylist == null && state.activeTab == LibraryTab.OFFLINE
             val pullRefreshEnabled = canPullSyncYouTube || canPullOffline
-            val isPullRefreshing = if (canPullOffline) state.isRefreshingOffline else authState.isSyncing
+            val backendRefreshing = if (canPullOffline) state.isRefreshingOffline else authState.isSyncing
+            androidx.compose.runtime.LaunchedEffect(backendRefreshing) {
+                if (!backendRefreshing) {
+                    userPullPending = false
+                }
+            }
+            val isPullRefreshing = userPullPending && backendRefreshing
             val onPullRefresh: () -> Unit = {
+                userPullPending = true
                 if (canPullOffline) {
                     viewModel.refreshOfflineDownloads()
                 } else {
@@ -842,8 +850,7 @@ fun LibraryScreen(
                                                             )
                                                         },
                                                         onRemove = when (state.activeTab) {
-                                                            LibraryTab.HISTORY -> null
-                                                            LibraryTab.LIKED -> ({ viewModel.removeLike(vid) })
+                                                            LibraryTab.HISTORY, LibraryTab.LIKED -> null
                                                             else -> ({ viewModel.removeSave(vid) })
                                                         }
                                                     )
@@ -873,8 +880,7 @@ fun LibraryScreen(
                                                 )
                                             },
                                             onRemove = when (state.activeTab) {
-                                                LibraryTab.HISTORY -> null
-                                                LibraryTab.LIKED -> ({ viewModel.removeLike(vid) })
+                                                LibraryTab.HISTORY, LibraryTab.LIKED -> null
                                                 else -> ({ viewModel.removeSave(vid) })
                                             }
                                         )

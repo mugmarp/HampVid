@@ -1541,6 +1541,8 @@ fun PlayerScreen(
         },
         showPlaylistSheet = showPlaylistSheet,
         onDismissPlaylistSheet = { showPlaylistSheet = false },
+        isSaved = isSaved,
+        onToggleSave = { viewModel.toggleSave() },
         showQueueSheet = showQueueSheet,
         onDismissQueueSheet = { showQueueSheet = false },
         showChaptersSheet = showChaptersSheet,
