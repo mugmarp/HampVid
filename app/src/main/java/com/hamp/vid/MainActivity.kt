@@ -658,18 +658,28 @@ private fun HampVidAppShell(
     val navBarInsetBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
     val statusBarInsetTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
 
+    val globalErrorSnackbarController = com.hamp.vid.ui.components.rememberErrorSnackbarController(globalSnackbarHostState)
     LaunchedEffect(saveOfflineFeedback) {
         val event = saveOfflineFeedback ?: return@LaunchedEffect
         saveOfflineSheetVm.consumeFeedback()
-        val result = globalSnackbarHostState.showSnackbar(
-            message = event.message,
-            actionLabel = if (event.queuedDownload) "View" else null,
-            duration = SnackbarDuration.Short
-        )
-        if (event.queuedDownload && result == SnackbarResult.ActionPerformed) {
-            openLibraryTab("offline")
+        if (!event.queuedDownload && com.hamp.vid.ui.components.looksLikeErrorMessage(event.message)) {
+            val mapped = com.hamp.vid.data.AppErrorMapper.fromMessage(
+                rawMessage = event.message,
+                context = com.hamp.vid.domain.ErrorContext.DOWNLOAD_ACTION
+            )
+            globalErrorSnackbarController.show(mapped)
+        } else {
+            val result = globalSnackbarHostState.showSnackbar(
+                message = event.message,
+                actionLabel = if (event.queuedDownload) "View" else null,
+                duration = SnackbarDuration.Short
+            )
+            if (event.queuedDownload && result == SnackbarResult.ActionPerformed) {
+                openLibraryTab("offline")
+            }
         }
     }
+    com.hamp.vid.ui.components.ErrorDetailsSheetHost(globalErrorSnackbarController)
 
     Box(modifier = Modifier.fillMaxSize()) {
         Scaffold(

@@ -106,3 +106,38 @@ fun handleFirestoreError(
     }
     return mapFirestoreFriendlyMessage(rootError, operationType)
 }
+
+fun handleFirestoreErrorAsException(
+    exception: Throwable,
+    operationType: OperationType,
+    path: String?,
+    auth: FirebaseAuth? = runCatching { Firebase.auth }.getOrNull()
+): FirestoreFailureException {
+    val causes = generateSequence(exception) { it.cause }
+    val rootError = causes.firstOrNull { it is FirebaseFirestoreException }
+        ?: causes.firstOrNull { it !is CancellationException }
+        ?: exception
+    val friendlyMessage = handleFirestoreError(exception, operationType, path, auth)
+    val errorCode = (rootError as? FirebaseFirestoreException)?.code?.name
+        ?: rootError::class.java.simpleName.uppercase()
+    val techJson = JSONObject().apply {
+        put("error", rootError.message ?: rootError::class.java.simpleName)
+        put("code", errorCode)
+        put("operationType", operationType.value)
+        put("path", path)
+        if (BuildConfig.DEBUG) {
+            auth?.currentUser?.let { currentUser ->
+                put("userId", currentUser.uid)
+                put("email", currentUser.email)
+            }
+        }
+    }.toString(2)
+    return FirestoreFailureException(
+        userMessage = friendlyMessage,
+        errorCode = errorCode,
+        operation = operationType,
+        path = path,
+        technicalJson = techJson,
+        cause = rootError
+    )
+}

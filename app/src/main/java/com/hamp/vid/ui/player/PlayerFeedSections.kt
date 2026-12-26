@@ -435,80 +435,34 @@ internal fun LazyListScope.playerFeedDetailsItems(
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 state.detailsError?.let { msg ->
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(MaterialTheme.colorScheme.surface)
-                            .border(0.5.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(12.dp))
-                            .padding(horizontal = 12.dp, vertical = 10.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Text(
-                            text = "Couldn’t load this video",
-                            style = MaterialTheme.typography.titleSmall,
-                            color = MaterialTheme.colorScheme.onBackground
+                    val mapped = remember(msg) {
+                        com.hamp.vid.data.AppErrorMapper.fromMessage(
+                            rawMessage = msg,
+                            context = com.hamp.vid.domain.ErrorContext.VIDEO_DETAILS
                         )
-                        Button(
-                            onClick = onRetryDetails,
-                            shape = RoundedCornerShape(18.dp),
-                            colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary),
-                            modifier = Modifier.testTag("player_retry_details_button")
-                        ) {
-                            Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text("Try again")
-                        }
-                        TextButton(
-                            onClick = onToggleDiagnostics,
-                            contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp),
-                            modifier = Modifier
-                                .minimumInteractiveComponentSize()
-                                .testTag("player_toggle_diagnostics_button")
-                        ) {
-                            Text(
-                                text = if (showNativeDiagnostics) "Hide technical details" else "Show technical details",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = HampVidSemantic.colors.foregroundMuted
-                            )
-                        }
-                        if (showNativeDiagnostics) {
-                            Text(
-                                text = msg,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = HampVidSemantic.colors.foregroundMuted
-                            )
-                        }
                     }
+                    com.hamp.vid.ui.components.FriendlyErrorCard(
+                        error = mapped,
+                        compact = true,
+                        onRetry = onRetryDetails,
+                        initiallyExpanded = showNativeDiagnostics,
+                        testTagPrefix = "player_details_error"
+                    )
                 }
                 state.playbackError?.let { msg ->
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(MaterialTheme.colorScheme.surface)
-                            .border(0.5.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(12.dp))
-                            .padding(horizontal = 12.dp, vertical = 10.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Text(
-                            text = msg,
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                    val mapped = remember(msg) {
+                        com.hamp.vid.data.AppErrorMapper.fromMessage(
+                            rawMessage = msg,
+                            context = com.hamp.vid.domain.ErrorContext.PLAYBACK
                         )
-                        if (!state.offlineOnly) {
-                            Button(
-                                onClick = onRetryStreamError,
-                                shape = RoundedCornerShape(18.dp),
-                                colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary),
-                                modifier = Modifier.testTag("player_retry_playback_error_button")
-                            ) {
-                                Icon(Icons.Filled.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Spacer(Modifier.width(6.dp))
-                                Text("Retry stream")
-                            }
-                        }
                     }
+                    com.hamp.vid.ui.components.FriendlyErrorCard(
+                        error = mapped,
+                        compact = true,
+                        onRetry = if (!state.offlineOnly) onRetryStreamError else null,
+                        primaryActionLabel = "Retry stream",
+                        testTagPrefix = "player_playback_error"
+                    )
                 }
                 if (state.offlineOnly) {
                     Button(
@@ -653,20 +607,19 @@ internal fun LazyListScope.playerFeedDetailsItems(
                     )
                 }
                 state.commentsError != null -> {
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text(
-                            text = state.commentsError,
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                    val mapped = remember(state.commentsError) {
+                        com.hamp.vid.data.AppErrorMapper.fromMessage(
+                            rawMessage = state.commentsError,
+                            context = com.hamp.vid.domain.ErrorContext.COMMENTS
                         )
-                        Button(
-                            onClick = onRetryComments,
-                            shape = RoundedCornerShape(18.dp),
-                            colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary)
-                        ) {
-                            Text("Retry comments")
-                        }
                     }
+                    com.hamp.vid.ui.components.FriendlyErrorCard(
+                        error = mapped,
+                        compact = true,
+                        onRetry = onRetryComments,
+                        primaryActionLabel = "Retry comments",
+                        testTagPrefix = "player_comments_error"
+                    )
                 }
                 state.commentsLoading -> {
                     Row(
@@ -848,19 +801,19 @@ internal fun LazyListScope.playerFeedDetailsItems(
                 }
                 state.relatedError?.let { err ->
                     Spacer(modifier = Modifier.height(8.dp))
-                    Text(
-                        text = err,
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    Spacer(modifier = Modifier.height(6.dp))
-                    Button(
-                        onClick = onRetryRelated,
-                        shape = RoundedCornerShape(18.dp),
-                        colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary)
-                    ) {
-                        Text("Retry related videos")
+                    val mapped = remember(err) {
+                        com.hamp.vid.data.AppErrorMapper.fromMessage(
+                            rawMessage = err,
+                            context = com.hamp.vid.domain.ErrorContext.RELATED
+                        )
                     }
+                    com.hamp.vid.ui.components.FriendlyErrorCard(
+                        error = mapped,
+                        compact = true,
+                        onRetry = onRetryRelated,
+                        primaryActionLabel = "Retry related videos",
+                        testTagPrefix = "player_related_error"
+                    )
                 }
             }
         }

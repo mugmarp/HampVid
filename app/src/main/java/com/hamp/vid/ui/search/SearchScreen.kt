@@ -104,13 +104,19 @@ fun SearchScreen(
             listState.scrollToItem(0)
         }
     }
+    val errorSnackbarController = com.hamp.vid.ui.components.rememberErrorSnackbarController(snackbarHostState)
     LaunchedEffect(state.refreshError) {
         val msg = state.refreshError
         if (msg != null) {
-            snackbarHostState.showSnackbar(msg)
+            val mapped = com.hamp.vid.data.AppErrorMapper.fromMessage(
+                rawMessage = msg,
+                context = com.hamp.vid.domain.ErrorContext.SEARCH
+            )
+            errorSnackbarController.show(mapped)
             viewModel.clearRefreshError()
         }
     }
+    com.hamp.vid.ui.components.ErrorDetailsSheetHost(errorSnackbarController)
 
     Box(
         modifier = modifier
@@ -338,34 +344,18 @@ fun SearchScreen(
 
                                 state.error != null -> {
                                     item(key = "error") {
-                                        Column(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .padding(horizontal = 24.dp, vertical = 44.dp),
-                                            horizontalAlignment = Alignment.CenterHorizontally,
-                                            verticalArrangement = Arrangement.spacedBy(10.dp)
-                                        ) {
-                                            Icon(
-                                                imageVector = Icons.Outlined.CloudOff,
-                                                contentDescription = null,
-                                                tint = HampVidSemantic.colors.foregroundMuted,
-                                                modifier = Modifier.size(34.dp)
+                                        val mappedError = remember(state.error) {
+                                            com.hamp.vid.data.AppErrorMapper.fromMessage(
+                                                rawMessage = state.error,
+                                                context = com.hamp.vid.domain.ErrorContext.SEARCH
                                             )
-                                            Text(
-                                                text = state.error.orEmpty(),
-                                                style = MaterialTheme.typography.bodyMedium,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                textAlign = TextAlign.Center
-                                            )
-                                            Button(
-                                                onClick = { viewModel.retrySearch() },
-                                                shape = RoundedCornerShape(20.dp),
-                                                colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary),
-                                                modifier = Modifier.testTag("search_retry_button")
-                                            ) {
-                                                Text(stringResource(R.string.action_try_again), style = MaterialTheme.typography.labelLarge)
-                                            }
                                         }
+                                        com.hamp.vid.ui.components.FriendlyErrorCard(
+                                            error = mappedError,
+                                            onRetry = { viewModel.retrySearch() },
+                                            testTagPrefix = "search_error",
+                                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 28.dp)
+                                        )
                                     }
                                 }
 

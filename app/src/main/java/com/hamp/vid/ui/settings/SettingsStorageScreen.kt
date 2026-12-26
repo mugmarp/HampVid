@@ -195,11 +195,16 @@ fun SettingsStorageScreen(
         }
         backupErrorMessage?.let { err ->
             item(key = "backup_error_msg") {
-                Text(
-                    text = err,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = HampVidSemantic.colors.destructive,
-                    modifier = Modifier.padding(horizontal = 4.dp)
+                val mapped = remember(err) {
+                    com.hamp.vid.data.AppErrorMapper.fromMessage(
+                        rawMessage = err,
+                        context = com.hamp.vid.domain.ErrorContext.BACKUP_IMPORT
+                    )
+                }
+                com.hamp.vid.ui.components.FriendlyErrorCard(
+                    error = mapped,
+                    compact = true,
+                    testTagPrefix = "backup_error"
                 )
             }
         }
@@ -428,10 +433,21 @@ fun SettingsStorageScreen(
             containerColor = MaterialTheme.colorScheme.surface,
             title = { Text("Could not delete Cloud Backup") },
             text = {
+                val mapped = remember(cloudDeleteFailure.message) {
+                    com.hamp.vid.data.AppErrorMapper.fromMessage(
+                        rawMessage = cloudDeleteFailure.message,
+                        context = com.hamp.vid.domain.ErrorContext.CLOUD_SYNC
+                    )
+                }
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text("Cloud Backup could not be reached (${cloudDeleteFailure.message}). Sign-out was paused so your remote backup is not orphaned.")
+                    com.hamp.vid.ui.components.FriendlyErrorCard(
+                        error = mapped,
+                        compact = true,
+                        onRetry = null,
+                        testTagPrefix = "cloud_delete_error"
+                    )
                     Text(
-                        "Retry when back online, or clear this device locally only.",
+                        "Sign-out was paused so your remote backup is not orphaned. Retry when back online, or clear this device locally only.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )

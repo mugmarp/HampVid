@@ -308,13 +308,11 @@ fun HampVidTopBarSurface(
                 val strokeWidth = 1.dp.toPx()
                 val inset = strokeWidth / 2f
                 val path = Path().apply {
-                    moveTo(inset, 0f)
-                    lineTo(inset, size.height - r)
                     arcTo(
                         rect = Rect(inset, size.height - 2f * r + inset, 2f * r - inset, size.height - inset),
                         startAngleDegrees = 180f,
                         sweepAngleDegrees = -90f,
-                        forceMoveTo = false
+                        forceMoveTo = true
                     )
                     lineTo(size.width - r, size.height - inset)
                     arcTo(
@@ -323,7 +321,6 @@ fun HampVidTopBarSurface(
                         sweepAngleDegrees = -90f,
                         forceMoveTo = false
                     )
-                    lineTo(size.width - inset, 0f)
                 }
                 drawPath(path = path, color = borderColor, style = Stroke(width = strokeWidth))
             },
@@ -333,7 +330,7 @@ fun HampVidTopBarSurface(
 
 /**
  * Bottom navigation bar surface with rounded top corners and a curved top-edge
- * hairline stroke (no stray seam along the bottom system gesture edge).
+ * hairline stroke (no stray seam along the bottom or vertical screen edges).
  */
 @Composable
 fun HampVidBottomBarSurface(
@@ -358,13 +355,11 @@ fun HampVidBottomBarSurface(
                 val strokeWidth = 1.dp.toPx()
                 val inset = strokeWidth / 2f
                 val path = Path().apply {
-                    moveTo(inset, size.height)
-                    lineTo(inset, r)
                     arcTo(
                         rect = Rect(inset, inset, 2f * r - inset, 2f * r - inset),
                         startAngleDegrees = 180f,
                         sweepAngleDegrees = 90f,
-                        forceMoveTo = false
+                        forceMoveTo = true
                     )
                     lineTo(size.width - r, inset)
                     arcTo(
@@ -373,7 +368,6 @@ fun HampVidBottomBarSurface(
                         sweepAngleDegrees = 90f,
                         forceMoveTo = false
                     )
-                    lineTo(size.width - inset, size.height)
                 }
                 drawPath(path = path, color = borderColor, style = Stroke(width = strokeWidth))
             },

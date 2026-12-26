@@ -771,13 +771,23 @@ fun PlayerScreen(
         viewModel.playNext()
     }
 
+    val errorSnackbarController = com.hamp.vid.ui.components.rememberErrorSnackbarController(snackbarHostState)
     LaunchedEffect(state.feedbackMessage) {
         val msg = state.feedbackMessage
         if (msg != null) {
-            snackbarHostState.showSnackbar(msg)
+            if (com.hamp.vid.ui.components.looksLikeErrorMessage(msg)) {
+                val mapped = com.hamp.vid.data.AppErrorMapper.fromMessage(
+                    rawMessage = msg,
+                    context = com.hamp.vid.domain.ErrorContext.GENERIC
+                )
+                errorSnackbarController.show(mapped)
+            } else {
+                snackbarHostState.showSnackbar(msg)
+            }
             viewModel.clearFeedback()
         }
     }
+    com.hamp.vid.ui.components.ErrorDetailsSheetHost(errorSnackbarController)
 
     val activeSeekBurst = seekBurst
     val displayedPositionMs = when {

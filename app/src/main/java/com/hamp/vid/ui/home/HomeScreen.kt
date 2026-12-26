@@ -27,7 +27,6 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -46,6 +45,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
@@ -94,86 +94,68 @@ fun HomeScreen(
         }
         wasRefreshing = state.isRefreshing
     }
+    val errorSnackbarController = com.hamp.vid.ui.components.rememberErrorSnackbarController(snackbarHostState)
     LaunchedEffect(state.refreshError) {
         val msg = state.refreshError
         if (msg != null) {
-            snackbarHostState.showSnackbar(msg)
+            val mapped = com.hamp.vid.data.AppErrorMapper.fromMessage(
+                rawMessage = msg,
+                context = com.hamp.vid.domain.ErrorContext.HOME_FEED
+            )
+            errorSnackbarController.show(mapped)
             viewModel.clearRefreshError()
         }
     }
+    com.hamp.vid.ui.components.ErrorDetailsSheetHost(errorSnackbarController)
+
+    var topBarHeightPx by remember { mutableStateOf(0) }
+    val density = androidx.compose.ui.platform.LocalDensity.current
+    val topBarHeightDp = with(density) { topBarHeightPx.toDp() }
 
     Box(
         modifier = modifier
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background)
     ) {
-        Column(modifier = Modifier.fillMaxSize()) {
-            // Header
-            com.hamp.vid.ui.components.HampVidTopBarSurface {
-                Row(
+        PullToRefreshBox(
+            isRefreshing = state.isRefreshing,
+            onRefresh = { viewModel.refresh() },
+            state = pullToRefreshState,
+            indicator = {
+                PullToRefreshDefaults.Indicator(
+                    state = pullToRefreshState,
+                    isRefreshing = state.isRefreshing,
+                    containerColor = MaterialTheme.colorScheme.surfaceVariant,
+                    color = MaterialTheme.colorScheme.primary,
                     modifier = Modifier
-                        .fillMaxWidth()
-                        .statusBarsPadding()
-                        .padding(start = 16.dp, end = 6.dp, top = 8.dp, bottom = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Text(
-                        text = stringResource(R.string.app_name),
-                        style = MaterialTheme.typography.headlineMedium,
-                        color = MaterialTheme.colorScheme.onBackground,
-                        modifier = Modifier.testTag("home_logo")
-                    )
-                    IconButton(
-                        onClick = onOpenSearch,
-                        modifier = Modifier.testTag("home_search_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Outlined.Search,
-                            contentDescription = stringResource(R.string.cd_search_videos),
-                            tint = MaterialTheme.colorScheme.onBackground
-                        )
-                    }
-                }
-            }
-
-            PullToRefreshBox(
-                isRefreshing = state.isRefreshing,
-                onRefresh = { viewModel.refresh() },
-                state = pullToRefreshState,
-                indicator = {
-                    PullToRefreshDefaults.Indicator(
-                        state = pullToRefreshState,
-                        isRefreshing = state.isRefreshing,
-                        containerColor = MaterialTheme.colorScheme.surfaceVariant,
-                        color = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.align(Alignment.TopCenter)
-                    )
-                },
-                modifier = Modifier
-                    .fillMaxSize()
-                    .testTag("home_pull_to_refresh")
+                        .align(Alignment.TopCenter)
+                        .padding(top = topBarHeightDp)
+                )
+            },
+            modifier = Modifier
+                .fillMaxSize()
+                .testTag("home_pull_to_refresh")
+        ) {
+            BoxWithConstraints(
+                modifier = Modifier.fillMaxSize(),
+                contentAlignment = Alignment.TopCenter
             ) {
-                BoxWithConstraints(
-                    modifier = Modifier.fillMaxSize(),
-                    contentAlignment = Alignment.TopCenter
-                ) {
-                    val columnCount = when {
-                        maxWidth >= 1200.dp -> 3
-                        maxWidth >= 840.dp -> 2
-                        else -> 1
-                    }
-                    val videoRows = remember(displayVideos, columnCount) {
-                        if (columnCount > 1) displayVideos.chunked(columnCount) else emptyList()
-                    }
+                val columnCount = when {
+                    maxWidth >= 1200.dp -> 3
+                    maxWidth >= 840.dp -> 2
+                    else -> 1
+                }
+                val videoRows = remember(displayVideos, columnCount) {
+                    if (columnCount > 1) displayVideos.chunked(columnCount) else emptyList()
+                }
 
-                    LazyColumn(
-                        state = listState,
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .widthIn(max = if (columnCount > 1) 1280.dp else 720.dp),
-                        contentPadding = PaddingValues(bottom = 24.dp)
-                    ) {
+                LazyColumn(
+                    state = listState,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .widthIn(max = if (columnCount > 1) 1280.dp else 720.dp),
+                    contentPadding = PaddingValues(top = topBarHeightDp, bottom = 24.dp)
+                ) {
                         item(key = "category_chips") {
                             LazyRow(
                                 contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
@@ -225,40 +207,18 @@ fun HomeScreen(
 
                             state.error != null -> {
                                 item(key = "error_state") {
-                                    Column(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .padding(horizontal = 28.dp, vertical = 44.dp),
-                                        horizontalAlignment = Alignment.CenterHorizontally,
-                                        verticalArrangement = Arrangement.spacedBy(10.dp)
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Outlined.CloudOff,
-                                            contentDescription = null,
-                                            tint = HampVidSemantic.colors.foregroundMuted,
-                                            modifier = Modifier.size(36.dp)
+                                    val mappedError = remember(state.error) {
+                                        com.hamp.vid.data.AppErrorMapper.fromMessage(
+                                            rawMessage = state.error,
+                                            context = com.hamp.vid.domain.ErrorContext.HOME_FEED
                                         )
-                                        Text(
-                                            text = stringResource(R.string.home_error_title),
-                                            style = MaterialTheme.typography.titleMedium,
-                                            color = MaterialTheme.colorScheme.onBackground,
-                                            textAlign = TextAlign.Center
-                                        )
-                                        Text(
-                                            text = state.error.orEmpty(),
-                                            style = MaterialTheme.typography.bodyMedium,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            textAlign = TextAlign.Center
-                                        )
-                                        Button(
-                                            onClick = { viewModel.retry() },
-                                            shape = RoundedCornerShape(20.dp),
-                                            colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary),
-                                            modifier = Modifier.testTag("home_retry_button")
-                                        ) {
-                                            Text(stringResource(R.string.action_try_again), style = MaterialTheme.typography.labelLarge)
-                                        }
                                     }
+                                    com.hamp.vid.ui.components.FriendlyErrorCard(
+                                        error = mappedError,
+                                        onRetry = { viewModel.retry() },
+                                        testTagPrefix = "home_error",
+                                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 28.dp)
+                                    )
                                 }
                             }
 
@@ -329,6 +289,39 @@ fun HomeScreen(
                             }
                         }
                     }
+                }
+            }
+        com.hamp.vid.ui.components.HampVidTopBarSurface(
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .onGloballyPositioned { coords ->
+                    val h = coords.size.height
+                    if (h > 0 && h != topBarHeightPx) topBarHeightPx = h
+                }
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .statusBarsPadding()
+                    .padding(start = 16.dp, end = 6.dp, top = 8.dp, bottom = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text(
+                    text = stringResource(R.string.app_name),
+                    style = MaterialTheme.typography.headlineMedium,
+                    color = MaterialTheme.colorScheme.onBackground,
+                    modifier = Modifier.testTag("home_logo")
+                )
+                IconButton(
+                    onClick = onOpenSearch,
+                    modifier = Modifier.testTag("home_search_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Search,
+                        contentDescription = stringResource(R.string.cd_search_videos),
+                        tint = MaterialTheme.colorScheme.onBackground
+                    )
                 }
             }
         }

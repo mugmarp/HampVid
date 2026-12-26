@@ -101,11 +101,31 @@ class AppErrorMapperTest {
 
     @Test
     fun `redactor strips tokens and query secrets even in debug mode`() {
-        val raw = "GET https://example.com/api?key=SECRET123&po_token=TOK456 Authorization: Bearer abcdefghijklmnop"
+        val raw = "GET https://example.com/api?key=SECRET123&po_token=TOK456&uid=USER789 Authorization: Bearer abcdefghijklmnop"
         val debugSafe = AppErrorRedactor.sanitize(raw, redactSensitive = false)
         assertFalse(debugSafe.contains("SECRET123"))
         assertFalse(debugSafe.contains("TOK456"))
+        assertFalse(debugSafe.contains("USER789"))
         assertFalse(debugSafe.contains("abcdefghijklmnop"))
         assertNotNull(debugSafe)
+    }
+
+    @Test
+    fun `cascade exception deduplicates status tag and maps http 400 and cancelled sign-in`() {
+        val cascade = InnerTubeCascadeException(
+            endpoint = "player",
+            attempts = listOf(
+                InnerTubeAttemptFailure("VISIONOS", "(UNPLAYABLE): Sign in to confirm you're not a bot", playabilityStatus = "UNPLAYABLE")
+            )
+        )
+        assertTrue(cascade.message.orEmpty().contains("VISIONOS [UNPLAYABLE]: Sign in"))
+        assertFalse(cascade.message.orEmpty().contains("[UNPLAYABLE] (UNPLAYABLE)"))
+
+        val http400 = AppErrorMapper.fromMessage("VISIONOS [HTTP 400] YouTube player request failed", context = ErrorContext.DOWNLOAD_FORMATS, isDebug = false)
+        assertEquals("HTTP 400", http400.rawCode)
+
+        val cancelled = AppErrorMapper.fromMessage("Sign-in cancelled by user", context = ErrorContext.AUTH, isDebug = false)
+        assertEquals("Sign-in cancelled", cancelled.title)
+        assertFalse(cancelled.hasTechnicalDetails)
     }
 }

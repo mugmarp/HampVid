@@ -102,7 +102,7 @@ fun FriendlyErrorCard(
     initiallyExpanded: Boolean = false,
     testTagPrefix: String = "error"
 ) {
-    var expanded by rememberSaveable(error.title, error.rawCode, error.technicalDetails) {
+    var expanded by rememberSaveable(error.title, error.rawCode, error.technicalDetails?.hashCode()) {
         mutableStateOf(initiallyExpanded)
     }
     val chevronRotation by animateFloatAsState(
@@ -405,14 +405,15 @@ fun TechnicalDetailsSheet(
  */
 @Stable
 class ErrorSnackbarController(
-    val snackbarHostState: SnackbarHostState
+    val snackbarHostState: SnackbarHostState,
+    private val defaultDetailsLabel: String = "Details"
 ) {
     var activeError by mutableStateOf<UserFacingError?>(null)
         private set
 
     suspend fun show(
         error: UserFacingError,
-        detailsLabel: String = "Details",
+        detailsLabel: String = defaultDetailsLabel,
         duration: SnackbarDuration = SnackbarDuration.Long
     ) {
         val snackbarMessage = error.message.ifBlank { error.title }
@@ -434,8 +435,11 @@ class ErrorSnackbarController(
 @Composable
 fun rememberErrorSnackbarController(
     snackbarHostState: SnackbarHostState = remember { SnackbarHostState() }
-): ErrorSnackbarController = remember(snackbarHostState) {
-    ErrorSnackbarController(snackbarHostState)
+): ErrorSnackbarController {
+    val detailsLabel = stringResource(R.string.error_action_details)
+    return remember(snackbarHostState, detailsLabel) {
+        ErrorSnackbarController(snackbarHostState, defaultDetailsLabel = detailsLabel)
+    }
 }
 
 @Composable
@@ -447,6 +451,25 @@ fun ErrorDetailsSheetHost(controller: ErrorSnackbarController) {
             onDismiss = { controller.dismissDetails() }
         )
     }
+}
+
+fun looksLikeErrorMessage(msg: String): Boolean {
+    val trimmed = msg.trim()
+    if (trimmed.startsWith("{") && trimmed.endsWith("}")) return true
+    val lower = trimmed.lowercase()
+    return lower.contains("failed") ||
+        lower.contains("could not") ||
+        lower.contains("couldn't") ||
+        lower.contains("couldn’t") ||
+        lower.contains("error") ||
+        lower.contains("expired") ||
+        lower.contains("quota") ||
+        lower.contains("permission") ||
+        lower.contains("exception") ||
+        lower.contains("http ") ||
+        lower.contains("timed out") ||
+        lower.contains("not a bot") ||
+        lower.contains("unavailable")
 }
 
 private fun errorIconFor(category: ErrorCategory): ImageVector = when (category) {

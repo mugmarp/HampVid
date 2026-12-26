@@ -204,10 +204,14 @@ object AppErrorMapper {
         extraDetails: String? = null
     ): UserFacingError {
         val raw = rawMessage?.trim().orEmpty()
+        val extra = extraDetails?.trim().orEmpty()
+        val mergedRawDetails = when {
+            extra.isNotEmpty() && (raw.isEmpty() || extra.contains(raw)) -> extra
+            extra.isNotEmpty() -> "$extra\n$raw"
+            else -> raw
+        }
         val combinedDetails = AppErrorRedactor.sanitize(
-            raw = listOfNotNull(extraDetails?.takeIf { it.isNotBlank() }, raw.takeIf { it.isNotBlank() })
-                .distinct()
-                .joinToString("\n"),
+            raw = mergedRawDetails,
             redactSensitive = !isDebug
         ).ifBlank { null }
 
@@ -296,15 +300,40 @@ object AppErrorMapper {
             )
         }
 
-        if (lower.contains("private video") || lower.contains("video is private") || lower.contains("unavailable") && context == ErrorContext.VIDEO_DETAILS) {
+        if (lower.contains("private video") ||
+            lower.contains("video is private") ||
+            (lower.contains("unavailable") && (context == ErrorContext.VIDEO_DETAILS || context == ErrorContext.DOWNLOAD_FORMATS))
+        ) {
             return UserFacingError(
-                title = "Video unavailable",
+                title = if (context == ErrorContext.DOWNLOAD_FORMATS) "Formats unavailable" else "Video unavailable",
                 message = "This video may be private, removed, or restricted in your region.",
                 category = ErrorCategory.NOT_FOUND,
                 rawCode = "VIDEO_UNAVAILABLE",
                 technicalDetails = combinedDetails,
                 isRetryable = false
             )
+        }
+
+        if (lower.contains("sign-in cancel") || lower.contains("canceled by user") || lower.contains("cancelled by user")) {
+            return UserFacingError(
+                title = "Sign-in cancelled",
+                message = "No changes were made. Tap Sign in whenever you’re ready.",
+                category = ErrorCategory.AUTH,
+                rawCode = null,
+                technicalDetails = null,
+                isRetryable = true
+            )
+        }
+
+        Regex("""\bhttp\s*(\d{3})\b""").find(lower)?.groupValues?.getOrNull(1)?.toIntOrNull()?.let { httpCode ->
+            if (httpCode in 400..599) {
+                return mapHttpStatus(
+                    code = httpCode,
+                    rawDetails = combinedDetails.orEmpty(),
+                    context = context,
+                    rawCode = "HTTP $httpCode"
+                )
+            }
         }
 
         if (lower.contains("error_code_decoder") || lower.contains("codec") || lower.contains("mediacodec")) {

@@ -379,11 +379,23 @@ fun ProfileScreen(
                                 }
                             }
                         }
-                        (authState.errorMessage ?: cloudSyncError)?.let { err ->
-                            Text(
-                                text = err,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = HampVidSemantic.colors.destructive
+                        val profileErrorRaw = authState.errorMessage ?: cloudSyncError
+                        if (!profileErrorRaw.isNullOrBlank()) {
+                            val profileErrorContext = if (authState.errorMessage != null) {
+                                com.hamp.vid.domain.ErrorContext.AUTH
+                            } else {
+                                com.hamp.vid.domain.ErrorContext.CLOUD_SYNC
+                            }
+                            val mapped = remember(profileErrorRaw, profileErrorContext) {
+                                com.hamp.vid.data.AppErrorMapper.fromMessage(
+                                    rawMessage = profileErrorRaw,
+                                    context = profileErrorContext
+                                )
+                            }
+                            com.hamp.vid.ui.components.FriendlyErrorCard(
+                                error = mapped,
+                                compact = true,
+                                testTagPrefix = "profile_error"
                             )
                         }
 

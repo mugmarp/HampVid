@@ -99,7 +99,10 @@ fun SettingsAboutScreen(
         is AppUpdateState.Checking -> "Checking GitHub Releases…"
         is AppUpdateState.UpdateAvailable -> "Version ${state.release.versionName} available · Tap to view notes"
         is AppUpdateState.UpToDate -> "Up to date · ${AppUpdateLogic.formatRelativeLastChecked(state.checkedAtMs, System.currentTimeMillis())}"
-        is AppUpdateState.Error -> state.message
+        is AppUpdateState.Error -> com.hamp.vid.data.AppErrorMapper.fromMessage(
+            rawMessage = state.message,
+            context = com.hamp.vid.domain.ErrorContext.APP_UPDATE
+        ).message
         AppUpdateState.Idle -> {
             if (cachedNewerVersion != null) {
                 "Version $cachedNewerVersion available · Tap to refresh notes"

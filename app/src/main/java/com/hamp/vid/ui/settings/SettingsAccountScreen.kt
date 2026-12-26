@@ -205,11 +205,16 @@ fun SettingsAccountScreen(
         }
         authState.errorMessage?.let { err ->
             item(key = "account_error") {
-                Text(
-                    text = err,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = HampVidSemantic.colors.destructive,
-                    modifier = Modifier.padding(horizontal = 4.dp)
+                val mapped = remember(err) {
+                    com.hamp.vid.data.AppErrorMapper.fromMessage(
+                        rawMessage = err,
+                        context = com.hamp.vid.domain.ErrorContext.AUTH
+                    )
+                }
+                com.hamp.vid.ui.components.FriendlyErrorCard(
+                    error = mapped,
+                    compact = true,
+                    testTagPrefix = "account_error"
                 )
             }
         }

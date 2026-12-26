@@ -44,7 +44,10 @@ class InnerTubeCascadeException(
                 val detail = attempt.message
                     .removePrefix("Client ${attempt.client} returned unplayable data")
                     .trim()
-                "${attempt.client} [$tag]${if (detail.isNotEmpty() && detail != "($tag): No usable stream formats were resolved.") " $detail" else ""}"
+                    .removePrefix("($tag):")
+                    .removePrefix("($tag)")
+                    .trim()
+                "${attempt.client} [$tag]${if (detail.isNotEmpty() && detail != "No usable stream formats were resolved.") ": $detail" else ""}"
             }
             return "All $endpoint clients failed: $distinctSummary"
         }

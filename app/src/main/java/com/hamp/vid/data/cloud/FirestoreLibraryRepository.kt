@@ -182,8 +182,7 @@ class FirestoreLibraryRepository(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.WRITE, docPath, auth)
-            Result.failure(e)
+            Result.failure(handleFirestoreErrorAsException(e, OperationType.WRITE, docPath, auth))
         }
     }
 
@@ -239,8 +238,7 @@ class FirestoreLibraryRepository(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.WRITE, docPath, auth)
-            Result.failure(e)
+            Result.failure(handleFirestoreErrorAsException(e, OperationType.WRITE, docPath, auth))
         }
     }
 
@@ -303,8 +301,7 @@ class FirestoreLibraryRepository(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.WRITE, docPath, auth)
-            Result.failure(e)
+            Result.failure(handleFirestoreErrorAsException(e, OperationType.WRITE, docPath, auth))
         }
     }
 
@@ -367,8 +364,7 @@ class FirestoreLibraryRepository(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.WRITE, docPath, auth)
-            Result.failure(e)
+            Result.failure(handleFirestoreErrorAsException(e, OperationType.WRITE, docPath, auth))
         }
     }
 
@@ -427,8 +423,7 @@ class FirestoreLibraryRepository(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.WRITE, docPath, auth)
-            Result.failure(e)
+            Result.failure(handleFirestoreErrorAsException(e, OperationType.WRITE, docPath, auth))
         }
     }
 
@@ -486,8 +481,7 @@ class FirestoreLibraryRepository(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.WRITE, docPath, auth)
-            Result.failure(e)
+            Result.failure(handleFirestoreErrorAsException(e, OperationType.WRITE, docPath, auth))
         }
     }
 
@@ -504,8 +498,7 @@ class FirestoreLibraryRepository(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.DELETE, docPath, auth)
-            Result.failure(e)
+            Result.failure(handleFirestoreErrorAsException(e, OperationType.DELETE, docPath, auth))
         }
     }
 
@@ -560,8 +553,7 @@ class FirestoreLibraryRepository(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.WRITE, docPath, auth)
-            Result.failure(e)
+            Result.failure(handleFirestoreErrorAsException(e, OperationType.WRITE, docPath, auth))
         }
     }
 
@@ -578,8 +570,7 @@ class FirestoreLibraryRepository(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.DELETE, docPath, auth)
-            Result.failure(e)
+            Result.failure(handleFirestoreErrorAsException(e, OperationType.DELETE, docPath, auth))
         }
     }
 
@@ -607,8 +598,7 @@ class FirestoreLibraryRepository(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.DELETE, currentPath, auth)
-            Result.failure(e)
+            Result.failure(handleFirestoreErrorAsException(e, OperationType.DELETE, currentPath, auth))
         }
     }
 
@@ -644,8 +634,7 @@ class FirestoreLibraryRepository(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.LIST, "users/$uid", auth)
-            return Result.failure(e)
+            return Result.failure(handleFirestoreErrorAsException(e, OperationType.LIST, "users/$uid", auth))
         }
 
         val nowMs = System.currentTimeMillis()
@@ -815,8 +804,7 @@ class FirestoreLibraryRepository(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                handleFirestoreError(e, OperationType.WRITE, "users/$uid", auth)
-                return Result.failure(e)
+                return Result.failure(handleFirestoreErrorAsException(e, OperationType.WRITE, "users/$uid", auth))
             }
         }
 
@@ -956,8 +944,7 @@ class FirestoreLibraryRepository(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.WRITE, docRef.path, auth)
-            Result.failure(e)
+            Result.failure(handleFirestoreErrorAsException(e, OperationType.WRITE, docRef.path, auth))
         }
     }
 

@@ -63,7 +63,6 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -255,13 +254,23 @@ fun LibraryScreen(
             }
         }
     }
+    val errorSnackbarController = com.hamp.vid.ui.components.rememberErrorSnackbarController(snackbarHostState)
     LaunchedEffect(state.snackbarMessage) {
         val msg = state.snackbarMessage
         if (msg != null) {
-            snackbarHostState.showSnackbar(msg)
+            if (com.hamp.vid.ui.components.looksLikeErrorMessage(msg)) {
+                val mapped = com.hamp.vid.data.AppErrorMapper.fromMessage(
+                    rawMessage = msg,
+                    context = com.hamp.vid.domain.ErrorContext.GENERIC
+                )
+                errorSnackbarController.show(mapped)
+            } else {
+                snackbarHostState.showSnackbar(msg)
+            }
             viewModel.clearSnackbar()
         }
     }
+    com.hamp.vid.ui.components.ErrorDetailsSheetHost(errorSnackbarController)
 
     val historyEntityById = remember(history) { history.associateBy { it.videoId } }
     val historyById = remember(history) {

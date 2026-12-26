@@ -194,9 +194,11 @@ internal fun SaveOfflineComposerSheet(
     }
 
     // Trigger lazy refresh if current candidates lack HD MP4 or only yielded a single option for the chosen mode.
+    // Do not auto-fire a second failing cascade on tab switch once an error is already shown.
     var requestedRefreshFor by remember(state.videoId) { mutableStateOf<Set<DownloadFormat>>(emptySet()) }
-    LaunchedEffect(selectedFormat, formatOptions.size, state.detailsLoading, state.offlineOnly) {
+    LaunchedEffect(selectedFormat, formatOptions.size, state.detailsLoading, state.offlineOnly, state.downloadSourcesError) {
         if (state.detailsLoading || state.offlineOnly) return@LaunchedEffect
+        if (!state.downloadSourcesError.isNullOrBlank()) return@LaunchedEffect
         val onlyLowRes = selectedFormat == DownloadFormat.MP4 &&
             formatOptions.isNotEmpty() &&
             formatOptions.all { (it.height ?: 0) <= 360 && !it.requiresMux }
@@ -1227,28 +1229,56 @@ private fun EmptyFormatState(
     errorMessage: String?,
     onRetry: () -> Unit
 ) {
-    Surface(
-        shape = RoundedCornerShape(12.dp),
-        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
-        modifier = Modifier.fillMaxWidth()
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(16.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(8.dp)
+    if (refreshing) {
+        Surface(
+            shape = RoundedCornerShape(12.dp),
+            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+            modifier = Modifier.fillMaxWidth()
         ) {
-            if (refreshing) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(16.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
                 CircularProgressIndicator(modifier = Modifier.size(22.dp), strokeWidth = 2.5.dp)
                 Text(
                     text = "Finding downloadable formats…",
                     style = MaterialTheme.typography.bodySmall,
                     color = HampVidSemantic.colors.foregroundMuted
                 )
-            } else {
+            }
+        }
+    } else if (!errorMessage.isNullOrBlank()) {
+        val mappedError = remember(errorMessage) {
+            com.hamp.vid.data.AppErrorMapper.fromMessage(
+                rawMessage = errorMessage,
+                context = com.hamp.vid.domain.ErrorContext.DOWNLOAD_FORMATS
+            )
+        }
+        com.hamp.vid.ui.components.FriendlyErrorCard(
+            error = mappedError,
+            compact = true,
+            onRetry = onRetry,
+            primaryActionLabel = "Refresh formats",
+            testTagPrefix = "composer_retry_formats"
+        )
+    } else {
+        Surface(
+            shape = RoundedCornerShape(12.dp),
+            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(16.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
                 Text(
-                    text = errorMessage ?: "No direct formats found for this video yet.",
+                    text = "No direct formats found for this video yet.",
                     style = MaterialTheme.typography.bodySmall,
                     color = HampVidSemantic.colors.foregroundMuted
                 )

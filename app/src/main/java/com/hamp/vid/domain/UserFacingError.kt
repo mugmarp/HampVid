@@ -81,7 +81,7 @@ data class UserFacingError(
 object AppErrorRedactor {
     private val BEARER_TOKEN_REGEX = Regex("""(?i)\b(bearer|token|access_token|id_token|refresh_token|authorization)\s*[:=]\s*["']?[\w\-.~+/=]+["']?""")
     private val RAW_BEARER_REGEX = Regex("""(?i)\bBearer\s+[\w\-.~+/=]{8,}""")
-    private val QUERY_SECRET_REGEX = Regex("""(?i)([?&](?:key|api_key|apikey|token|access_token|auth|signature|sig|po_token)=)[^&\s"'<>]+""")
+    private val QUERY_SECRET_REGEX = Regex("""(?i)([?&](?:key|api_key|apikey|token|access_token|auth|signature|sig|po_token|uid|user_id)=)[^&\s"'<>]+""")
     private val EMAIL_REGEX = Regex("""\b[A-Za-z0-9._%+\-]+@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}\b""")
     private val JSON_SENSITIVE_FIELD_REGEX = Regex("""(?i)("(?:userId|uid|email|idToken|accessToken|refreshToken)"\s*:\s*")[^"]*(")""")
     private val USERS_PATH_UID_REGEX = Regex("""(\busers/)[^/"'\s,}]+""")
