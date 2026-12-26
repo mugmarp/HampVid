@@ -293,6 +293,13 @@ class LibraryViewModel(
     fun removeVideoFromPlaylist(playlistId: String, videoId: String) {
         viewModelScope.launch {
             youTubeSyncRepository.removeVideoFromPlaylistWithSync(playlistId, videoId)
+                .onSuccess {
+                    if (playlistId == com.hamp.vid.data.db.PlaylistModel.LIKED_VIDEOS_LOCAL_ID &&
+                        libraryRepository.isVideoLiked(videoId)
+                    ) {
+                        libraryRepository.toggleLike(videoId, null, currentlyLiked = true)
+                    }
+                }
                 .onFailure { err ->
                     _uiState.update { it.copy(snackbarMessage = err.message ?: "Could not remove video from playlist.") }
                 }

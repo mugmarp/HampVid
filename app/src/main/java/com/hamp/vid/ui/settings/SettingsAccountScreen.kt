@@ -53,6 +53,7 @@ fun SettingsAccountScreen(
     modifier: Modifier = Modifier
 ) {
     val authState by viewModel.authState.collectAsStateWithLifecycle()
+    val pendingMutationCount by viewModel.pendingMutationCount.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val activity = remember(context) { context.findActivity() }
     val authLauncher = rememberLauncherForActivityResult(
@@ -161,17 +162,48 @@ fun SettingsAccountScreen(
                 )
             }
         }
+        if (pendingMutationCount > 0) {
+            item(key = "pending_sync_queue") {
+                val pendingLabel = if (pendingMutationCount == 1) {
+                    "1 change waiting to sync"
+                } else {
+                    "$pendingMutationCount changes waiting to sync"
+                }
+                SettingsSection {
+                    SettingsRow(
+                        icon = Icons.Outlined.Sync,
+                        label = pendingLabel,
+                        detail = if (authState.hasYouTubeScope) {
+                            "Tap Sync now to send your queued YouTube updates."
+                        } else {
+                            "Reconnect YouTube access to finish sending queued updates."
+                        },
+                        onClick = if (authState.hasYouTubeScope && !authState.isSyncing) {
+                            { viewModel.syncNow() }
+                        } else null,
+                        showProgress = authState.isSyncing,
+                        testTag = "settings_pending_sync_row"
+                    )
+                }
+            }
+        }
         authState.statusMessage?.let { msg ->
             item(key = "account_status") {
+                val isWarningStatus = msg.contains("couldn't", ignoreCase = true) ||
+                    msg.contains("couldn’t", ignoreCase = true) ||
+                    msg.contains("will retry", ignoreCase = true) ||
+                    msg.contains("warning", ignoreCase = true) ||
+                    msg.contains("reconnect", ignoreCase = true) ||
+                    msg.contains("cleared", ignoreCase = true)
                 val isNeutralStatus = msg.contains("cancelled", ignoreCase = true) ||
                     msg.contains("signed out", ignoreCase = true)
                 Text(
                     text = msg,
                     style = MaterialTheme.typography.bodySmall,
-                    color = if (isNeutralStatus) {
-                        MaterialTheme.colorScheme.onSurfaceVariant
-                    } else {
-                        HampVidSemantic.colors.success
+                    color = when {
+                        isWarningStatus -> MaterialTheme.colorScheme.primary
+                        isNeutralStatus -> MaterialTheme.colorScheme.onSurfaceVariant
+                        else -> HampVidSemantic.colors.success
                     },
                     modifier = Modifier.padding(horizontal = 4.dp)
                 )

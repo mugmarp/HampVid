@@ -631,6 +631,10 @@ class LibraryRepository(
         }
     }
 
+    suspend fun replaceRemoteSubscriptionsLocal(subs: List<SubscriptionEntity>) {
+        dao.replaceRemoteSubscriptions(subs)
+    }
+
     suspend fun replaceRemotePlaylists(
         playlists: List<PlaylistEntity>,
         items: List<PlaylistItemEntity>,
@@ -659,6 +663,136 @@ class LibraryRepository(
         }
     }
 
+    suspend fun replaceRemotePlaylistsLocal(
+        playlists: List<PlaylistEntity>,
+        items: List<PlaylistItemEntity>,
+        catalog: List<VideoCatalogEntity>
+    ) {
+        dao.replaceRemotePlaylists(playlists, items, catalog)
+    }
+
+    suspend fun applyPendingMutationLocally(mutation: PendingSyncMutationEntity) {
+        when (mutation.type) {
+            PendingSyncMutationEntity.TYPE_SUBSCRIBE -> {
+                dao.upsertSubscription(
+                    SubscriptionEntity(
+                        channelId = mutation.targetId,
+                        name = mutation.title.ifBlank { mutation.targetId },
+                        thumbnail = mutation.thumbnail,
+                        subscribedAt = mutation.createdAt,
+                        source = PlaylistEntity.SOURCE_LOCAL,
+                        remoteSubscriptionId = null,
+                        isLocal = true,
+                        isRemote = false
+                    )
+                )
+            }
+            PendingSyncMutationEntity.TYPE_UNSUBSCRIBE -> {
+                dao.deleteSubscription(mutation.targetId)
+            }
+            PendingSyncMutationEntity.TYPE_ADD_PLAYLIST_ITEM -> {
+                val localPlId = mutation.payload.ifBlank {
+                    mutation.secondaryId?.takeIf { it.isNotBlank() }?.let { "yt-$it" }.orEmpty()
+                }
+                if (localPlId.isNotBlank() && dao.getPlaylistById(localPlId) != null) {
+                    if (mutation.title.isNotBlank()) {
+                        dao.upsertVideoCatalog(
+                            VideoCatalogEntity(
+                                videoId = mutation.targetId,
+                                title = mutation.title,
+                                channel = mutation.channel,
+                                thumbnail = mutation.thumbnail,
+                                updatedAt = mutation.createdAt
+                            )
+                        )
+                    }
+                    if (dao.getPlaylistItem(localPlId, mutation.targetId) == null) {
+                        dao.addVideoToPlaylist(
+                            PlaylistItemEntity(
+                                playlistId = localPlId,
+                                videoId = mutation.targetId,
+                                position = mutation.createdAt,
+                                remoteItemId = null
+                            )
+                        )
+                    }
+                }
+            }
+            PendingSyncMutationEntity.TYPE_REMOVE_PLAYLIST_ITEM -> {
+                val localPlId = mutation.secondaryId?.takeIf { it.isNotBlank() }?.let { "yt-$it" }.orEmpty()
+                if (localPlId.isNotBlank()) {
+                    dao.removeVideoFromPlaylist(localPlId, mutation.targetId)
+                }
+            }
+        }
+    }
+
+    suspend fun mirrorRemoteStateToCloud(
+        subs: List<SubscriptionEntity>,
+        playlists: List<PlaylistEntity>,
+        items: List<PlaylistItemEntity>,
+        newlyLiked: List<LikedVideoEntity>,
+        removedLikedIds: Set<String>
+    ): String? {
+        if (cloudSync == null || !isCloudSyncActive()) return null
+        return try {
+            var hadFailure = false
+            for (chunk in subs.chunked(25)) {
+                if (!isCloudSyncActive()) return null
+                for (sub in chunk) {
+                    if (cloudSync.upsertSubscription(sub).isFailure) hadFailure = true
+                }
+                kotlinx.coroutines.yield()
+            }
+            val grouped = items.groupBy { it.playlistId }
+            for (chunk in playlists.chunked(15)) {
+                if (!isCloudSyncActive()) return null
+                for (pl in chunk) {
+                    val result = cloudSync.upsertPlaylist(
+                        PlaylistModel(
+                            id = pl.id,
+                            name = pl.name,
+                            isPrivate = pl.isPrivate,
+                            createdAt = pl.createdAt,
+                            videoIds = grouped[pl.id]?.map { it.videoId }.orEmpty(),
+                            source = pl.source,
+                            remoteId = pl.remoteId,
+                            syncedAt = pl.syncedAt
+                        )
+                    )
+                    if (result.isFailure) hadFailure = true
+                }
+                kotlinx.coroutines.yield()
+            }
+            for (chunk in newlyLiked.chunked(25)) {
+                if (!isCloudSyncActive()) return null
+                for (item in chunk) {
+                    val result = cloudSync.setVideoLiked(
+                        videoId = item.videoId,
+                        title = item.title,
+                        channel = item.channel,
+                        thumbnail = item.thumbnail,
+                        liked = true,
+                        likedAtMs = item.likedAt
+                    )
+                    if (result.isFailure) hadFailure = true
+                }
+                kotlinx.coroutines.yield()
+            }
+            for (removedId in removedLikedIds) {
+                if (!isCloudSyncActive()) return null
+                if (cloudSync.setVideoLiked(removedId, "", "", "", liked = false, likedAtMs = System.currentTimeMillis()).isFailure) {
+                    hadFailure = true
+                }
+            }
+            if (hadFailure) "Cloud Backup couldn't mirror every item right now." else null
+        } catch (ce: kotlinx.coroutines.CancellationException) {
+            throw ce
+        } catch (_: Exception) {
+            "Cloud Backup couldn't mirror every item right now."
+        }
+    }
+
     val pendingMutationCount: Flow<Int> = dao.observePendingMutationCount()
 
     suspend fun getPendingMutations(): List<PendingSyncMutationEntity> =
@@ -672,15 +806,23 @@ class LibraryRepository(
         dao.deletePendingMutation(key)
     }
 
+    suspend fun mergeLikedVideosFromYouTubeLocal(
+        items: List<LikedVideoEntity>,
+        skipVideoIds: Set<String> = emptySet(),
+        removedRemoteIds: Set<String> = emptySet()
+    ): Pair<List<LikedVideoEntity>, Set<String>> {
+        val filtered = if (skipVideoIds.isEmpty()) items else items.filter { it.videoId !in skipVideoIds }
+        val filteredRemoved = if (skipVideoIds.isEmpty()) removedRemoteIds else removedRemoteIds - skipVideoIds
+        if (filtered.isEmpty() && filteredRemoved.isEmpty()) return emptyList<LikedVideoEntity>() to emptySet()
+        val newlyAdded = dao.mergeLikedVideosFromYouTube(filtered, filteredRemoved)
+        return newlyAdded to filteredRemoved
+    }
+
     suspend fun mergeLikedVideosFromYouTube(
         items: List<LikedVideoEntity>,
         skipVideoIds: Set<String> = emptySet()
     ): Int {
-        val filtered = if (skipVideoIds.isEmpty()) items else items.filter { it.videoId !in skipVideoIds }
-        if (filtered.isEmpty()) return 0
-        val beforeIds = dao.getLikesOnce().mapTo(HashSet()) { it.videoId }
-        dao.mergeLikedVideosFromYouTube(filtered)
-        val newlyAdded = filtered.filter { it.videoId !in beforeIds }
+        val (newlyAdded, _) = mergeLikedVideosFromYouTubeLocal(items, skipVideoIds)
         if (newlyAdded.isNotEmpty() && cloudSync != null && isCloudSyncActive()) {
             for (chunk in newlyAdded.chunked(25)) {
                 for (item in chunk) {
@@ -696,7 +838,7 @@ class LibraryRepository(
                 kotlinx.coroutines.yield()
             }
         }
-        return filtered.size
+        return items.count { it.videoId !in skipVideoIds }
     }
 
     suspend fun mirrorLikedPlaylistItemLocally(
@@ -704,7 +846,7 @@ class LibraryRepository(
         meta: LocalVideoMetadata?,
         liked: Boolean
     ) {
-        val likedPlaylistId = "yt-LL"
+        val likedPlaylistId = PlaylistModel.LIKED_VIDEOS_LOCAL_ID
         if (liked) {
             val now = System.currentTimeMillis()
             if (dao.getPlaylistById(likedPlaylistId) == null) {

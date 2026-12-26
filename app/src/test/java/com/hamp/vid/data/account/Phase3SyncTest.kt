@@ -242,4 +242,120 @@ class Phase3SyncTest {
             db.close()
         }
     }
+
+    @Test
+    fun `audit fixes preserve local dislikes, reconcile remote unlikes, protect yt-LL, and retain queued edits on transient or 403 failures`() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val db = Room.inMemoryDatabaseBuilder(context, HampVidDatabase::class.java)
+            .allowMainThreadQueries()
+            .build()
+        try {
+            val repo = LibraryRepository(db.hampVidDao())
+            val authManager = GoogleAuthManager(context, YouTubeAccountApi(OkHttpClient()))
+            authManager.setSessionForTesting("tok-audit-fixes")
+
+            // Seed a real local dislike for vDisliked, plus a local-only like for vLocalOnly
+            repo.setDisliked("vDisliked", disliked = true)
+            repo.toggleLike("vLocalOnly", LocalVideoMetadata("Local Like", "Ch", ""), currentlyLiked = false)
+
+            var returnLiked = listOf("vDisliked", "vRemoteLiked")
+            var rateCalls = 0
+            var playlistItemInsertCalls = 0
+            var failReplayWith403 = false
+            var failReplayWithIO = false
+
+            val http = FakeHttpClient { req ->
+                val path = req.url.encodedPath
+                when {
+                    path.endsWith("/videos/rate") -> {
+                        if (failReplayWithIO) throw IOException("offline")
+                        if (failReplayWith403) {
+                            return@FakeHttpClient jsonResponse(
+                                req,
+                                403,
+                                """{"error":{"code":403,"message":"Forbidden","errors":[{"reason":"insufficientPermissions"}]}}"""
+                            )
+                        }
+                        rateCalls++
+                        jsonResponse(req, 204, "")
+                    }
+                    path.endsWith("/subscriptions") && req.method == "POST" -> {
+                        if (failReplayWithIO) throw IOException("offline")
+                        jsonResponse(req, 200, """{"id":"sub1","snippet":{"title":"Queued Sub","resourceId":{"channelId":"UCqueued1234567"}}}""")
+                    }
+                    path.endsWith("/subscriptions") -> jsonResponse(req, 200, """{"items":[]}""")
+                    path.endsWith("/playlists") -> jsonResponse(
+                        req,
+                        200,
+                        """{"items":[{"id":"PLcustom1","snippet":{"title":"My Custom"},"status":{"privacyStatus":"private"},"contentDetails":{"itemCount":0}}]}"""
+                    )
+                    path.endsWith("/playlistItems") && req.method == "POST" -> {
+                        playlistItemInsertCalls++
+                        if (failReplayWithIO) throw IOException("offline")
+                        jsonResponse(req, 200, """{"id":"piNew"}""")
+                    }
+                    path.endsWith("/playlistItems") -> {
+                        val plId = req.url.queryParameter("playlistId")
+                        if (plId == "LL") {
+                            val jsonItems = returnLiked.mapIndexed { i, id ->
+                                """{"id":"li$i","snippet":{"position":$i,"title":"Video $id","videoOwnerChannelTitle":"Ch","resourceId":{"videoId":"$id"}}}"""
+                            }.joinToString(",")
+                            jsonResponse(req, 200, """{"items":[$jsonItems]}""")
+                        } else {
+                            jsonResponse(req, 200, """{"items":[]}""")
+                        }
+                    }
+                    else -> jsonResponse(req, 200, """{}""")
+                }
+            }
+            val syncRepo = YouTubeSyncRepository(authManager, YouTubeAccountApi(http), repo)
+
+            // 1. Initial sync: local dislike MUST NOT be clobbered by YouTube LL synthetic timestamp
+            syncRepo.syncAll().getOrThrow()
+            assertTrue(repo.isVideoDisliked("vDisliked"))
+            assertFalse(repo.isVideoLiked("vDisliked"))
+            assertTrue(repo.isVideoLiked("vRemoteLiked"))
+            assertTrue(repo.isVideoLiked("vLocalOnly"))
+
+            // 2. Remote unlike removes vRemoteLiked from local likes, while keeping vLocalOnly
+            returnLiked = listOf("vDisliked")
+            syncRepo.syncAll().getOrThrow()
+            assertFalse(repo.isVideoLiked("vRemoteLiked"))
+            assertTrue(repo.isVideoLiked("vLocalOnly"))
+
+            // 3. yt-LL guards: edit/delete rejected; add routes to videos.rate instead of playlistItems.insert
+            assertTrue(syncRepo.deletePlaylistWithSync("yt-LL").isFailure)
+            assertTrue(syncRepo.updatePlaylistWithSync("yt-LL", "Renamed", true).isFailure)
+            syncRepo.addVideoToPlaylistWithSync("yt-LL", "vViaRate", LocalVideoMetadata("T", "C", "")).getOrThrow()
+            assertEquals(1, rateCalls)
+            assertEquals(0, playlistItemInsertCalls)
+
+            // 4. Transient replay failure keeps pending playlist item & subscription in local state after syncAll
+            failReplayWithIO = true
+            syncRepo.addVideoToPlaylistWithSync("yt-PLcustom1", "vOfflinePl", LocalVideoMetadata("Off", "C", "")).getOrThrow()
+            syncRepo.toggleSubscriptionWithSync("UCqueued1234567", "Queued Sub", "", false).getOrThrow()
+            assertEquals(2, repo.getPendingMutations().size)
+            syncRepo.syncAll().getOrThrow()
+            assertTrue(repo.playlists.first().any { it.id == "yt-PLcustom1" && "vOfflinePl" in it.videoIds })
+            assertTrue(repo.subscriptions.first().any { it.channelId == "UCqueued1234567" })
+
+            // 5. 403 permission error retains queued rating instead of deleting it
+            failReplayWithIO = false
+            failReplayWith403 = true
+            repo.enqueuePendingMutation(
+                PendingSyncMutationEntity(
+                    key = "rate:vKeep403",
+                    type = PendingSyncMutationEntity.TYPE_RATE_VIDEO,
+                    targetId = "vKeep403",
+                    payload = "like"
+                )
+            )
+            syncRepo.syncAll().getOrThrow()
+            assertTrue(repo.getPendingMutations().any { it.key == "rate:vKeep403" })
+            assertTrue(authManager.state.value.statusMessage.orEmpty().contains("sent 2 queued changes"))
+        } finally {
+            db.close()
+        }
+    }
 }
+

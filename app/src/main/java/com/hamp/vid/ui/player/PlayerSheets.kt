@@ -602,7 +602,8 @@ internal fun PlayerModalSheets(
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 SheetHeader("Add to playlist", onDismissPlaylistSheet)
-                if (playlists.isEmpty()) {
+                val editablePlaylists = playlists.filterNot { it.isLikedVideosSystemPlaylist }
+                if (editablePlaylists.isEmpty()) {
                     Text(
                         text = "Create a playlist in Library to organize this video.",
                         style = MaterialTheme.typography.bodyMedium,
@@ -620,7 +621,7 @@ internal fun PlayerModalSheets(
                         Text("Open playlists")
                     }
                 } else {
-                    playlists.forEach { playlist ->
+                    editablePlaylists.forEach { playlist ->
                         val added = state.videoId in playlist.videoIds
                         Row(
                             modifier = Modifier

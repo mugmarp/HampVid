@@ -322,28 +322,33 @@ interface HampVidDao {
     suspend fun clearPendingMutations()
 
     @Transaction
-    suspend fun mergeLikedVideosFromYouTube(items: List<LikedVideoEntity>) {
-        if (items.isEmpty()) return
-        val existingLikes = getLikesOnce().associateBy { it.videoId }
-        val existingDislikes = getDislikesOnce().associateBy { it.videoId }
-        for (item in items) {
-            if (item.videoId.isBlank()) continue
-            val existingDislike = existingDislikes[item.videoId]
-            if (existingDislike != null && existingDislike.dislikedAt >= item.likedAt) {
-                continue
-            }
-            if (existingDislike != null) {
-                deleteDislike(item.videoId)
-            }
-            val existing = existingLikes[item.videoId]
-            if (existing == null || (existing.title.isBlank() && item.title.isNotBlank())) {
-                upsertLike(
-                    item.copy(
-                        likedAt = existing?.likedAt ?: item.likedAt
-                    )
-                )
+    suspend fun mergeLikedVideosFromYouTube(
+        items: List<LikedVideoEntity>,
+        removedRemoteIds: Set<String> = emptySet()
+    ): List<LikedVideoEntity> {
+        val newlyAdded = mutableListOf<LikedVideoEntity>()
+        if (items.isNotEmpty()) {
+            val existingLikes = getLikesOnce().associateBy { it.videoId }
+            val existingDislikes = getDislikesOnce().mapTo(HashSet()) { it.videoId }
+            for (item in items) {
+                if (item.videoId.isBlank()) continue
+                // Never clobber an explicit local dislike with a synthetic sync timestamp.
+                if (item.videoId in existingDislikes) continue
+                val existing = existingLikes[item.videoId]
+                if (existing == null) {
+                    upsertLike(item)
+                    newlyAdded.add(item)
+                } else if (existing.title.isBlank() && item.title.isNotBlank()) {
+                    upsertLike(item.copy(likedAt = existing.likedAt))
+                }
             }
         }
+        for (removedId in removedRemoteIds) {
+            if (removedId.isNotBlank()) {
+                deleteLike(removedId)
+            }
+        }
+        return newlyAdded
     }
 
     @Transaction

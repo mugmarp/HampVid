@@ -68,6 +68,11 @@ class ProfileSettingsViewModel(
 ) : ViewModel() {
 
     val authState: StateFlow<GoogleAuthState> = youTubeSyncRepository.authManager.state
+    val pendingMutationCount: StateFlow<Int> = libraryRepository.pendingMutationCount.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5_000L),
+        initialValue = 0
+    )
     val autoplayNextEnabled: StateFlow<Boolean> = playbackPreferences.autoplayNext
     val backgroundPlaybackEnabled: StateFlow<Boolean> = playbackPreferences.backgroundPlayback
     val autoEnterPipEnabled: StateFlow<Boolean> = playbackPreferences.autoEnterPip

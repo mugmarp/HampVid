@@ -132,6 +132,13 @@ data class PlaylistModel(
 ) {
     val isSyncedWithYouTube: Boolean
         get() = source == PlaylistEntity.SOURCE_YOUTUBE && !remoteId.isNullOrBlank()
+
+    val isLikedVideosSystemPlaylist: Boolean
+        get() = id == LIKED_VIDEOS_LOCAL_ID || remoteId == "LL"
+
+    companion object {
+        const val LIKED_VIDEOS_LOCAL_ID = "yt-LL"
+    }
 }
 
 @Entity(tableName = "pending_sync_mutations")

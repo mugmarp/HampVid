@@ -79,6 +79,7 @@ class YouTubeSyncRepository(
             val syncWarnings = replayWarnings.toMutableList()
             val activeSyncToken = activeTokenOrNull() ?: token
 
+            var likedFetchSucceeded = false
             val (remoteSubs, remotePlaylists, fetchedLikedItems) = executeWithAuthRetry(
                 initialToken = activeSyncToken,
                 startGen = startGen,
@@ -87,12 +88,15 @@ class YouTubeSyncRepository(
                 val subs = api.fetchSubscriptions(activeToken)
                 val playlists = api.fetchPlaylistsWithItems(activeToken).toMutableList()
                 val likedItems = try {
-                    api.fetchLikedVideos(activeToken)
+                    val fetched = api.fetchLikedVideos(activeToken)
+                    likedFetchSucceeded = true
+                    fetched
                 } catch (ce: CancellationException) {
                     throw ce
                 } catch (expired: YouTubeAuthExpiredException) {
                     throw expired
                 } catch (err: Exception) {
+                    likedFetchSucceeded = false
                     val reason = (err as? YouTubeApiException)?.reason
                     syncWarnings.add(
                         if (!reason.isNullOrBlank()) {
@@ -175,32 +179,67 @@ class YouTubeSyncRepository(
                 )
             }
 
+            var newlyLikedToMirror: List<LikedVideoEntity> = emptyList()
+            var removedLikedToMirror: Set<String> = emptySet()
+
             val committed = dbCommitMutex.withLock {
                 if (expectedGen != null && expectedGen != authManager.currentSessionGeneration()) {
                     false
                 } else {
-                    val stillPendingRateIds = libraryRepository.getPendingMutations()
+                    val previousRemoteLikedIds = libraryRepository
+                        .getPlaylistItems(com.hamp.vid.data.db.PlaylistModel.LIKED_VIDEOS_LOCAL_ID)
+                        .mapTo(HashSet()) { it.videoId }
+                    val remainingPending = libraryRepository.getPendingMutations()
+                    val stillPendingRateIds = remainingPending
                         .asSequence()
                         .filter { it.type == PendingSyncMutationEntity.TYPE_RATE_VIDEO }
                         .map { it.targetId }
                         .toSet()
-                    libraryRepository.replaceRemoteSubscriptions(subEntities)
-                    libraryRepository.replaceRemotePlaylists(
+
+                    libraryRepository.replaceRemoteSubscriptionsLocal(subEntities)
+                    libraryRepository.replaceRemotePlaylistsLocal(
                         playlists = plEntities,
                         items = plItemEntities,
                         catalog = catalogEntries.values.toList()
                     )
-                    if (likedVideoEntities.isNotEmpty()) {
-                        libraryRepository.mergeLikedVideosFromYouTube(
+                    // Re-apply still-pending non-rating mutations so transient replay failures never wipe local state.
+                    remainingPending
+                        .filter { it.type != PendingSyncMutationEntity.TYPE_RATE_VIDEO }
+                        .forEach { libraryRepository.applyPendingMutationLocally(it) }
+
+                    val currentRemoteLikedIds = fetchedLikedItems.mapTo(HashSet()) { it.videoId }
+                    // Only remove remote unlikes if the full LL list was returned (below the 10-page / 500-item cap).
+                    val removedRemoteLikedIds = if (likedFetchSucceeded && fetchedLikedItems.size < LIKED_VIDEOS_PAGE_CAP_ITEMS) {
+                        previousRemoteLikedIds - currentRemoteLikedIds
+                    } else {
+                        emptySet()
+                    }
+                    if (likedVideoEntities.isNotEmpty() || removedRemoteLikedIds.isNotEmpty()) {
+                        val (added, removed) = libraryRepository.mergeLikedVideosFromYouTubeLocal(
                             items = likedVideoEntities,
-                            skipVideoIds = stillPendingRateIds
+                            skipVideoIds = stillPendingRateIds,
+                            removedRemoteIds = removedRemoteLikedIds
                         )
+                        newlyLikedToMirror = added
+                        removedLikedToMirror = removed
                     }
                     true
                 }
             }
             if (!committed) {
                 return Result.failure(IllegalStateException("Signed out while sync was in progress."))
+            }
+
+            // Mirror to Firestore outside dbCommitMutex so sign-out and other commits are never blocked.
+            val mirrorWarning = libraryRepository.mirrorRemoteStateToCloud(
+                subs = subEntities,
+                playlists = plEntities,
+                items = plItemEntities,
+                newlyLiked = newlyLikedToMirror,
+                removedLikedIds = removedLikedToMirror
+            )
+            if (mirrorWarning != null) {
+                syncWarnings.add(mirrorWarning)
             }
 
             val summary = SyncSummary(
@@ -214,7 +253,8 @@ class YouTubeSyncRepository(
             val statusMsg = buildString {
                 append("Synced ${summary.subscriptionCount} subscriptions & ${summary.playlistCount} playlists")
                 if (summary.replayedMutationCount > 0) {
-                    append(" · sent ${summary.replayedMutationCount} queued change(s)")
+                    val label = if (summary.replayedMutationCount == 1) "queued change" else "queued changes"
+                    append(" · sent ${summary.replayedMutationCount} $label")
                 }
                 if (summary.warnings.isNotEmpty()) {
                     append(" · ${summary.warnings.first()}")
@@ -344,12 +384,20 @@ class YouTubeSyncRepository(
                 throw expired
             } catch (err: Exception) {
                 val nextAttempts = mutation.attempts + 1
-                if (isTransientSyncError(err) && nextAttempts < MAX_MUTATION_ATTEMPTS) {
-                    libraryRepository.enqueuePendingMutation(mutation.copy(attempts = nextAttempts))
-                    warnings.add("Some queued changes will retry on the next sync.")
-                } else {
-                    libraryRepository.deletePendingMutation(mutation.key)
-                    warnings.add("A queued YouTube change couldn't be applied and was cleared.")
+                val isPermissionError = err is YouTubeApiException && err.code == 403
+                when {
+                    isPermissionError -> {
+                        // Keep queued so the user can reconnect/grant scope without losing local edits.
+                        warnings.add("Reconnect YouTube access to finish sending queued changes.")
+                    }
+                    isTransientSyncError(err) && nextAttempts < MAX_MUTATION_ATTEMPTS -> {
+                        libraryRepository.enqueuePendingMutation(mutation.copy(attempts = nextAttempts))
+                        warnings.add("Some queued changes will retry on the next sync.")
+                    }
+                    else -> {
+                        libraryRepository.deletePendingMutation(mutation.key)
+                        warnings.add("A queued YouTube change couldn't be applied and was cleared.")
+                    }
                 }
             }
         }
@@ -383,9 +431,18 @@ class YouTubeSyncRepository(
         if (currentlySubscribed) {
             if (token.isNullOrBlank()) {
                 if (authManager.state.value.isSignedIn && existingSub?.isRemote == true) {
-                    return Result.failure(
-                        IllegalStateException("Authorize YouTube sync to unsubscribe from a synced channel.")
+                    libraryRepository.enqueuePendingMutation(
+                        PendingSyncMutationEntity(
+                            key = "sub:${existingSub.channelId}",
+                            type = PendingSyncMutationEntity.TYPE_UNSUBSCRIBE,
+                            targetId = existingSub.channelId,
+                            secondaryId = existingSub.remoteSubscriptionId,
+                            title = name,
+                            thumbnail = thumbnail
+                        )
                     )
+                    removeSubscriptionRows(canonicalOrRaw, rawTrimmed, existingSub.channelId)
+                    return Result.success("Unsubscribed locally · queued to sync")
                 }
                 removeSubscriptionRows(canonicalOrRaw, rawTrimmed, existingSub?.channelId)
                 return Result.success("Unsubscribed locally")
@@ -712,6 +769,11 @@ class YouTubeSyncRepository(
         val startGen = authManager.currentSessionGeneration()
         val playlist = libraryRepository.getPlaylist(playlistId)
         val remoteId = playlist?.remoteId
+        if (playlistId == com.hamp.vid.data.db.PlaylistModel.LIKED_VIDEOS_LOCAL_ID ||
+            remoteId == YouTubeAccountApi.LIKED_VIDEOS_PLAYLIST_ID
+        ) {
+            return Result.failure(IllegalArgumentException("Liked Videos is managed by YouTube and can't be deleted here."))
+        }
         val token = activeTokenOrNull()
 
         if (remoteId != null && !token.isNullOrBlank()) {
@@ -754,6 +816,11 @@ class YouTubeSyncRepository(
         val playlist = libraryRepository.getPlaylist(playlistId)
             ?: return Result.failure(IllegalStateException("Playlist no longer exists."))
         val remoteId = playlist.remoteId
+        if (playlistId == com.hamp.vid.data.db.PlaylistModel.LIKED_VIDEOS_LOCAL_ID ||
+            remoteId == YouTubeAccountApi.LIKED_VIDEOS_PLAYLIST_ID
+        ) {
+            return Result.failure(IllegalArgumentException("Liked Videos is managed by YouTube and can't be edited here."))
+        }
         val token = activeTokenOrNull()
 
         val syncedAt = if (remoteId != null && !token.isNullOrBlank()) {
@@ -849,7 +916,31 @@ class YouTubeSyncRepository(
                 expired = true,
                 expectedGeneration = startGen
             )
-            Result.failure(expired)
+            if (authManager.state.value.isSignedIn && startGen == authManager.currentSessionGeneration()) {
+                libraryRepository.enqueuePendingMutation(
+                    PendingSyncMutationEntity(
+                        key = "rate:$videoId",
+                        type = PendingSyncMutationEntity.TYPE_RATE_VIDEO,
+                        targetId = videoId,
+                        payload = normalized,
+                        title = meta?.title.orEmpty(),
+                        channel = meta?.channel.orEmpty(),
+                        thumbnail = meta?.thumbnail.orEmpty()
+                    )
+                )
+                if (normalized == "like" || normalized == "none") {
+                    libraryRepository.mirrorLikedPlaylistItemLocally(videoId, meta, liked = normalized == "like")
+                }
+                Result.success(
+                    when (normalized) {
+                        "like" -> "Liked locally · reconnect to sync"
+                        "dislike" -> "Disliked locally · reconnect to sync"
+                        else -> "Rating removed locally · reconnect to sync"
+                    }
+                )
+            } else {
+                Result.failure(expired)
+            }
         } catch (err: Exception) {
             if (isTransientSyncError(err) && startGen == authManager.currentSessionGeneration()) {
                 libraryRepository.enqueuePendingMutation(
@@ -887,12 +978,31 @@ class YouTubeSyncRepository(
         val startGen = authManager.currentSessionGeneration()
         val playlist = libraryRepository.getPlaylist(playlistId)
         val remoteId = playlist?.remoteId
+        if (playlistId == com.hamp.vid.data.db.PlaylistModel.LIKED_VIDEOS_LOCAL_ID ||
+            remoteId == YouTubeAccountApi.LIKED_VIDEOS_PLAYLIST_ID
+        ) {
+            return rateVideoWithSync(videoId, "like", meta = meta)
+        }
         val token = activeTokenOrNull()
         var remoteItemId: String? = null
         var remoteSynced = false
         var queuedOffline = false
 
-        if (remoteId != null && !token.isNullOrBlank()) {
+        if (remoteId != null && token.isNullOrBlank() && authManager.state.value.isSignedIn) {
+            libraryRepository.enqueuePendingMutation(
+                PendingSyncMutationEntity(
+                    key = "pl:$remoteId:$videoId",
+                    type = PendingSyncMutationEntity.TYPE_ADD_PLAYLIST_ITEM,
+                    targetId = videoId,
+                    secondaryId = remoteId,
+                    payload = playlistId,
+                    title = meta?.title.orEmpty(),
+                    channel = meta?.channel.orEmpty(),
+                    thumbnail = meta?.thumbnail.orEmpty()
+                )
+            )
+            queuedOffline = true
+        } else if (remoteId != null && !token.isNullOrBlank()) {
             try {
                 val added = executeWithAuthRetry(token, startGen) { activeToken ->
                     api.addVideoToPlaylist(activeToken, remoteId, videoId)
@@ -953,11 +1063,27 @@ class YouTubeSyncRepository(
         val playlist = libraryRepository.getPlaylist(playlistId)
         val item = libraryRepository.getPlaylistItem(playlistId, videoId)
         val remoteId = playlist?.remoteId
+        if (playlistId == com.hamp.vid.data.db.PlaylistModel.LIKED_VIDEOS_LOCAL_ID ||
+            remoteId == YouTubeAccountApi.LIKED_VIDEOS_PLAYLIST_ID
+        ) {
+            return rateVideoWithSync(videoId, "none")
+        }
         val token = activeTokenOrNull()
         var remoteSynced = false
         var queuedOffline = false
 
-        if (remoteId != null && !token.isNullOrBlank()) {
+        if (remoteId != null && token.isNullOrBlank() && authManager.state.value.isSignedIn) {
+            libraryRepository.enqueuePendingMutation(
+                PendingSyncMutationEntity(
+                    key = "pl:$remoteId:$videoId",
+                    type = PendingSyncMutationEntity.TYPE_REMOVE_PLAYLIST_ITEM,
+                    targetId = videoId,
+                    secondaryId = remoteId,
+                    payload = item?.remoteItemId.orEmpty()
+                )
+            )
+            queuedOffline = true
+        } else if (remoteId != null && !token.isNullOrBlank()) {
             try {
                 executeWithAuthRetry(token, startGen) { activeToken ->
                     api.removeVideoFromPlaylist(
@@ -1041,5 +1167,6 @@ class YouTubeSyncRepository(
 
     companion object {
         private const val MAX_MUTATION_ATTEMPTS = 5
+        private const val LIKED_VIDEOS_PAGE_CAP_ITEMS = 500
     }
 }
