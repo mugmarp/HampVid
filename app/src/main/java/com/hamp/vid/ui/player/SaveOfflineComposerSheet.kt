@@ -193,14 +193,14 @@ internal fun SaveOfflineComposerSheet(
         }
     }
 
-    // Trigger lazy refresh if current player candidates lack HD MP4 or any options for the chosen mode.
+    // Trigger lazy refresh if current candidates lack HD MP4 or only yielded a single option for the chosen mode.
     var requestedRefreshFor by remember(state.videoId) { mutableStateOf<Set<DownloadFormat>>(emptySet()) }
     LaunchedEffect(selectedFormat, formatOptions.size, state.detailsLoading, state.offlineOnly) {
         if (state.detailsLoading || state.offlineOnly) return@LaunchedEffect
         val onlyLowRes = selectedFormat == DownloadFormat.MP4 &&
             formatOptions.isNotEmpty() &&
             formatOptions.all { (it.height ?: 0) <= 360 && !it.requiresMux }
-        val needsRefresh = formatOptions.isEmpty() || onlyLowRes
+        val needsRefresh = formatOptions.isEmpty() || onlyLowRes || formatOptions.size <= 1
         if (needsRefresh && selectedFormat !in requestedRefreshFor) {
             requestedRefreshFor = requestedRefreshFor + selectedFormat
             onRefreshSources(selectedFormat)
@@ -263,9 +263,7 @@ internal fun SaveOfflineComposerSheet(
         modifier = Modifier.testTag("save_offline_composer_sheet")
     ) {
         Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .navigationBarsPadding()
+            modifier = Modifier.fillMaxWidth()
         ) {
             // Top bar with subtle title & close
             Row(
@@ -281,7 +279,10 @@ internal fun SaveOfflineComposerSheet(
                     fontWeight = FontWeight.Bold,
                     color = MaterialTheme.colorScheme.onSurface
                 )
-                IconButton(onClick = onDismiss) {
+                IconButton(
+                    onClick = onDismiss,
+                    modifier = Modifier.testTag("composer_close_button")
+                ) {
                     Icon(
                         imageVector = Icons.Filled.Close,
                         contentDescription = stringResource(R.string.cd_close),
@@ -654,7 +655,7 @@ internal fun SaveOfflineComposerSheet(
                     val ctaLabel = when {
                         activeOption == null -> if (state.downloadSourcesRefreshing) "Loading formats…" else "Select a format"
                         isRetryableMatch -> "Retry ${activeOption.label}"
-                        alreadyBlocking -> "${DownloadComposerLogic.formatMatchBadgeLabel(activeMatch!!.status)} · ${activeOption.label}"
+                        alreadyBlocking -> "${DownloadComposerLogic.formatMatchBadgeLabel(activeMatch.status)} · ${activeOption.label}"
                         isLowStorage -> "Not enough free storage"
                         else -> buildString {
                             append("Save ")
@@ -669,7 +670,7 @@ internal fun SaveOfflineComposerSheet(
                     Button(
                         onClick = {
                             val opt = activeOption ?: return@Button
-                            if (isRetryableMatch && activeMatch != null) {
+                            if (isRetryableMatch) {
                                 onRetryFormat(activeMatch)
                                 return@Button
                             }

@@ -18,6 +18,8 @@ import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
@@ -673,22 +675,17 @@ private fun HampVidAppShell(
         Scaffold(
             containerColor = MaterialTheme.colorScheme.background,
             contentWindowInsets = WindowInsets(0, 0, 0, 0),
-            snackbarHost = { SnackbarHost(globalSnackbarHostState) },
             bottomBar = {
                 if (showBottomNav) {
-                    Surface(
-                        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.98f),
-                        shape = RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp),
-                        border = BorderStroke(0.5.dp, MaterialTheme.colorScheme.outlineVariant),
-                        tonalElevation = 1.dp,
-                        modifier = Modifier.fillMaxWidth()
+                    com.hamp.vid.ui.components.HampVidBottomBarSurface(
+                        containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.98f)
                     ) {
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .navigationBarsPadding()
-                                    .heightIn(min = 54.dp)
-                                    .padding(horizontal = 12.dp, vertical = 3.dp),
+                                    .heightIn(min = 56.dp)
+                                    .padding(horizontal = 12.dp, vertical = 4.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
@@ -892,10 +889,16 @@ private fun HampVidAppShell(
                                 )
                             },
                             onSaveOfflineVideo = { video ->
-                                val reusableDetails = activePlayerVm?.uiState?.value
+                                val activeState = activePlayerVm?.uiState?.value
                                     ?.takeIf { it.videoId == video.id && !it.offlineOnly }
-                                    ?.details
-                                saveOfflineSheetVm.open(video, preloadedDetails = reusableDetails)
+                                saveOfflineSheetVm.open(
+                                    video = video,
+                                    preloadedDetails = activeState?.details,
+                                    preloadedCaptionTracks = activeState?.captionTracks.orEmpty(),
+                                    preloadedComments = activeState?.comments.orEmpty(),
+                                    preloadedCommentCount = activeState?.commentCount,
+                                    preloadedCommentsDisabled = activeState?.commentsDisabled ?: false
+                                )
                             },
                             onOpenSearch = {
                                 navController.navigate(SearchRoute) {
@@ -927,10 +930,16 @@ private fun HampVidAppShell(
                                 )
                             },
                             onSaveOfflineVideo = { video ->
-                                val reusableDetails = activePlayerVm?.uiState?.value
+                                val activeState = activePlayerVm?.uiState?.value
                                     ?.takeIf { it.videoId == video.id && !it.offlineOnly }
-                                    ?.details
-                                saveOfflineSheetVm.open(video, preloadedDetails = reusableDetails)
+                                saveOfflineSheetVm.open(
+                                    video = video,
+                                    preloadedDetails = activeState?.details,
+                                    preloadedCaptionTracks = activeState?.captionTracks.orEmpty(),
+                                    preloadedComments = activeState?.comments.orEmpty(),
+                                    preloadedCommentCount = activeState?.commentCount,
+                                    preloadedCommentsDisabled = activeState?.commentsDisabled ?: false
+                                )
                             },
                             onBack = { navController.popBackStack() }
                         )
@@ -1058,7 +1067,12 @@ private fun HampVidAppShell(
                         }
                     }
 
-                    composable<PlayerRoute> { entry ->
+                    composable<PlayerRoute>(
+                        enterTransition = { EnterTransition.None },
+                        exitTransition = { ExitTransition.None },
+                        popEnterTransition = { EnterTransition.None },
+                        popExitTransition = { ExitTransition.None }
+                    ) { entry ->
                         val args = entry.toRoute<PlayerRoute>()
                         val currentVm = activePlayerVm
                         if (currentVm == null) {
@@ -1213,6 +1227,17 @@ private fun HampVidAppShell(
                 }
             }
         }
+
+        SnackbarHost(
+            hostState = globalSnackbarHostState,
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .padding(
+                    start = 12.dp,
+                    end = 12.dp,
+                    bottom = navBarInsetBottom + (if (showBottomNav) 62.dp else 0.dp) + 8.dp
+                )
+        )
 
         GlobalSaveOfflineSheetHost(
             viewModel = saveOfflineSheetVm,

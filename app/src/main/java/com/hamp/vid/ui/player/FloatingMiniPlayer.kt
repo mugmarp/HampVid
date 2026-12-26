@@ -1,14 +1,17 @@
 package com.hamp.vid.ui.player
 
 import android.graphics.Rect
+import android.graphics.SurfaceTexture
 import android.os.SystemClock
 import android.view.LayoutInflater
+import android.view.TextureView
 import android.view.ViewGroup
 import android.widget.FrameLayout
 import androidx.annotation.OptIn
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -215,28 +218,37 @@ fun FloatingMiniPlayer(
 
         val animatedWidthPx by animateFloatAsState(
             targetValue = clampedWidthPx,
-            animationSpec = if (isDragging) spring(stiffness = Spring.StiffnessHigh) else spring(
-                dampingRatio = Spring.DampingRatioLowBouncy,
-                stiffness = Spring.StiffnessMedium
-            ),
+            animationSpec = when {
+                !initializedPosition || isDragging -> snap()
+                else -> spring(
+                    dampingRatio = Spring.DampingRatioLowBouncy,
+                    stiffness = Spring.StiffnessMedium
+                )
+            },
             label = "floating_mini_width"
         )
         val animatedHeightPx = FloatingMiniPlayerMath.computeHeightPx(animatedWidthPx, videoWidth, videoHeight)
 
         val animatedXPx by animateFloatAsState(
             targetValue = targetXPx,
-            animationSpec = if (isDragging) spring(stiffness = Spring.StiffnessHigh) else spring(
-                dampingRatio = Spring.DampingRatioLowBouncy,
-                stiffness = Spring.StiffnessMediumLow
-            ),
+            animationSpec = when {
+                !initializedPosition || isDragging -> snap()
+                else -> spring(
+                    dampingRatio = Spring.DampingRatioLowBouncy,
+                    stiffness = Spring.StiffnessMediumLow
+                )
+            },
             label = "floating_mini_x"
         )
         val animatedYPx by animateFloatAsState(
             targetValue = targetYPx,
-            animationSpec = if (isDragging) spring(stiffness = Spring.StiffnessHigh) else spring(
-                dampingRatio = Spring.DampingRatioLowBouncy,
-                stiffness = Spring.StiffnessMediumLow
-            ),
+            animationSpec = when {
+                !initializedPosition || isDragging -> snap()
+                else -> spring(
+                    dampingRatio = Spring.DampingRatioLowBouncy,
+                    stiffness = Spring.StiffnessMediumLow
+                )
+            },
             label = "floating_mini_y"
         )
 
@@ -303,6 +315,7 @@ fun FloatingMiniPlayer(
                 .testTag("floating_mini_player")
         ) {
             // 1) Live TextureView video surface (respects rounded corners & floating Z-order)
+            var textureFrameReady by remember(exoPlayer) { mutableStateOf(false) }
             if (exoPlayer != null) {
                 AndroidView(
                     factory = { ctx ->
@@ -314,6 +327,39 @@ fun FloatingMiniPlayer(
                         view.apply {
                             useController = false
                             resizeMode = AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+                            val tv = videoSurfaceView as? TextureView
+                            if (tv != null) {
+                                val existingListener = tv.surfaceTextureListener
+                                tv.surfaceTextureListener = object : TextureView.SurfaceTextureListener {
+                                    override fun onSurfaceTextureAvailable(
+                                        surface: SurfaceTexture,
+                                        width: Int,
+                                        height: Int
+                                    ) {
+                                        existingListener?.onSurfaceTextureAvailable(surface, width, height)
+                                    }
+
+                                    override fun onSurfaceTextureSizeChanged(
+                                        surface: SurfaceTexture,
+                                        width: Int,
+                                        height: Int
+                                    ) {
+                                        existingListener?.onSurfaceTextureSizeChanged(surface, width, height)
+                                    }
+
+                                    override fun onSurfaceTextureDestroyed(surface: SurfaceTexture): Boolean {
+                                        textureFrameReady = false
+                                        return existingListener?.onSurfaceTextureDestroyed(surface) ?: true
+                                    }
+
+                                    override fun onSurfaceTextureUpdated(surface: SurfaceTexture) {
+                                        existingListener?.onSurfaceTextureUpdated(surface)
+                                        if (!textureFrameReady) {
+                                            textureFrameReady = true
+                                        }
+                                    }
+                                }
+                            }
                             player = exoPlayer
                             layoutParams = ViewGroup.LayoutParams(
                                 ViewGroup.LayoutParams.MATCH_PARENT,
@@ -323,6 +369,7 @@ fun FloatingMiniPlayer(
                     },
                     update = { view ->
                         if (view.player !== exoPlayer) {
+                            textureFrameReady = false
                             view.player = exoPlayer
                         }
                         view.resizeMode = AspectRatioFrameLayout.RESIZE_MODE_ZOOM
@@ -330,14 +377,24 @@ fun FloatingMiniPlayer(
                     },
                     onRelease = { view ->
                         view.keepScreenOn = false
-                        view.player = null
+                        if (view.player === exoPlayer) {
+                            view.player = null
+                        }
+                        textureFrameReady = false
                     },
                     modifier = Modifier.fillMaxSize()
                 )
             }
 
-            // Poster / Audio-only fallback thumbnail
-            if ((exoPlayer == null || posterVisible || audioOnlyMode) && thumbnailUrl.isNotBlank()) {
+            // Poster / Audio-only / First-frame handoff thumbnail (eliminates black flash while TextureView warms up)
+            val showPosterFallback = (exoPlayer == null || posterVisible || audioOnlyMode || !textureFrameReady) &&
+                thumbnailUrl.isNotBlank()
+            AnimatedVisibility(
+                visible = showPosterFallback,
+                enter = fadeIn(tween(0)),
+                exit = fadeOut(tween(140)),
+                modifier = Modifier.fillMaxSize()
+            ) {
                 AsyncImage(
                     model = thumbnailUrl,
                     contentDescription = title,

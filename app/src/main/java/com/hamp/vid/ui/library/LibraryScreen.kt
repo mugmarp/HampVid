@@ -288,100 +288,101 @@ fun LibraryScreen(
                 .padding(bottom = innerPadding.calculateBottomPadding())
         ) {
             // Header
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .statusBarsPadding()
-                    .padding(horizontal = 12.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                if (selectedPlaylist != null) {
-                    IconButton(
-                        onClick = { viewModel.selectPlaylist(null) },
-                        modifier = Modifier.testTag("library_playlist_back_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                            contentDescription = "Back to playlists",
-                            tint = MaterialTheme.colorScheme.onBackground
-                        )
-                    }
-                    Text(
-                        text = selectedPlaylist?.name.orEmpty(),
-                        style = MaterialTheme.typography.titleLarge,
-                        color = MaterialTheme.colorScheme.onBackground,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier
-                            .weight(1f)
-                            .padding(horizontal = 8.dp)
-                    )
-                    val isSystemLiked = selectedPlaylist?.remoteId ==
-                        com.hamp.vid.data.account.YouTubeAccountApi.LIKED_VIDEOS_PLAYLIST_ID
-                    if (!isSystemLiked) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            IconButton(
-                                onClick = { selectedPlaylist?.let { viewModel.openEditPlaylist(it) } },
-                                modifier = Modifier.testTag("library_edit_playlist_button")
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Outlined.Edit,
-                                    contentDescription = "Edit playlist",
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                            IconButton(
-                                onClick = { playlistToDelete = selectedPlaylist },
-                                modifier = Modifier.testTag("library_delete_playlist_button")
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Outlined.DeleteOutline,
-                                    contentDescription = "Delete playlist",
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
+            com.hamp.vid.ui.components.HampVidTopBarSurface {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .statusBarsPadding()
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    if (selectedPlaylist != null) {
+                        IconButton(
+                            onClick = { viewModel.selectPlaylist(null) },
+                            modifier = Modifier.testTag("library_playlist_back_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                                contentDescription = "Back to playlists",
+                                tint = MaterialTheme.colorScheme.onBackground
+                            )
                         }
-                    }
-                } else {
-                    Text(
-                        text = "Library",
-                        style = MaterialTheme.typography.headlineMedium,
-                        color = MaterialTheme.colorScheme.onBackground,
-                        modifier = Modifier.padding(start = 4.dp)
-                    )
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        if (authState.hasYouTubeScope) {
-                            IconButton(
-                                onClick = { viewModel.syncYouTubeLibrary() },
-                                enabled = !authState.isSyncing,
-                                modifier = Modifier.testTag("library_sync_youtube_button")
-                            ) {
-                                if (authState.isSyncing) {
-                                    CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
-                                } else {
+                        Text(
+                            text = selectedPlaylist?.name.orEmpty(),
+                            style = MaterialTheme.typography.titleLarge,
+                            color = MaterialTheme.colorScheme.onBackground,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier
+                                .weight(1f)
+                                .padding(horizontal = 8.dp)
+                        )
+                        val isSystemLiked = selectedPlaylist?.remoteId ==
+                            com.hamp.vid.data.account.YouTubeAccountApi.LIKED_VIDEOS_PLAYLIST_ID
+                        if (!isSystemLiked) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                IconButton(
+                                    onClick = { selectedPlaylist?.let { viewModel.openEditPlaylist(it) } },
+                                    modifier = Modifier.testTag("library_edit_playlist_button")
+                                ) {
                                     Icon(
-                                        imageVector = Icons.Outlined.Sync,
-                                        contentDescription = "Sync YouTube playlists",
-                                        tint = MaterialTheme.colorScheme.primary
+                                        imageVector = Icons.Outlined.Edit,
+                                        contentDescription = "Edit playlist",
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                IconButton(
+                                    onClick = { playlistToDelete = selectedPlaylist },
+                                    modifier = Modifier.testTag("library_delete_playlist_button")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Outlined.DeleteOutline,
+                                        contentDescription = "Delete playlist",
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
                                 }
                             }
                         }
-                        IconButton(
-                            onClick = { viewModel.openCreatePlaylist() },
-                            modifier = Modifier.testTag("library_create_playlist_button")
-                        ) {
-                            Icon(
-                                imageVector = Icons.Outlined.AddCircleOutline,
-                                contentDescription = "Create playlist",
-                                tint = MaterialTheme.colorScheme.onBackground
-                            )
+                    } else {
+                        Text(
+                            text = "Library",
+                            style = MaterialTheme.typography.headlineMedium,
+                            color = MaterialTheme.colorScheme.onBackground,
+                            modifier = Modifier.padding(start = 4.dp)
+                        )
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            if (authState.hasYouTubeScope) {
+                                IconButton(
+                                    onClick = { viewModel.syncYouTubeLibrary() },
+                                    enabled = !authState.isSyncing,
+                                    modifier = Modifier.testTag("library_sync_youtube_button")
+                                ) {
+                                    if (authState.isSyncing) {
+                                        CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                                    } else {
+                                        Icon(
+                                            imageVector = Icons.Outlined.Sync,
+                                            contentDescription = "Sync YouTube playlists",
+                                            tint = MaterialTheme.colorScheme.primary
+                                        )
+                                    }
+                                }
+                            }
+                            IconButton(
+                                onClick = { viewModel.openCreatePlaylist() },
+                                modifier = Modifier.testTag("library_create_playlist_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.AddCircleOutline,
+                                    contentDescription = "Create playlist",
+                                    tint = MaterialTheme.colorScheme.onBackground
+                                )
+                            }
                         }
                     }
                 }
             }
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant, thickness = 0.5.dp)
 
             if (selectedPlaylist == null) {
                 LazyRow(

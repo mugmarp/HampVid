@@ -1,6 +1,7 @@
 package com.hamp.vid.ui.player
 
 import android.Manifest
+import android.content.Context
 import android.content.pm.PackageManager
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -179,6 +180,22 @@ internal data class DownloadFeedbackEvent(
  * Standalone ViewModel for presenting [SaveOfflineComposerSheet] from Home/Search
  * without navigating to PlayerRoute or initializing ExoPlayer.
  */
+internal const val PREFS_UI_PROMPTS = "hampvid_ui_prompts"
+internal const val KEY_ASKED_POST_NOTIFICATIONS = "asked_post_notifications"
+
+internal fun hasAskedNotificationPermission(context: Context): Boolean =
+    context.applicationContext
+        .getSharedPreferences(PREFS_UI_PROMPTS, Context.MODE_PRIVATE)
+        .getBoolean(KEY_ASKED_POST_NOTIFICATIONS, false)
+
+internal fun markNotificationPermissionAsked(context: Context) {
+    context.applicationContext
+        .getSharedPreferences(PREFS_UI_PROMPTS, Context.MODE_PRIVATE)
+        .edit()
+        .putBoolean(KEY_ASKED_POST_NOTIFICATIONS, true)
+        .apply()
+}
+
 internal class SaveOfflineSheetViewModel(
     private val youTubeRepository: YouTubeRepository,
     private val libraryRepository: LibraryRepository,
@@ -197,21 +214,41 @@ internal class SaveOfflineSheetViewModel(
     private var activeRefreshFormat: DownloadFormat? = null
     private var pendingDownload: Pair<SaveOfflineSheetState, DownloadRequestSpec>? = null
     private var lastSubmittedSnapshot: SaveOfflineSheetState? = null
+    private var preloadedCommentsVideoId: String? = null
+    private var preloadedComments: List<LiveComment> = emptyList()
+    private var preloadedCommentCount: Long? = null
+    private var preloadedCommentsDisabled: Boolean = false
 
-    fun open(video: LiveVideo, preloadedDetails: LiveVideoDetails? = null) {
+    fun open(
+        video: LiveVideo,
+        preloadedDetails: LiveVideoDetails? = null,
+        preloadedCaptionTracks: List<CaptionTrack> = emptyList(),
+        preloadedComments: List<LiveComment> = emptyList(),
+        preloadedCommentCount: Long? = null,
+        preloadedCommentsDisabled: Boolean = false
+    ) {
         fetchDetailsJob?.cancel()
         refreshJob?.cancel()
         activeRefreshFormat = null
         val reusable = preloadedDetails?.takeIf {
             it.id == video.id && it.nativePlaybackCandidates.isNotEmpty()
         }
+        val reusedCaptions = if (preloadedCaptionTracks.isNotEmpty()) {
+            (preloadedCaptionTracks + reusable?.captionTracks.orEmpty()).distinctBy { it.id }
+        } else {
+            reusable?.captionTracks.orEmpty()
+        }
+        this.preloadedCommentsVideoId = video.id.takeIf { preloadedComments.isNotEmpty() || preloadedCommentsDisabled }
+        this.preloadedComments = preloadedComments
+        this.preloadedCommentCount = preloadedCommentCount
+        this.preloadedCommentsDisabled = preloadedCommentsDisabled
         _sheetState.value = SaveOfflineSheetState(
             videoId = video.id,
             title = video.title,
             channel = video.channel,
             thumbnail = video.thumbnail,
             details = reusable,
-            captionTracks = reusable?.captionTracks.orEmpty(),
+            captionTracks = reusedCaptions,
             detailsLoading = reusable == null,
             downloadSourcesRefreshing = false,
             downloadSourcesError = null,
@@ -367,12 +404,16 @@ internal class SaveOfflineSheetViewModel(
             }
             downloadRepository.startDownload(resolvedDetails, spec)
                 .onSuccess {
+                    val reuseComments = preloadedCommentsVideoId == targetId
                     cacheOfflineExtrasForDownload(
                         details = resolvedDetails,
                         spec = spec,
                         youTubeRepository = youTubeRepository,
                         libraryRepository = libraryRepository,
                         downloadRepository = downloadRepository,
+                        existingStateComments = if (reuseComments) preloadedComments else emptyList(),
+                        existingStateCommentCount = if (reuseComments) preloadedCommentCount else null,
+                        existingStateDisabled = if (reuseComments) preloadedCommentsDisabled else false,
                         extraCaptionTracks = snapshot.captionTracks
                     )
                     _feedbackEvent.value = DownloadFeedbackEvent(
@@ -444,7 +485,6 @@ internal fun GlobalSaveOfflineSheetHost(
     val speedLimitKbps by app.playbackPreferences.downloadSpeedLimitKbps.collectAsStateWithLifecycle()
 
     val context = LocalContext.current
-    var askedNotificationPermission by rememberSaveable { mutableStateOf(false) }
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
     ) { _ ->
@@ -455,13 +495,13 @@ internal fun GlobalSaveOfflineSheetHost(
 
     fun startDownloadWithNotificationCheck(spec: DownloadRequestSpec) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-            !askedNotificationPermission &&
+            !hasAskedNotificationPermission(context) &&
             ContextCompat.checkSelfPermission(
                 context,
                 Manifest.permission.POST_NOTIFICATIONS
             ) != PackageManager.PERMISSION_GRANTED
         ) {
-            askedNotificationPermission = true
+            markNotificationPermissionAsked(context)
             viewModel.stagePendingDownloadSpec(spec)
             viewModel.snapshotAndDismiss()
             notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)

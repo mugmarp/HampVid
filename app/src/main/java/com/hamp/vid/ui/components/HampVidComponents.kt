@@ -32,13 +32,18 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
@@ -272,4 +277,106 @@ fun HampVidCategoryChip(
             )
         }
     }
+}
+
+val HampVidBarCornerRadius: Dp = 24.dp
+
+/**
+ * Top screen bar surface with rounded bottom corners and a curved bottom-edge
+ * hairline stroke (no stray line along the top status-bar edge).
+ */
+@Composable
+fun HampVidTopBarSurface(
+    modifier: Modifier = Modifier,
+    cornerRadius: Dp = HampVidBarCornerRadius,
+    containerColor: Color = MaterialTheme.colorScheme.surface,
+    borderColor: Color = MaterialTheme.colorScheme.outline.copy(alpha = 0.6f),
+    content: @Composable () -> Unit
+) {
+    val shape = remember(cornerRadius) {
+        RoundedCornerShape(bottomStart = cornerRadius, bottomEnd = cornerRadius)
+    }
+    Surface(
+        color = containerColor,
+        shape = shape,
+        tonalElevation = 2.dp,
+        modifier = modifier
+            .fillMaxWidth()
+            .drawWithContent {
+                drawContent()
+                val r = cornerRadius.toPx().coerceAtMost(minOf(size.width / 2f, size.height))
+                val strokeWidth = 1.dp.toPx()
+                val inset = strokeWidth / 2f
+                val path = Path().apply {
+                    moveTo(inset, 0f)
+                    lineTo(inset, size.height - r)
+                    arcTo(
+                        rect = Rect(inset, size.height - 2f * r + inset, 2f * r - inset, size.height - inset),
+                        startAngleDegrees = 180f,
+                        sweepAngleDegrees = -90f,
+                        forceMoveTo = false
+                    )
+                    lineTo(size.width - r, size.height - inset)
+                    arcTo(
+                        rect = Rect(size.width - 2f * r + inset, size.height - 2f * r + inset, size.width - inset, size.height - inset),
+                        startAngleDegrees = 90f,
+                        sweepAngleDegrees = -90f,
+                        forceMoveTo = false
+                    )
+                    lineTo(size.width - inset, 0f)
+                }
+                drawPath(path = path, color = borderColor, style = Stroke(width = strokeWidth))
+            },
+        content = content
+    )
+}
+
+/**
+ * Bottom navigation bar surface with rounded top corners and a curved top-edge
+ * hairline stroke (no stray seam along the bottom system gesture edge).
+ */
+@Composable
+fun HampVidBottomBarSurface(
+    modifier: Modifier = Modifier,
+    cornerRadius: Dp = HampVidBarCornerRadius,
+    containerColor: Color = MaterialTheme.colorScheme.surface,
+    borderColor: Color = MaterialTheme.colorScheme.outline.copy(alpha = 0.6f),
+    content: @Composable () -> Unit
+) {
+    val shape = remember(cornerRadius) {
+        RoundedCornerShape(topStart = cornerRadius, topEnd = cornerRadius)
+    }
+    Surface(
+        color = containerColor,
+        shape = shape,
+        tonalElevation = 2.dp,
+        modifier = modifier
+            .fillMaxWidth()
+            .drawWithContent {
+                drawContent()
+                val r = cornerRadius.toPx().coerceAtMost(minOf(size.width / 2f, size.height))
+                val strokeWidth = 1.dp.toPx()
+                val inset = strokeWidth / 2f
+                val path = Path().apply {
+                    moveTo(inset, size.height)
+                    lineTo(inset, r)
+                    arcTo(
+                        rect = Rect(inset, inset, 2f * r - inset, 2f * r - inset),
+                        startAngleDegrees = 180f,
+                        sweepAngleDegrees = 90f,
+                        forceMoveTo = false
+                    )
+                    lineTo(size.width - r, inset)
+                    arcTo(
+                        rect = Rect(size.width - 2f * r + inset, inset, size.width - inset, 2f * r - inset),
+                        startAngleDegrees = 270f,
+                        sweepAngleDegrees = 90f,
+                        forceMoveTo = false
+                    )
+                    lineTo(size.width - inset, size.height)
+                }
+                drawPath(path = path, color = borderColor, style = Stroke(width = strokeWidth))
+            },
+        content = content
+    )
 }

@@ -212,6 +212,13 @@ object HampVidPlaybackHost {
             if (player.isPlaying || player.playWhenReady) {
                 player.pause()
             }
+        } else if (scrubbingWhilePlaying) {
+            // Avoid leaving scrub state stuck paused when background audio or PiP continues.
+            isUserScrubbing = false
+            wasPlayingBeforeLiveScrub = null
+            if (wasAutoPlay && !player.playWhenReady) {
+                player.play()
+            }
         }
     }
 
@@ -397,9 +404,16 @@ object HampVidPlaybackHost {
                 shouldAutoPlay = true
                 maybeStartStallWatchdog()
             } else {
+                val externalPause =
+                    reason == Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_FOCUS_LOSS ||
+                        reason == Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_BECOMING_NOISY
                 // Keep shouldAutoPlay intact during temporary live-preview scrub pauses so
-                // finishUserScrub resumes playback when the user releases the seekbar.
-                if (!pausedByLifecycle && wasPlayingBeforeLiveScrub == null) {
+                // finishUserScrub resumes playback when the user releases the seekbar, unless
+                // an external interruption (e.g., audio focus loss / unplug) paused playback.
+                if (externalPause) {
+                    wasPlayingBeforeLiveScrub = null
+                    shouldAutoPlay = false
+                } else if (!pausedByLifecycle && wasPlayingBeforeLiveScrub == null) {
                     shouldAutoPlay = false
                 }
                 stopStallWatchdog()

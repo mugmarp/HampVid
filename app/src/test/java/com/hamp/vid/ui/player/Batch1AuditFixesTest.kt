@@ -399,6 +399,194 @@ class Batch1AuditFixesTest {
         assertEquals("3×", formatSpeedLabel(3.0f))
     }
 
+    @Test
+    fun `extractPlayer DOWNLOAD_VIDEO skips single 360p client to find multi-quality HD options`() = runBlocking {
+        val attemptedClients = mutableListOf<String>()
+        val mockHttp = OkHttpClient.Builder()
+            .addInterceptor(Interceptor { chain ->
+                val req = chain.request()
+                val path = req.url.encodedPath
+                when {
+                    path.endsWith("/youtubei/v1/player") -> {
+                        val clientName = JSONObject(requestBody(req))
+                            .getJSONObject("context")
+                            .getJSONObject("client")
+                            .getString("clientName")
+                        attemptedClients.add(clientName)
+                        if (clientName == "ANDROID_VR") {
+                            val single360 = JSONObject().apply {
+                                put("playabilityStatus", JSONObject().put("status", "OK"))
+                                put("videoDetails", JSONObject().apply {
+                                    put("title", "Single 360p")
+                                    put("author", "Channel")
+                                    put("channelId", "UC1")
+                                    put("lengthSeconds", "120")
+                                    put("isLiveContent", false)
+                                })
+                                put("streamingData", JSONObject().apply {
+                                    put("expiresInSeconds", "21540")
+                                    put("formats", JSONArray().put(JSONObject().apply {
+                                        put("itag", 18)
+                                        put("url", "https://rr1---sn.googlevideo.com/videoplayback?expire=4102444800")
+                                        put("mimeType", """video/mp4; codecs="avc1.42001E, mp4a.40.2"""")
+                                        put("width", 640)
+                                        put("height", 360)
+                                        put("qualityLabel", "360p")
+                                    }))
+                                })
+                            }
+                            okResponse(req, single360.toString())
+                        } else {
+                            val rich = JSONObject().apply {
+                                put("playabilityStatus", JSONObject().put("status", "OK"))
+                                put("videoDetails", JSONObject().apply {
+                                    put("title", "Multi Quality Video")
+                                    put("author", "Channel")
+                                    put("channelId", "UC1")
+                                    put("lengthSeconds", "120")
+                                    put("isLiveContent", false)
+                                })
+                                put("streamingData", JSONObject().apply {
+                                    put("expiresInSeconds", "21540")
+                                    put("adaptiveFormats", JSONArray()
+                                        .put(JSONObject().apply {
+                                            put("itag", 137)
+                                            put("url", "https://rr2---sn.googlevideo.com/videoplayback?expire=4102444800&itag=137")
+                                            put("mimeType", """video/mp4; codecs="avc1.640028"""")
+                                            put("width", 1920)
+                                            put("height", 1080)
+                                            put("qualityLabel", "1080p")
+                                            put("bitrate", 4_000_000)
+                                        })
+                                        .put(JSONObject().apply {
+                                            put("itag", 136)
+                                            put("url", "https://rr2---sn.googlevideo.com/videoplayback?expire=4102444800&itag=136")
+                                            put("mimeType", """video/mp4; codecs="avc1.4d401f"""")
+                                            put("width", 1280)
+                                            put("height", 720)
+                                            put("qualityLabel", "720p")
+                                            put("bitrate", 2_000_000)
+                                        })
+                                        .put(JSONObject().apply {
+                                            put("itag", 140)
+                                            put("url", "https://rr2---sn.googlevideo.com/videoplayback?expire=4102444800&itag=140")
+                                            put("mimeType", """audio/mp4; codecs="mp4a.40.2"""")
+                                            put("bitrate", 128_000)
+                                        })
+                                    )
+                                })
+                            }
+                            okResponse(req, rich.toString())
+                        }
+                    }
+                    else -> okResponse(req, "{}", code = 404)
+                }
+            })
+            .build()
+
+        val details = PlayerExtractor.extractPlayer(
+            client = InnerTubeClient(mockHttp),
+            videoId = "dQw4w9WgXcQ",
+            purpose = ResolutionPurpose.DOWNLOAD_VIDEO,
+            poTokenProvider = null
+        )
+
+        assertEquals(listOf("ANDROID_VR", "VISIONOS"), attemptedClients)
+        assertEquals("Multi Quality Video", details.title)
+        val heights = com.hamp.vid.domain.MediaSelection.buildDownloadFormatOptions(
+            details.nativePlaybackCandidates,
+            com.hamp.vid.domain.DownloadFormat.MP4
+        ).mapNotNull { it.height }
+        assertTrue(heights.containsAll(listOf(1080, 720)))
+    }
+
+    @Test
+    fun `extractPlayer DOWNLOAD_AUDIO skips single audio stream to find multiple bitrates`() = runBlocking {
+        val attemptedClients = mutableListOf<String>()
+        val mockHttp = OkHttpClient.Builder()
+            .addInterceptor(Interceptor { chain ->
+                val req = chain.request()
+                val path = req.url.encodedPath
+                when {
+                    path.endsWith("/youtubei/v1/player") -> {
+                        val clientName = JSONObject(requestBody(req))
+                            .getJSONObject("context")
+                            .getJSONObject("client")
+                            .getString("clientName")
+                        attemptedClients.add(clientName)
+                        if (clientName == "ANDROID_VR") {
+                            val singleAudio = JSONObject().apply {
+                                put("playabilityStatus", JSONObject().put("status", "OK"))
+                                put("videoDetails", JSONObject().apply {
+                                    put("title", "Single Audio")
+                                    put("author", "Channel")
+                                    put("channelId", "UC1")
+                                    put("lengthSeconds", "120")
+                                    put("isLiveContent", false)
+                                })
+                                put("streamingData", JSONObject().apply {
+                                    put("expiresInSeconds", "21540")
+                                    put("adaptiveFormats", JSONArray().put(JSONObject().apply {
+                                        put("itag", 140)
+                                        put("url", "https://rr1---sn.googlevideo.com/videoplayback?expire=4102444800&itag=140")
+                                        put("mimeType", """audio/mp4; codecs="mp4a.40.2"""")
+                                        put("bitrate", 128_000)
+                                    }))
+                                })
+                            }
+                            okResponse(req, singleAudio.toString())
+                        } else {
+                            val multiAudio = JSONObject().apply {
+                                put("playabilityStatus", JSONObject().put("status", "OK"))
+                                put("videoDetails", JSONObject().apply {
+                                    put("title", "Multi Audio")
+                                    put("author", "Channel")
+                                    put("channelId", "UC1")
+                                    put("lengthSeconds", "120")
+                                    put("isLiveContent", false)
+                                })
+                                put("streamingData", JSONObject().apply {
+                                    put("expiresInSeconds", "21540")
+                                    put("adaptiveFormats", JSONArray()
+                                        .put(JSONObject().apply {
+                                            put("itag", 140)
+                                            put("url", "https://rr2---sn.googlevideo.com/videoplayback?expire=4102444800&itag=140")
+                                            put("mimeType", """audio/mp4; codecs="mp4a.40.2"""")
+                                            put("bitrate", 128_000)
+                                        })
+                                        .put(JSONObject().apply {
+                                            put("itag", 251)
+                                            put("url", "https://rr2---sn.googlevideo.com/videoplayback?expire=4102444800&itag=251")
+                                            put("mimeType", """audio/webm; codecs="opus"""")
+                                            put("bitrate", 160_000)
+                                        })
+                                    )
+                                })
+                            }
+                            okResponse(req, multiAudio.toString())
+                        }
+                    }
+                    else -> okResponse(req, "{}", code = 404)
+                }
+            })
+            .build()
+
+        val details = PlayerExtractor.extractPlayer(
+            client = InnerTubeClient(mockHttp),
+            videoId = "dQw4w9WgXcQ",
+            purpose = ResolutionPurpose.DOWNLOAD_AUDIO,
+            poTokenProvider = null
+        )
+
+        assertEquals(listOf("ANDROID_VR", "VISIONOS"), attemptedClients)
+        assertEquals("Multi Audio", details.title)
+        val audioOpts = com.hamp.vid.domain.MediaSelection.buildDownloadFormatOptions(
+            details.nativePlaybackCandidates,
+            com.hamp.vid.domain.DownloadFormat.AUDIO
+        )
+        assertEquals(2, audioOpts.size)
+    }
+
     private fun requestBody(req: Request): String {
         val buffer = Buffer()
         req.body?.writeTo(buffer)

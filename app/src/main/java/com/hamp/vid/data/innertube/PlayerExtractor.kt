@@ -324,17 +324,23 @@ object PlayerExtractor {
             val hasHdProgressive = sources.any {
                 it.contentType == ContentType.PROGRESSIVE && (it.height ?: 0) > 360
             }
+            val mp4Options = if (purpose == ResolutionPurpose.DOWNLOAD_VIDEO) {
+                MediaSelection.buildDownloadFormatOptions(sources, DownloadFormat.MP4)
+            } else {
+                emptyList()
+            }
+            val audioOptions = if (purpose == ResolutionPurpose.DOWNLOAD_AUDIO) {
+                MediaSelection.buildDownloadFormatOptions(sources, DownloadFormat.AUDIO)
+            } else {
+                emptyList()
+            }
+            val hasRichMp4Downloads = mp4Options.size >= 2 && mp4Options.any { (it.height ?: 0) > 360 || it.requiresMux }
+            val hasRichAudioDownloads = audioOptions.size >= 2
             val satisfiesPurpose = when (purpose) {
                 // Keep searching past degraded <=360p progressive-only (e.g. itag=18) so other clients can supply HD/DASH/captions.
                 ResolutionPurpose.PLAYBACK -> hasHls || hasPairedAdaptive || hasHdProgressive
-                ResolutionPurpose.DOWNLOAD_AUDIO -> MediaSelection.selectDownloadSource(
-                    sources,
-                    DownloadFormat.AUDIO
-                ) != null
-                ResolutionPurpose.DOWNLOAD_VIDEO -> MediaSelection.selectDownloadSource(
-                    sources,
-                    DownloadFormat.MP4
-                ) != null
+                ResolutionPurpose.DOWNLOAD_AUDIO -> hasRichAudioDownloads
+                ResolutionPurpose.DOWNLOAD_VIDEO -> hasRichMp4Downloads
             }
 
             if (satisfiesPurpose) {
@@ -342,11 +348,25 @@ object PlayerExtractor {
                 candidates = sources
                 true
             } else {
-                val score =
-                    (if (hasHls || hasPairedAdaptive || hasHdProgressive) 6 else 0) +
-                        (if (sources.any { it.contentType == ContentType.PROGRESSIVE }) 4 else 0) +
-                        (if (sources.any { it.contentType == ContentType.ADAPTIVE_VIDEO }) 2 else 0) +
-                        (if (sources.any { it.contentType == ContentType.AUDIO }) 1 else 0)
+                val score = when (purpose) {
+                    ResolutionPurpose.DOWNLOAD_VIDEO -> {
+                        val maxHeight = mp4Options.maxOfOrNull { it.height ?: 0 } ?: 0
+                        val hasMuxable = if (mp4Options.any { it.requiresMux }) 10 else 0
+                        val audioCount = MediaSelection.buildDownloadFormatOptions(sources, DownloadFormat.AUDIO).size
+                        mp4Options.size * 20 + hasMuxable + (maxHeight / 100) + audioCount
+                    }
+                    ResolutionPurpose.DOWNLOAD_AUDIO -> {
+                        val containerCount = audioOptions.map { it.extension }.distinct().size
+                        val mp4Count = MediaSelection.buildDownloadFormatOptions(sources, DownloadFormat.MP4).size
+                        audioOptions.size * 20 + containerCount * 8 + mp4Count
+                    }
+                    ResolutionPurpose.PLAYBACK -> {
+                        (if (hasHls || hasPairedAdaptive || hasHdProgressive) 6 else 0) +
+                            (if (sources.any { it.contentType == ContentType.PROGRESSIVE }) 4 else 0) +
+                            (if (sources.any { it.contentType == ContentType.ADAPTIVE_VIDEO }) 2 else 0) +
+                            (if (sources.any { it.contentType == ContentType.AUDIO }) 1 else 0)
+                    }
+                }
                 if (score > partialScore) {
                     partialResponse = res
                     partialCandidates = sources

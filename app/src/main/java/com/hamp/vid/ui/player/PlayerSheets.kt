@@ -135,7 +135,6 @@ internal fun PlayerModalSheets(
     speedLimitKbps: Int = 0
 ) {
     val context = LocalContext.current
-    var askedNotificationPermission by rememberSaveable { mutableStateOf(false) }
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
     ) { _ ->
@@ -146,13 +145,13 @@ internal fun PlayerModalSheets(
 
     fun startDownloadWithNotificationCheck(spec: DownloadRequestSpec) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-            !askedNotificationPermission &&
+            !hasAskedNotificationPermission(context) &&
             ContextCompat.checkSelfPermission(
                 context,
                 Manifest.permission.POST_NOTIFICATIONS
             ) != PackageManager.PERMISSION_GRANTED
         ) {
-            askedNotificationPermission = true
+            markNotificationPermissionAsked(context)
             viewModel.stagePendingDownloadSpec(spec)
             notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
         } else {

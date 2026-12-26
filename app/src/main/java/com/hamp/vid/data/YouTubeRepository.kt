@@ -194,14 +194,15 @@ class YouTubeRepository(
         forceRefresh: Boolean = false,
         excludeClients: Set<String> = emptySet()
     ): LiveVideoDetails {
-        if (purpose == ResolutionPurpose.PLAYBACK && !forceRefresh && excludeClients.isEmpty()) {
+        if (!forceRefresh && excludeClients.isEmpty()) {
             val now = System.currentTimeMillis()
             val cached = cacheMutex.withLock {
                 detailsCache[id]?.takeIf { entry ->
                     (now - entry.cachedAt) <= 10 * 60_000L &&
                         entry.details.nativePlaybackCandidates.any {
                             com.hamp.vid.domain.MediaSelection.isFreshRemoteSource(it, now + 60_000L)
-                        }
+                        } &&
+                        hasRichCachedOptionsForPurpose(entry.details.nativePlaybackCandidates, purpose)
                 }?.details
             }
             if (cached != null) return cached
@@ -213,16 +214,42 @@ class YouTubeRepository(
             poTokenProvider = poTokenProvider,
             excludeClients = excludeClients
         )
-        if (purpose == ResolutionPurpose.PLAYBACK &&
-            !details.livestream &&
+        if (!details.livestream &&
             details.nativePlaybackCandidates.any { com.hamp.vid.domain.MediaSelection.isFreshRemoteSource(it) } &&
             !isDegradedLowResOnly(details.nativePlaybackCandidates)
         ) {
             cacheMutex.withLock {
-                detailsCache[id] = CachedVideoDetails(System.currentTimeMillis(), details)
+                val existing = detailsCache[id]
+                val shouldUpdate = purpose == ResolutionPurpose.PLAYBACK ||
+                    existing == null ||
+                    details.nativePlaybackCandidates.size >= existing.details.nativePlaybackCandidates.size
+                if (shouldUpdate) {
+                    detailsCache[id] = CachedVideoDetails(System.currentTimeMillis(), details)
+                }
             }
         }
         return details
+    }
+
+    private fun hasRichCachedOptionsForPurpose(
+        sources: List<com.hamp.vid.domain.PlaybackSource>,
+        purpose: ResolutionPurpose
+    ): Boolean = when (purpose) {
+        ResolutionPurpose.PLAYBACK -> true
+        ResolutionPurpose.DOWNLOAD_VIDEO -> {
+            val opts = com.hamp.vid.domain.MediaSelection.buildDownloadFormatOptions(
+                sources,
+                com.hamp.vid.domain.DownloadFormat.MP4
+            )
+            opts.size >= 2 && opts.any { (it.height ?: 0) > 360 || it.requiresMux }
+        }
+        ResolutionPurpose.DOWNLOAD_AUDIO -> {
+            val opts = com.hamp.vid.domain.MediaSelection.buildDownloadFormatOptions(
+                sources,
+                com.hamp.vid.domain.DownloadFormat.AUDIO
+            )
+            opts.size >= 2
+        }
     }
 
     internal fun isDegradedLowResOnly(sources: List<com.hamp.vid.domain.PlaybackSource>): Boolean {

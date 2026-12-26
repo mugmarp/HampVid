@@ -53,4 +53,12 @@
     <string name="cd_mini_player_play">Play</string>
     <string name="cd_mini_player_pause">Pause</string>
     <string name="cd_mini_player_close">Close player</string>
+
+    <string name="error_technical_details_show">Technical details</string>
+    <string name="error_technical_details_hide">Hide technical details</string>
+    <string name="error_action_details">Details</string>
+    <string name="error_action_copy_details">Copy details</string>
+    <string name="error_copied_feedback">Copied</string>
+    <string name="error_sheet_title">Error details</string>
+    <string name="error_code_label">Code: %1$s</string>
 </resources>

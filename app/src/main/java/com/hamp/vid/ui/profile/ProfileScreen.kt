@@ -119,92 +119,93 @@ fun ProfileScreen(
     var unsubscribeTarget by remember { mutableStateOf<SubscriptionEntity?>(null) }
     var confirmSignOut by remember { mutableStateOf(false) }
 
-    Box(
+    Column(
         modifier = modifier
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background),
-        contentAlignment = Alignment.TopCenter
+        horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        LazyColumn(
-            modifier = Modifier
-                .fillMaxSize()
-                .widthIn(max = 840.dp),
-            contentPadding = PaddingValues(bottom = 28.dp)
-        ) {
-            item(key = "profile_header") {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .statusBarsPadding()
-                        .padding(horizontal = 16.dp, vertical = 16.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(14.dp)
-                ) {
-                    val avatarUrl = authState.avatarUrl
-                    if (authState.isSignedIn && !avatarUrl.isNullOrBlank()) {
-                        AsyncImage(
-                            model = avatarUrl,
-                            contentDescription = authState.displayName ?: "Google account avatar",
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier
-                                .size(58.dp)
-                                .clip(CircleShape)
-                                .background(MaterialTheme.colorScheme.surfaceVariant)
-                        )
-                    } else {
-                        Box(
-                            modifier = Modifier
-                                .size(58.dp)
-                                .clip(CircleShape)
-                                .background(MaterialTheme.colorScheme.primary),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            val initial = authState.displayName
-                                ?.takeIf { authState.isSignedIn && it.isNotBlank() }
-                                ?.take(1)
-                                ?.uppercase()
-                                ?: "H"
-                            Text(
-                                text = initial,
-                                color = MaterialTheme.colorScheme.onPrimary,
-                                style = MaterialTheme.typography.displaySmall,
-                                fontWeight = FontWeight.Bold
-                            )
-                        }
-                    }
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = authState.displayName?.takeIf { authState.isSignedIn && it.isNotBlank() }
-                                ?: stringResource(R.string.profile_title_anonymous),
-                            style = MaterialTheme.typography.headlineSmall,
-                            color = MaterialTheme.colorScheme.onBackground,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        authState.email?.takeIf { authState.isSignedIn && it.isNotBlank() }?.let { email ->
-                            Spacer(modifier = Modifier.height(2.dp))
-                            Text(
-                                text = email,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                    }
-                    IconButton(
-                        onClick = onOpenSettings,
-                        modifier = Modifier.testTag("profile_settings_button")
+        com.hamp.vid.ui.components.HampVidTopBarSurface {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .statusBarsPadding()
+                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(14.dp)
+            ) {
+                val avatarUrl = authState.avatarUrl
+                if (authState.isSignedIn && !avatarUrl.isNullOrBlank()) {
+                    AsyncImage(
+                        model = avatarUrl,
+                        contentDescription = authState.displayName ?: "Google account avatar",
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier
+                            .size(54.dp)
+                            .clip(CircleShape)
+                            .background(MaterialTheme.colorScheme.surfaceVariant)
+                    )
+                } else {
+                    Box(
+                        modifier = Modifier
+                            .size(54.dp)
+                            .clip(CircleShape)
+                            .background(MaterialTheme.colorScheme.primary),
+                        contentAlignment = Alignment.Center
                     ) {
-                        Icon(
-                            imageVector = Icons.Outlined.Settings,
-                            contentDescription = stringResource(R.string.cd_open_settings),
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                        val initial = authState.displayName
+                            ?.takeIf { authState.isSignedIn && it.isNotBlank() }
+                            ?.take(1)
+                            ?.uppercase()
+                            ?: "H"
+                        Text(
+                            text = initial,
+                            color = MaterialTheme.colorScheme.onPrimary,
+                            style = MaterialTheme.typography.displaySmall,
+                            fontWeight = FontWeight.Bold
                         )
                     }
                 }
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = authState.displayName?.takeIf { authState.isSignedIn && it.isNotBlank() }
+                            ?: stringResource(R.string.profile_title_anonymous),
+                        style = MaterialTheme.typography.headlineSmall,
+                        color = MaterialTheme.colorScheme.onBackground,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    authState.email?.takeIf { authState.isSignedIn && it.isNotBlank() }?.let { email ->
+                        Spacer(modifier = Modifier.height(2.dp))
+                        Text(
+                            text = email,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+                IconButton(
+                    onClick = onOpenSettings,
+                    modifier = Modifier.testTag("profile_settings_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Settings,
+                        contentDescription = stringResource(R.string.cd_open_settings),
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
             }
+        }
 
+        LazyColumn(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .widthIn(max = 840.dp),
+            contentPadding = PaddingValues(top = 14.dp, bottom = 28.dp)
+        ) {
             item(key = "stats_row") {
                 Row(
                     modifier = Modifier
