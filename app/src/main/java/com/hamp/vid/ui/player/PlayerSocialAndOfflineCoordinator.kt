@@ -457,90 +457,19 @@ internal class PlayerSocialAndOfflineCoordinator(
         val existingStateComments = if (currentState.videoId == details.id) currentState.comments else emptyList()
         val existingStateCommentCount = if (currentState.videoId == details.id) currentState.commentCount else null
         val existingStateDisabled = if (currentState.videoId == details.id) currentState.commentsDisabled else false
-        val availableCaptionTracks = if (currentState.videoId == details.id) {
-            (currentState.captionTracks + details.captionTracks).distinctBy { it.id }
-        } else {
-            details.captionTracks
-        }
-        downloadRepository.launchBackgroundTask {
-            val existingRow = runCatching { libraryRepository.getOfflineExtras(details.id) }.getOrNull()
-
-            var commentsToSave = existingStateComments
-            var commentCount = existingStateCommentCount
-            var commentsDisabled = existingStateDisabled
-            if (spec.saveComments && commentsToSave.isEmpty() && !commentsDisabled && YOUTUBE_VIDEO_ID_REGEX.matches(details.id)) {
-                runCatching { youTubeRepository.fetchYouTubeComments(details.id) }.onSuccess { resp ->
-                    commentsToSave = resp.items
-                    commentCount = resp.commentCount
-                    commentsDisabled = resp.disabled
-                }
-            }
-
-            val tracksToFetch = if (spec.includeCaptions) {
-                val selectedIds = spec.captionTrackIds.toSet()
-                val explicit = if (selectedIds.isNotEmpty()) {
-                    availableCaptionTracks.filter { it.id in selectedIds }
-                        .take(DownloadComposerLogic.MAX_SELECTED_CAPTION_TRACKS)
-                } else {
-                    emptyList()
-                }
-                explicit.ifEmpty {
-                    listOfNotNull(OfflineExtrasCodec.selectPreferredOfflineCaptionTrack(availableCaptionTracks))
-                }
-            } else {
-                emptyList()
-            }
-
-            val cuesMap = mutableMapOf<String, List<CaptionCue>>()
-            tracksToFetch.forEach { track ->
-                val cues = runCatching { youTubeRepository.loadCaptions(track) }.getOrNull()
-                if (!cues.isNullOrEmpty()) {
-                    cuesMap[track.id] = cues
-                }
-            }
-
-            val merged = DownloadComposerLogic.mergeOfflineExtras(
-                existingCommentsJson = existingRow?.commentsJson,
-                existingCommentCount = existingRow?.commentCount,
-                existingCommentsDisabled = existingRow?.commentsDisabled ?: false,
-                existingCaptionsJson = existingRow?.captionsJson,
-                existingCaptionsLang = existingRow?.captionsLang,
-                newComments = commentsToSave,
-                newCommentCount = commentCount,
-                newCommentsDisabled = commentsDisabled,
-                saveComments = spec.saveComments,
-                newCaptionTracks = tracksToFetch,
-                newCaptionCues = cuesMap,
-                includeCaptions = spec.includeCaptions
-            )
-
-            runCatching {
-                libraryRepository.saveOfflineExtras(
-                    OfflineVideoExtrasEntity(
-                        videoId = details.id,
-                        title = details.title,
-                        channel = details.channel,
-                        channelId = details.channelId,
-                        thumbnail = details.thumbnail,
-                        description = details.description,
-                        publishedAt = details.publishedAt,
-                        views = details.views,
-                        likes = details.likes,
-                        duration = details.duration,
-                        durationSeconds = details.durationSeconds,
-                        commentsJson = merged.commentsJson,
-                        commentCount = merged.commentCount,
-                        commentsDisabled = merged.commentsDisabled,
-                        captionsJson = merged.captionsJson,
-                        captionsLang = merged.captionsLang,
-                        updatedAt = clockMs()
-                    )
-                )
-            }
-            if (merged.captions.tracks.isNotEmpty()) {
-                runCatching { downloadRepository.markHasCaptions(details.id, true) }
-            }
-        }
+        val extraCaptions = if (currentState.videoId == details.id) currentState.captionTracks else emptyList()
+        com.hamp.vid.ui.player.cacheOfflineExtrasForDownload(
+            details = details,
+            spec = spec,
+            youTubeRepository = youTubeRepository,
+            libraryRepository = libraryRepository,
+            downloadRepository = downloadRepository,
+            existingStateComments = existingStateComments,
+            existingStateCommentCount = existingStateCommentCount,
+            existingStateDisabled = existingStateDisabled,
+            extraCaptionTracks = extraCaptions,
+            clockMs = clockMs
+        )
     }
 
     fun removeDownloadFormat(item: OfflineDownloadItem) {

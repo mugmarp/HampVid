@@ -55,6 +55,10 @@ import androidx.compose.material3.NavigationRail
 import androidx.compose.material3.NavigationRailItem
 import androidx.compose.material3.NavigationRailItemDefaults
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarDuration
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -141,10 +145,12 @@ import com.hamp.vid.ui.navigation.SettingsSubscriptionsRoute
 import com.hamp.vid.domain.LiveState
 import com.hamp.vid.playback.isLikelyAudioOnlyUri
 import com.hamp.vid.ui.player.FloatingMiniPlayer
+import com.hamp.vid.ui.player.GlobalSaveOfflineSheetHost
 import com.hamp.vid.ui.player.PipControlBroadcastEffect
 import com.hamp.vid.ui.player.PlayerPipMath
 import com.hamp.vid.ui.player.PlayerScreen
 import com.hamp.vid.ui.player.PlayerViewModel
+import com.hamp.vid.ui.player.SaveOfflineSheetViewModel
 import com.hamp.vid.ui.player.buildPipParams
 import com.hamp.vid.ui.player.isPipSupported
 import com.hamp.vid.ui.player.rememberPipModeState
@@ -298,7 +304,17 @@ private fun HampVidAppShell(
     val currentDest = backStackEntry?.destination
     var pendingLibraryTabKey by rememberSaveable { mutableStateOf<String?>(null) }
     var pendingLibraryTabRequestId by rememberSaveable { mutableLongStateOf(0L) }
-    var pendingAutoOpenDownloadVideoId by rememberSaveable { mutableStateOf<String?>(null) }
+    val saveOfflineSheetVm: SaveOfflineSheetViewModel = viewModel(
+        factory = hampVidViewModelFactory { appInstance ->
+            SaveOfflineSheetViewModel(
+                youTubeRepository = appInstance.youTubeRepository,
+                libraryRepository = appInstance.libraryRepository,
+                downloadRepository = appInstance.downloadRepository
+            )
+        }
+    )
+    val globalSnackbarHostState = remember { SnackbarHostState() }
+    val saveOfflineFeedback by saveOfflineSheetVm.feedbackEvent.collectAsStateWithLifecycle()
     val networkProfile by app.networkMonitor.profile.collectAsStateWithLifecycle()
     var prevOffline by remember { mutableStateOf(networkProfile.isOffline) }
     var reconnectToken by rememberSaveable { mutableLongStateOf(0L) }
@@ -364,10 +380,8 @@ private fun HampVidAppShell(
         localUri: String? = null,
         playlistId: String? = null,
         startIndex: Int = 0,
-        queueOfflineDownloads: Boolean = false,
-        autoOpenDownload: Boolean = false
+        queueOfflineDownloads: Boolean = false
     ) {
-        pendingAutoOpenDownloadVideoId = if (autoOpenDownload) videoId else null
         val existing = playbackHolder.activeViewModel.value
         if (existing != null) {
             existing.openExternalVideo(
@@ -642,10 +656,24 @@ private fun HampVidAppShell(
     val navBarInsetBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
     val statusBarInsetTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
 
+    LaunchedEffect(saveOfflineFeedback) {
+        val event = saveOfflineFeedback ?: return@LaunchedEffect
+        saveOfflineSheetVm.consumeFeedback()
+        val result = globalSnackbarHostState.showSnackbar(
+            message = event.message,
+            actionLabel = if (event.queuedDownload) "View" else null,
+            duration = SnackbarDuration.Short
+        )
+        if (event.queuedDownload && result == SnackbarResult.ActionPerformed) {
+            openLibraryTab("offline")
+        }
+    }
+
     Box(modifier = Modifier.fillMaxSize()) {
         Scaffold(
             containerColor = MaterialTheme.colorScheme.background,
             contentWindowInsets = WindowInsets(0, 0, 0, 0),
+            snackbarHost = { SnackbarHost(globalSnackbarHostState) },
             bottomBar = {
                 if (showBottomNav) {
                     Surface(
@@ -864,13 +892,10 @@ private fun HampVidAppShell(
                                 )
                             },
                             onSaveOfflineVideo = { video ->
-                                openPlayerSession(
-                                    videoId = video.id,
-                                    title = video.title,
-                                    channel = video.channel,
-                                    thumbnail = video.thumbnail,
-                                    autoOpenDownload = true
-                                )
+                                val reusableDetails = activePlayerVm?.uiState?.value
+                                    ?.takeIf { it.videoId == video.id && !it.offlineOnly }
+                                    ?.details
+                                saveOfflineSheetVm.open(video, preloadedDetails = reusableDetails)
                             },
                             onOpenSearch = {
                                 navController.navigate(SearchRoute) {
@@ -902,13 +927,10 @@ private fun HampVidAppShell(
                                 )
                             },
                             onSaveOfflineVideo = { video ->
-                                openPlayerSession(
-                                    videoId = video.id,
-                                    title = video.title,
-                                    channel = video.channel,
-                                    thumbnail = video.thumbnail,
-                                    autoOpenDownload = true
-                                )
+                                val reusableDetails = activePlayerVm?.uiState?.value
+                                    ?.takeIf { it.videoId == video.id && !it.offlineOnly }
+                                    ?.details
+                                saveOfflineSheetVm.open(video, preloadedDetails = reusableDetails)
                             },
                             onBack = { navController.popBackStack() }
                         )
@@ -1082,12 +1104,6 @@ private fun HampVidAppShell(
                                 },
                                 onExternalAnyModalOpenChanged = { modalOpen ->
                                     playerAnyModalOpen = modalOpen
-                                },
-                                autoOpenDownload = pendingAutoOpenDownloadVideoId == args.videoId,
-                                onAutoOpenDownloadConsumed = {
-                                    if (pendingAutoOpenDownloadVideoId == args.videoId) {
-                                        pendingAutoOpenDownloadVideoId = null
-                                    }
                                 }
                             )
                         }
@@ -1197,6 +1213,11 @@ private fun HampVidAppShell(
                 }
             }
         }
+
+        GlobalSaveOfflineSheetHost(
+            viewModel = saveOfflineSheetVm,
+            app = app
+        )
     }
 }
 

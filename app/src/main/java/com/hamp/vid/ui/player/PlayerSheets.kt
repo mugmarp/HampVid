@@ -162,7 +162,7 @@ internal fun PlayerModalSheets(
 
     if (showDownloadSheet) {
         SaveOfflineComposerSheet(
-            state = state,
+            state = state.toSaveOfflineSheetState(),
             downloadsForVideo = downloadsForVideo,
             allowMobileData = allowMobileData,
             speedLimitKbps = speedLimitKbps,

@@ -108,7 +108,7 @@ import java.util.Locale
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 internal fun SaveOfflineComposerSheet(
-    state: PlayerUiState,
+    state: SaveOfflineSheetState,
     downloadsForVideo: List<OfflineDownloadItem>,
     allowMobileData: Boolean,
     speedLimitKbps: Int,
