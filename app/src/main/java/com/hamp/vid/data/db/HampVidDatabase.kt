@@ -17,9 +17,10 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         SubscriptionEntity::class,
         VideoCatalogEntity::class,
         OfflineVideoExtrasEntity::class,
-        DislikedVideoEntity::class
+        DislikedVideoEntity::class,
+        PendingSyncMutationEntity::class
     ],
-    version = 5,
+    version = 6,
     exportSchema = true
 )
 abstract class HampVidDatabase : RoomDatabase() {
@@ -90,6 +91,28 @@ abstract class HampVidDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_5_6 = object : Migration(5, 6) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `pending_sync_mutations` (
+                        `key` TEXT NOT NULL,
+                        `type` TEXT NOT NULL,
+                        `targetId` TEXT NOT NULL,
+                        `secondaryId` TEXT,
+                        `payload` TEXT NOT NULL,
+                        `title` TEXT NOT NULL,
+                        `channel` TEXT NOT NULL,
+                        `thumbnail` TEXT NOT NULL,
+                        `createdAt` INTEGER NOT NULL,
+                        `attempts` INTEGER NOT NULL,
+                        PRIMARY KEY(`key`)
+                    )
+                    """.trimIndent()
+                )
+            }
+        }
+
         @Volatile
         private var instance: HampVidDatabase? = null
 
@@ -100,7 +123,13 @@ abstract class HampVidDatabase : RoomDatabase() {
                     HampVidDatabase::class.java,
                     "hampvid_local.db"
                 )
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
+                    .addMigrations(
+                        MIGRATION_1_2,
+                        MIGRATION_2_3,
+                        MIGRATION_3_4,
+                        MIGRATION_4_5,
+                        MIGRATION_5_6
+                    )
                     .setJournalMode(JournalMode.WRITE_AHEAD_LOGGING)
                     .build()
                     .also { instance = it }

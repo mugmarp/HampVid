@@ -146,6 +146,21 @@ fun SettingsAccountScreen(
                 }
             }
         }
+        item(key = "sync_scope_info") {
+            SettingsSection(title = "WHAT SYNCS") {
+                SettingsRow(
+                    icon = Icons.Outlined.Sync,
+                    label = "YouTube sync",
+                    detail = "Subscriptions, custom playlists, likes & dislikes"
+                )
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant, thickness = 0.5.dp)
+                SettingsRow(
+                    icon = Icons.Outlined.CloudDone,
+                    label = "HampVid cloud backup",
+                    detail = "Watch history, resume progress & saved videos (YouTube doesn’t expose history or Watch Later via its API)"
+                )
+            }
+        }
         authState.statusMessage?.let { msg ->
             item(key = "account_status") {
                 val isNeutralStatus = msg.contains("cancelled", ignoreCase = true) ||

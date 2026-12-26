@@ -100,7 +100,10 @@ class DislikePersistenceTest {
             v4Helper.close()
 
             val db = Room.databaseBuilder(context, HampVidDatabase::class.java, dbName)
-                .addMigrations(HampVidDatabase.MIGRATION_4_5)
+                .addMigrations(
+                    HampVidDatabase.MIGRATION_4_5,
+                    HampVidDatabase.MIGRATION_5_6
+                )
                 .allowMainThreadQueries()
                 .build()
             try {

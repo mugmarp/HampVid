@@ -216,6 +216,24 @@ fun SettingsAboutScreen(
             }
         }
 
+        if (updateState is AppUpdateState.Error) {
+            item(key = "about_update_error") {
+                val errMsg = (updateState as AppUpdateState.Error).message
+                val mapped = remember(errMsg) {
+                    com.hamp.vid.data.AppErrorMapper.fromMessage(
+                        rawMessage = errMsg,
+                        context = com.hamp.vid.domain.ErrorContext.APP_UPDATE
+                    )
+                }
+                com.hamp.vid.ui.components.FriendlyErrorCard(
+                    error = mapped,
+                    compact = true,
+                    onRetry = { viewModel.checkForUpdates(force = true) },
+                    testTagPrefix = "about_update_error"
+                )
+            }
+        }
+
         item(key = "privacy_about_section") {
             SettingsSection(title = "PRIVACY & STORAGE") {
                 SettingsRow(

@@ -84,7 +84,8 @@ object AppErrorMapper {
         }
 
         causeChain.filterIsInstance<YouTubeApiException>().firstOrNull()?.let { api ->
-            return mapYouTubeApi(api, rawDetails, context)
+            val enrichedDetails = buildYouTubeApiDetails(rawDetails, api, isDebug)
+            return mapYouTubeApi(api, enrichedDetails, context)
         }
 
         causeChain.filterIsInstance<TransferStopped>().firstOrNull()?.let {
@@ -778,4 +779,29 @@ object AppErrorMapper {
         }.joinToString("\n")
         return AppErrorRedactor.sanitize(text, redactSensitive = !isDebug)
     }
+
+    private fun buildYouTubeApiDetails(
+        baseDetails: String,
+        api: YouTubeApiException,
+        isDebug: Boolean
+    ): String {
+        val header = listOfNotNull("HTTP ${api.code}", api.reason?.takeIf { it.isNotBlank() }).joinToString(" · ")
+        val body = api.rawBody?.trim().orEmpty()
+        val combined = buildString {
+            append(header)
+            if (baseDetails.isNotBlank() && !baseDetails.contains(header)) {
+                append('\n')
+                append(baseDetails)
+            } else if (baseDetails.isNotBlank()) {
+                clear()
+                append(baseDetails)
+            }
+            if (body.isNotEmpty() && !toString().contains(body)) {
+                append("\nResponse: ")
+                append(body)
+            }
+        }
+        return AppErrorRedactor.sanitize(combined, redactSensitive = !isDebug)
+    }
 }
+

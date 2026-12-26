@@ -57,7 +57,8 @@ class YouTubeAuthExpiredException(message: String) : IOException(message)
 class YouTubeApiException(
     val code: Int,
     val reason: String?,
-    message: String
+    message: String,
+    val rawBody: String? = null
 ) : IOException(message)
 
 class YouTubeAccountApi(
@@ -671,7 +672,8 @@ class YouTubeAccountApi(
             "subscriptionDuplicate" -> "Already subscribed to this channel on YouTube."
             else -> apiMsg ?: "YouTube API request failed (HTTP $code)."
         }
-        return YouTubeApiException(code, reason, friendly)
+        val safeRaw = raw.trim().take(1024).takeIf { it.isNotEmpty() }
+        return YouTubeApiException(code, reason, friendly, rawBody = safeRaw)
     }
 
     private fun extractThumbnail(snippet: JSONObject?): String {

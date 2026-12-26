@@ -133,3 +133,26 @@ data class PlaylistModel(
     val isSyncedWithYouTube: Boolean
         get() = source == PlaylistEntity.SOURCE_YOUTUBE && !remoteId.isNullOrBlank()
 }
+
+@Entity(tableName = "pending_sync_mutations")
+data class PendingSyncMutationEntity(
+    @PrimaryKey val key: String,
+    val type: String,
+    val targetId: String,
+    val secondaryId: String? = null,
+    val payload: String = "",
+    val title: String = "",
+    val channel: String = "",
+    val thumbnail: String = "",
+    val createdAt: Long = System.currentTimeMillis(),
+    val attempts: Int = 0
+) {
+    companion object {
+        const val TYPE_RATE_VIDEO = "RATE_VIDEO"
+        const val TYPE_SUBSCRIBE = "SUBSCRIBE"
+        const val TYPE_UNSUBSCRIBE = "UNSUBSCRIBE"
+        const val TYPE_ADD_PLAYLIST_ITEM = "ADD_PLAYLIST_ITEM"
+        const val TYPE_REMOVE_PLAYLIST_ITEM = "REMOVE_PLAYLIST_ITEM"
+    }
+}
+

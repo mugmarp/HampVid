@@ -306,12 +306,53 @@ interface HampVidDao {
         pruneVideoCatalog()
     }
 
+    @Query("SELECT * FROM pending_sync_mutations ORDER BY createdAt ASC")
+    suspend fun getAllPendingMutationsOnce(): List<PendingSyncMutationEntity>
+
+    @Query("SELECT COUNT(*) FROM pending_sync_mutations")
+    fun observePendingMutationCount(): Flow<Int>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertPendingMutation(mutation: PendingSyncMutationEntity)
+
+    @Query("DELETE FROM pending_sync_mutations WHERE `key` = :key")
+    suspend fun deletePendingMutation(key: String)
+
+    @Query("DELETE FROM pending_sync_mutations")
+    suspend fun clearPendingMutations()
+
+    @Transaction
+    suspend fun mergeLikedVideosFromYouTube(items: List<LikedVideoEntity>) {
+        if (items.isEmpty()) return
+        val existingLikes = getLikesOnce().associateBy { it.videoId }
+        val existingDislikes = getDislikesOnce().associateBy { it.videoId }
+        for (item in items) {
+            if (item.videoId.isBlank()) continue
+            val existingDislike = existingDislikes[item.videoId]
+            if (existingDislike != null && existingDislike.dislikedAt >= item.likedAt) {
+                continue
+            }
+            if (existingDislike != null) {
+                deleteDislike(item.videoId)
+            }
+            val existing = existingLikes[item.videoId]
+            if (existing == null || (existing.title.isBlank() && item.title.isNotBlank())) {
+                upsertLike(
+                    item.copy(
+                        likedAt = existing?.likedAt ?: item.likedAt
+                    )
+                )
+            }
+        }
+    }
+
     @Transaction
     suspend fun clearRemoteAccountCache() {
         clearRemoteSubscriptions()
         clearRemotePlaylists()
         clearPartialLocalPlaylistItemRemoteIds()
         clearPartialLocalPlaylistRemoteIds()
+        clearPendingMutations()
         pruneVideoCatalog()
     }
 
@@ -502,5 +543,6 @@ interface HampVidDao {
         clearSubscriptions()
         clearVideoCatalog()
         clearOfflineVideoExtras()
+        clearPendingMutations()
     }
 }

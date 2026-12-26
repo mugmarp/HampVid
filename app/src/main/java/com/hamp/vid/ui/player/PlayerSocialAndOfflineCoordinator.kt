@@ -216,7 +216,7 @@ internal class PlayerSocialAndOfflineCoordinator(
             libraryRepository.toggleLike(targetId, meta, currentlyLiked = wasLiked)
             if (youTubeSyncRepository.authManager.state.value.hasYouTubeScope) {
                 val rating = if (wasLiked) "none" else "like"
-                youTubeSyncRepository.rateVideoWithSync(targetId, rating)
+                youTubeSyncRepository.rateVideoWithSync(targetId, rating, meta = meta)
                     .onSuccess { msg -> uiState.update { it.copy(feedbackMessage = msg) } }
                     .onFailure { err ->
                         if (wasDisliked) {
@@ -242,7 +242,7 @@ internal class PlayerSocialAndOfflineCoordinator(
             libraryRepository.setDisliked(targetId, disliked = !wasDisliked, meta = meta)
             if (youTubeSyncRepository.authManager.state.value.hasYouTubeScope) {
                 val rating = if (wasDisliked) "none" else "dislike"
-                youTubeSyncRepository.rateVideoWithSync(targetId, rating)
+                youTubeSyncRepository.rateVideoWithSync(targetId, rating, meta = meta)
                     .onSuccess { msg -> uiState.update { it.copy(feedbackMessage = msg) } }
                     .onFailure { err ->
                         if (!wasDisliked && wasLiked) {

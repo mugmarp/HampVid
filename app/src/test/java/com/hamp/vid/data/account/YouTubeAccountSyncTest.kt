@@ -461,7 +461,8 @@ class YouTubeAccountSyncTest {
                     HampVidDatabase.MIGRATION_1_2,
                     HampVidDatabase.MIGRATION_2_3,
                     HampVidDatabase.MIGRATION_3_4,
-                    HampVidDatabase.MIGRATION_4_5
+                    HampVidDatabase.MIGRATION_4_5,
+                    HampVidDatabase.MIGRATION_5_6
                 )
                 .allowMainThreadQueries()
                 .build()
@@ -587,7 +588,8 @@ class YouTubeAccountSyncTest {
                 .addMigrations(
                     HampVidDatabase.MIGRATION_2_3,
                     HampVidDatabase.MIGRATION_3_4,
-                    HampVidDatabase.MIGRATION_4_5
+                    HampVidDatabase.MIGRATION_4_5,
+                    HampVidDatabase.MIGRATION_5_6
                 )
                 .allowMainThreadQueries()
                 .build()

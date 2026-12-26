@@ -469,7 +469,14 @@ fun looksLikeErrorMessage(msg: String): Boolean {
         lower.contains("http ") ||
         lower.contains("timed out") ||
         lower.contains("not a bot") ||
-        lower.contains("unavailable")
+        lower.contains("unavailable") ||
+        lower.contains("no space") ||
+        lower.contains("not found") ||
+        lower.contains("invalid") ||
+        lower.contains("blocked") ||
+        lower.contains("denied") ||
+        lower.contains("offline") ||
+        lower.contains("unreachable")
 }
 
 private fun errorIconFor(category: ErrorCategory): ImageVector = when (category) {

@@ -622,8 +622,11 @@ class LibraryRepository(
     suspend fun replaceRemoteSubscriptions(subs: List<SubscriptionEntity>) {
         dao.replaceRemoteSubscriptions(subs)
         if (cloudSync != null && isCloudSyncActive()) {
-            for (sub in subs.take(50)) {
-                cloudSync.upsertSubscription(sub)
+            for (chunk in subs.chunked(25)) {
+                for (sub in chunk) {
+                    cloudSync.upsertSubscription(sub)
+                }
+                kotlinx.coroutines.yield()
             }
         }
     }
@@ -636,19 +639,110 @@ class LibraryRepository(
         dao.replaceRemotePlaylists(playlists, items, catalog)
         if (cloudSync != null && isCloudSyncActive()) {
             val grouped = items.groupBy { it.playlistId }
-            for (pl in playlists.take(30)) {
-                cloudSync.upsertPlaylist(
-                    PlaylistModel(
-                        id = pl.id,
-                        name = pl.name,
-                        isPrivate = pl.isPrivate,
-                        createdAt = pl.createdAt,
-                        videoIds = grouped[pl.id]?.map { it.videoId }.orEmpty(),
-                        source = pl.source,
-                        remoteId = pl.remoteId,
-                        syncedAt = pl.syncedAt
+            for (chunk in playlists.chunked(15)) {
+                for (pl in chunk) {
+                    cloudSync.upsertPlaylist(
+                        PlaylistModel(
+                            id = pl.id,
+                            name = pl.name,
+                            isPrivate = pl.isPrivate,
+                            createdAt = pl.createdAt,
+                            videoIds = grouped[pl.id]?.map { it.videoId }.orEmpty(),
+                            source = pl.source,
+                            remoteId = pl.remoteId,
+                            syncedAt = pl.syncedAt
+                        )
+                    )
+                }
+                kotlinx.coroutines.yield()
+            }
+        }
+    }
+
+    val pendingMutationCount: Flow<Int> = dao.observePendingMutationCount()
+
+    suspend fun getPendingMutations(): List<PendingSyncMutationEntity> =
+        dao.getAllPendingMutationsOnce()
+
+    suspend fun enqueuePendingMutation(mutation: PendingSyncMutationEntity) {
+        dao.upsertPendingMutation(mutation)
+    }
+
+    suspend fun deletePendingMutation(key: String) {
+        dao.deletePendingMutation(key)
+    }
+
+    suspend fun mergeLikedVideosFromYouTube(
+        items: List<LikedVideoEntity>,
+        skipVideoIds: Set<String> = emptySet()
+    ): Int {
+        val filtered = if (skipVideoIds.isEmpty()) items else items.filter { it.videoId !in skipVideoIds }
+        if (filtered.isEmpty()) return 0
+        val beforeIds = dao.getLikesOnce().mapTo(HashSet()) { it.videoId }
+        dao.mergeLikedVideosFromYouTube(filtered)
+        val newlyAdded = filtered.filter { it.videoId !in beforeIds }
+        if (newlyAdded.isNotEmpty() && cloudSync != null && isCloudSyncActive()) {
+            for (chunk in newlyAdded.chunked(25)) {
+                for (item in chunk) {
+                    cloudSync.setVideoLiked(
+                        videoId = item.videoId,
+                        title = item.title,
+                        channel = item.channel,
+                        thumbnail = item.thumbnail,
+                        liked = true,
+                        likedAtMs = item.likedAt
+                    )
+                }
+                kotlinx.coroutines.yield()
+            }
+        }
+        return filtered.size
+    }
+
+    suspend fun mirrorLikedPlaylistItemLocally(
+        videoId: String,
+        meta: LocalVideoMetadata?,
+        liked: Boolean
+    ) {
+        val likedPlaylistId = "yt-LL"
+        if (liked) {
+            val now = System.currentTimeMillis()
+            if (dao.getPlaylistById(likedPlaylistId) == null) {
+                dao.insertPlaylist(
+                    PlaylistEntity(
+                        id = likedPlaylistId,
+                        name = "Liked Videos",
+                        isPrivate = true,
+                        createdAt = now,
+                        source = PlaylistEntity.SOURCE_YOUTUBE,
+                        remoteId = "LL",
+                        syncedAt = now
                     )
                 )
+            }
+            if (meta != null) {
+                dao.upsertVideoCatalog(
+                    VideoCatalogEntity(videoId, meta.title, meta.channel, meta.thumbnail, now)
+                )
+            }
+            val existing = dao.getPlaylistItem(likedPlaylistId, videoId)
+            if (existing == null) {
+                val minPos = dao.getPlaylistItemsForPlaylist(likedPlaylistId).minOfOrNull { it.position } ?: 1L
+                dao.addVideoToPlaylist(
+                    PlaylistItemEntity(
+                        playlistId = likedPlaylistId,
+                        videoId = videoId,
+                        position = minPos - 1L,
+                        remoteItemId = null
+                    )
+                )
+                syncPlaylistToCloud(likedPlaylistId)
+            }
+        } else {
+            val existing = dao.getPlaylistItem(likedPlaylistId, videoId)
+            if (existing != null) {
+                dao.removeVideoFromPlaylist(likedPlaylistId, videoId)
+                syncPlaylistToCloud(likedPlaylistId)
             }
         }
     }
