@@ -4,6 +4,7 @@ import com.hamp.vid.data.DefaultScreenOrientation
 import com.hamp.vid.domain.AudioTrackOption
 import com.hamp.vid.domain.CaptionCue
 import com.hamp.vid.domain.CaptionTrack
+import com.hamp.vid.domain.CommentSort
 import com.hamp.vid.domain.ContentType
 import com.hamp.vid.domain.LiveComment
 import com.hamp.vid.domain.LiveVideo
@@ -90,6 +91,13 @@ data class PlayerUiState(
     val commentsLoadingMore: Boolean = false,
     val commentsPageError: String? = null,
     val commentsPageErrorDetail: UserFacingError? = null,
+    val commentSort: CommentSort = CommentSort.TOP,
+    val commentSortTokens: Map<CommentSort, String> = emptyMap(),
+    val commentRepliesByParentId: Map<String, List<LiveComment>> = emptyMap(),
+    val commentRepliesNextPage: Map<String, String?> = emptyMap(),
+    val loadingRepliesCommentIds: Set<String> = emptySet(),
+    val expandedReplyCommentIds: Set<String> = emptySet(),
+    val commentRepliesErrors: Map<String, String> = emptyMap(),
     val resolvingDownload: Boolean = false,
     val downloadSourcesRefreshing: Boolean = false,
     val downloadSourcesError: String? = null,

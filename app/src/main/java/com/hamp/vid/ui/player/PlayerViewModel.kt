@@ -768,6 +768,13 @@ class PlayerViewModel(
                 commentsLoadingMore = false,
                 commentsPageError = null,
                 commentsPageErrorDetail = null,
+                commentSort = com.hamp.vid.domain.CommentSort.TOP,
+                commentSortTokens = emptyMap(),
+                commentRepliesByParentId = emptyMap(),
+                commentRepliesNextPage = emptyMap(),
+                loadingRepliesCommentIds = emptySet(),
+                expandedReplyCommentIds = emptySet(),
+                commentRepliesErrors = emptyMap(),
                 resolvingDownload = false,
                 downloadSourcesRefreshing = false,
                 downloadSourcesError = null,
@@ -866,6 +873,13 @@ class PlayerViewModel(
                 commentsLoadingMore = false,
                 commentsPageError = null,
                 commentsPageErrorDetail = null,
+                commentSort = com.hamp.vid.domain.CommentSort.TOP,
+                commentSortTokens = emptyMap(),
+                commentRepliesByParentId = emptyMap(),
+                commentRepliesNextPage = emptyMap(),
+                loadingRepliesCommentIds = emptySet(),
+                expandedReplyCommentIds = emptySet(),
+                commentRepliesErrors = emptyMap(),
                 resolvingDownload = false,
                 downloadSourcesRefreshing = false,
                 downloadSourcesError = null,
@@ -1352,7 +1366,12 @@ class PlayerViewModel(
                         commentsDisabled = resolvedCommentsDisabled,
                         commentsLoading = false,
                         commentsError = resolvedCommentsError,
-                        commentsErrorDetail = resolvedCommentsErrorDetail
+                        commentsErrorDetail = resolvedCommentsErrorDetail,
+                        commentSortTokens = if (keepExistingComments) {
+                            cur.commentSortTokens
+                        } else {
+                            commentsResp?.sortOptions?.takeIf { it.isNotEmpty() } ?: cur.commentSortTokens
+                        }
                     )
                 }
             }
@@ -1432,7 +1451,8 @@ class PlayerViewModel(
                             commentsDisabled = resp.disabled,
                             commentsLoading = false,
                             commentsError = null,
-                            commentsErrorDetail = null
+                            commentsErrorDetail = null,
+                            commentSortTokens = resp.sortOptions.ifEmpty { it.commentSortTokens }
                         )
                     }
                 }
@@ -1486,6 +1506,131 @@ class PlayerViewModel(
                             commentsLoadingMore = false,
                             commentsPageError = mapped.message,
                             commentsPageErrorDetail = mapped
+                        )
+                    }
+                }
+        }
+    }
+
+    fun selectCommentSort(sort: com.hamp.vid.domain.CommentSort) {
+        val state = _uiState.value
+        if (state.commentSort == sort || state.offlineOnly) return
+        val sortToken = state.commentSortTokens[sort]
+        if (sortToken.isNullOrBlank()) {
+            _uiState.update { it.copy(commentSort = sort) }
+            return
+        }
+        val targetId = state.videoId
+        commentsJob?.cancel()
+        commentsLoadMoreJob?.cancel()
+        _uiState.update {
+            it.copy(
+                commentSort = sort,
+                commentsLoading = true,
+                commentsError = null,
+                commentsErrorDetail = null,
+                commentsPageError = null,
+                commentsPageErrorDetail = null,
+                commentRepliesByParentId = emptyMap(),
+                commentRepliesNextPage = emptyMap(),
+                loadingRepliesCommentIds = emptySet(),
+                expandedReplyCommentIds = emptySet(),
+                commentRepliesErrors = emptyMap()
+            )
+        }
+        commentsJob = viewModelScope.launch {
+            runCatching { youTubeRepository.fetchYouTubeComments(targetId, sortToken) }
+                .onSuccess { resp ->
+                    if (targetId != activeVideoId) return@onSuccess
+                    _uiState.update { cur ->
+                        cur.copy(
+                            comments = resp.items,
+                            commentCount = resp.commentCount ?: cur.commentCount,
+                            commentsNextPage = resp.nextPage,
+                            commentsDisabled = resp.disabled,
+                            commentsLoading = false,
+                            commentsError = null,
+                            commentsErrorDetail = null,
+                            commentSortTokens = resp.sortOptions.ifEmpty { cur.commentSortTokens }
+                        )
+                    }
+                }
+                .onFailure { err ->
+                    if (targetId != activeVideoId) return@onFailure
+                    val mapped = com.hamp.vid.data.AppErrorMapper.from(
+                        err,
+                        context = com.hamp.vid.domain.ErrorContext.COMMENTS
+                    )
+                    _uiState.update {
+                        it.copy(
+                            commentsLoading = false,
+                            commentsError = mapped.message,
+                            commentsErrorDetail = mapped
+                        )
+                    }
+                }
+        }
+    }
+
+    fun toggleCommentReplies(comment: com.hamp.vid.domain.LiveComment) {
+        val id = comment.id
+        val state = _uiState.value
+        if (id in state.expandedReplyCommentIds) {
+            _uiState.update { it.copy(expandedReplyCommentIds = it.expandedReplyCommentIds - id) }
+            return
+        }
+        _uiState.update { it.copy(expandedReplyCommentIds = it.expandedReplyCommentIds + id) }
+        val alreadyLoaded = !state.commentRepliesByParentId[id].isNullOrEmpty()
+        val token = comment.repliesContinuation
+        if (alreadyLoaded || state.offlineOnly || token.isNullOrBlank() || id in state.loadingRepliesCommentIds) {
+            return
+        }
+        fetchRepliesForComment(id, token, append = false)
+    }
+
+    fun loadMoreCommentReplies(commentId: String) {
+        val state = _uiState.value
+        if (state.offlineOnly || commentId in state.loadingRepliesCommentIds) return
+        val nextToken = state.commentRepliesNextPage[commentId]
+            ?: state.comments.firstOrNull { it.id == commentId }?.repliesContinuation
+            ?: return
+        val hasExisting = !state.commentRepliesByParentId[commentId].isNullOrEmpty()
+        fetchRepliesForComment(commentId, nextToken, append = hasExisting)
+    }
+
+    private fun fetchRepliesForComment(commentId: String, token: String, append: Boolean) {
+        val targetVideoId = activeVideoId
+        _uiState.update {
+            it.copy(
+                loadingRepliesCommentIds = it.loadingRepliesCommentIds + commentId,
+                commentRepliesErrors = it.commentRepliesErrors - commentId
+            )
+        }
+        viewModelScope.launch {
+            runCatching { youTubeRepository.fetchYouTubeCommentReplies(token) }
+                .onSuccess { resp ->
+                    if (targetVideoId != activeVideoId) return@onSuccess
+                    _uiState.update { cur ->
+                        val existing = if (append) cur.commentRepliesByParentId[commentId].orEmpty() else emptyList()
+                        val merged = (existing + resp.items).distinctBy { it.id }
+                        cur.copy(
+                            commentRepliesByParentId = cur.commentRepliesByParentId + (commentId to merged),
+                            commentRepliesNextPage = cur.commentRepliesNextPage + (commentId to resp.nextPage),
+                            loadingRepliesCommentIds = cur.loadingRepliesCommentIds - commentId,
+                            commentRepliesErrors = cur.commentRepliesErrors - commentId
+                        )
+                    }
+                }
+                .onFailure { err ->
+                    if (targetVideoId != activeVideoId) return@onFailure
+                    val mapped = com.hamp.vid.data.AppErrorMapper.from(
+                        err,
+                        context = com.hamp.vid.domain.ErrorContext.COMMENTS
+                    )
+                    _uiState.update {
+                        it.copy(
+                            loadingRepliesCommentIds = it.loadingRepliesCommentIds - commentId,
+                            commentRepliesErrors = it.commentRepliesErrors + (commentId to mapped.message)
                         )
                     }
                 }

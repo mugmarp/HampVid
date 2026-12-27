@@ -2,6 +2,7 @@ package com.hamp.vid.data.innertube
 
 import android.util.Log
 import com.hamp.vid.data.captions.CaptionsService
+import com.hamp.vid.domain.CommentSort
 import com.hamp.vid.domain.ContentType
 import com.hamp.vid.domain.DownloadFormat
 import com.hamp.vid.domain.LiveComment
@@ -781,13 +782,39 @@ object PlayerExtractor {
                 }.getOrNull() ?: return@postWithCascade false
                 val initial = withContext(Dispatchers.Default) { runCatching { parseCommentsPage(continued) }.getOrNull() }
                     ?: return@postWithCascade false
-                resolvedPage = initial.copy(commentCount = initial.commentCount ?: page.commentCount)
+                resolvedPage = initial.copy(
+                    commentCount = initial.commentCount ?: page.commentCount,
+                    sortOptions = initial.sortOptions.ifEmpty { page.sortOptions }
+                )
             } else {
                 resolvedPage = page
             }
             true
         }
         return resolvedPage ?: throw IllegalStateException("The comments response format could not be read.")
+    }
+
+    suspend fun extractCommentReplies(
+        client: InnerTubeClient,
+        continuation: String,
+        region: String = InnerTubeConstants.defaultRegion(),
+        language: String = InnerTubeConstants.defaultLanguage()
+    ): LiveCommentsResponse {
+        var resolvedPage: LiveCommentsResponse? = null
+        client.postWithCascade(
+            endpoint = "next",
+            bodyBuilder = { JSONObject().put("continuation", continuation) },
+            clientOrder = listOf(InnerTubeConstants.WEB, InnerTubeConstants.MWEB),
+            region = region,
+            language = language
+        ) { response, _ ->
+            val page = withContext(Dispatchers.Default) {
+                runCatching { parseCommentsPage(response) }.getOrNull()
+            } ?: return@postWithCascade false
+            resolvedPage = page
+            true
+        }
+        return resolvedPage ?: throw IllegalStateException("The replies response format could not be read.")
     }
 
     private fun parseCount(value: Any?): Long? {
@@ -865,7 +892,12 @@ object PlayerExtractor {
                     ?: continue
                 val itemsArr = action.optJSONArray("continuationItems") ?: continue
                 val targetId = action.optString("targetId")
-                if (targetId == "comments-section" || targetId == "comment-item-section") recognized = true
+                if (targetId == "comments-section" ||
+                    targetId == "comment-item-section" ||
+                    targetId.startsWith("comment-replies-item-")
+                ) {
+                    recognized = true
+                }
                 for (j in 0 until itemsArr.length()) {
                     itemsArr.optJSONObject(j)?.let { entries.add(it) }
                 }
@@ -885,14 +917,71 @@ object PlayerExtractor {
             }
 
         val items = LinkedHashMap<String, LiveComment>()
+        val sortOptions = LinkedHashMap<CommentSort, String>()
         var commentCount: Long? = null
         var nextPage: String? = null
         var disabled = false
+
+        fun extractRepliesInfo(threadObj: JSONObject?): Pair<String?, Long> {
+            val repliesRenderer = threadObj
+                ?.optJSONObject("replies")
+                ?.optJSONObject("commentRepliesRenderer")
+                ?: return null to 0L
+            var cont: String? = null
+            val contents = repliesRenderer.optJSONArray("contents")
+            if (contents != null) {
+                for (k in 0 until contents.length()) {
+                    val item = contents.optJSONObject(k) ?: continue
+                    continuationToken(item)?.let {
+                        cont = it
+                        break
+                    }
+                }
+            }
+            if (cont == null) {
+                cont = repliesRenderer.optJSONObject("continuations")
+                    ?.optJSONObject("nextContinuationData")
+                    ?.optString("continuation")
+                    ?.takeIf { it.isNotEmpty() }
+            }
+            if (cont == null) {
+                cont = repliesRenderer.optJSONObject("viewReplies")
+                    ?.optJSONObject("buttonRenderer")
+                    ?.optJSONObject("command")
+                    ?.optJSONObject("continuationCommand")
+                    ?.optString("token")
+                    ?.takeIf { it.isNotEmpty() }
+            }
+            val viewText = BrowseExtractor.extractText(
+                repliesRenderer.optJSONObject("viewReplies")?.optJSONObject("buttonRenderer")?.opt("text")
+            )
+            val parsedCount = Regex("""\d+(?:,\d+)*""").find(viewText)
+                ?.value?.replace(",", "")?.toLongOrNull() ?: 0L
+            return cont to parsedCount
+        }
 
         for (entry in entries) {
             entry.optJSONObject("commentsHeaderRenderer")?.let { header ->
                 recognized = true
                 commentCount = parseCount(header.opt("countText") ?: header.opt("commentsCount"))
+                val subMenuItems = header.optJSONObject("sortMenu")
+                    ?.optJSONObject("sortFilterSubMenuRenderer")
+                    ?.optJSONArray("subMenuItems")
+                if (subMenuItems != null) {
+                    for (k in 0 until subMenuItems.length()) {
+                        val sub = subMenuItems.optJSONObject(k) ?: continue
+                        val label = sub.optString("title").trim().lowercase()
+                        val token = sub.optJSONObject("serviceEndpoint")
+                            ?.optJSONObject("continuationCommand")
+                            ?.optString("token")
+                            ?.takeIf { it.isNotBlank() }
+                            ?: continue
+                        when {
+                            label.contains("top") -> sortOptions[CommentSort.TOP] = token
+                            label.contains("new") || label.contains("recent") -> sortOptions[CommentSort.NEWEST] = token
+                        }
+                    }
+                }
             }
             entry.optJSONObject("messageRenderer")?.let { msgObj ->
                 val message = BrowseExtractor.extractText(msgObj.opt("text"))
@@ -912,6 +1001,7 @@ object PlayerExtractor {
             val viewModel = thread?.optJSONObject("commentViewModel")?.optJSONObject("commentViewModel")
                 ?: thread?.optJSONObject("commentViewModel")
                 ?: entry.optJSONObject("commentViewModel")
+            val (repliesCont, repliesFromBtn) = extractRepliesInfo(thread)
 
             if (renderer != null) {
                 recognized = true
@@ -923,6 +1013,9 @@ object PlayerExtractor {
                 val thumb = renderer.optJSONObject("authorThumbnail")
                     ?.optJSONArray("thumbnails")
                     ?.optJSONObject(0)?.optString("url") ?: ""
+                val replyCount = (parseCount(renderer.opt("replyCount")) ?: 0L).coerceAtLeast(repliesFromBtn)
+                val isCreator = renderer.optBoolean("authorIsChannelOwner", false)
+                val isPinned = renderer.optJSONObject("pinnedCommentBadge") != null
                 items[id] = LiveComment(
                     id = id,
                     author = BrowseExtractor.extractText(renderer.opt("authorText")),
@@ -930,7 +1023,11 @@ object PlayerExtractor {
                     text = BrowseExtractor.extractText(renderer.opt("contentText")),
                     published = BrowseExtractor.extractText(renderer.opt("publishedTimeText")),
                     likes = parseCount(renderer.opt("likeCount") ?: renderer.opt("voteCount")) ?: 0L,
-                    thumbnail = thumb
+                    thumbnail = thumb,
+                    replyCount = replyCount,
+                    repliesContinuation = repliesCont,
+                    isCreator = isCreator,
+                    isPinned = isPinned
                 )
             } else if (viewModel != null) {
                 recognized = true
@@ -953,14 +1050,23 @@ object PlayerExtractor {
                         ?.optJSONObject("image")
                         ?.optJSONArray("sources")
                         ?.optJSONObject(0)?.optString("url") ?: ""
+                val toolbar = entity.optJSONObject("toolbar")
+                val replyCount = (parseCount(toolbar?.opt("replyCount")) ?: 0L).coerceAtLeast(repliesFromBtn)
+                val isCreator = author.optBoolean("isCreator", false)
+                val isPinned = viewModel.optString("pinnedText").isNotBlank() ||
+                    properties.optJSONObject("authorBadge") != null
                 items[id] = LiveComment(
                     id = id,
                     author = BrowseExtractor.extractText(author.opt("displayName")),
                     authorUrl = channel?.let { "https://www.youtube.com/channel/$it" } ?: "",
                     text = BrowseExtractor.extractText(properties.opt("content")),
                     published = BrowseExtractor.extractText(properties.opt("publishedTime")),
-                    likes = parseCount(entity.optJSONObject("toolbar")?.opt("likeCountNotliked")) ?: 0L,
-                    thumbnail = thumb
+                    likes = parseCount(toolbar?.opt("likeCountNotliked")) ?: 0L,
+                    thumbnail = thumb,
+                    replyCount = replyCount,
+                    repliesContinuation = repliesCont,
+                    isCreator = isCreator,
+                    isPinned = isPinned
                 )
             }
         }
@@ -972,7 +1078,8 @@ object PlayerExtractor {
             commentCount = commentCount,
             items = items.values.toList(),
             nextPage = if (effectiveDisabled) null else nextPage,
-            disabled = effectiveDisabled
+            disabled = effectiveDisabled,
+            sortOptions = sortOptions
         )
     }
 }

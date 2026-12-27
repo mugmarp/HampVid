@@ -30,6 +30,9 @@ object OfflineExtrasCodec {
                     put("published", c.published)
                     put("likes", c.likes)
                     put("thumbnail", c.thumbnail)
+                    if (c.replyCount > 0L) put("replyCount", c.replyCount)
+                    if (c.isCreator) put("isCreator", true)
+                    if (c.isPinned) put("isPinned", true)
                 }
             )
         }
@@ -51,7 +54,10 @@ object OfflineExtrasCodec {
                             text = obj.optString("text"),
                             published = obj.optString("published"),
                             likes = obj.optLong("likes", 0L),
-                            thumbnail = obj.optString("thumbnail")
+                            thumbnail = obj.optString("thumbnail"),
+                            replyCount = obj.optLong("replyCount", 0L),
+                            isCreator = obj.optBoolean("isCreator", false),
+                            isPinned = obj.optBoolean("isPinned", false)
                         )
                     )
                 }

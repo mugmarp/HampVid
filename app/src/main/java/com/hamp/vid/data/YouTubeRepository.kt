@@ -287,6 +287,9 @@ class YouTubeRepository(
     suspend fun fetchYouTubeComments(id: String, continuation: String? = null): LiveCommentsResponse =
         PlayerExtractor.extractComments(innerTube, id, continuation)
 
+    suspend fun fetchYouTubeCommentReplies(continuation: String): LiveCommentsResponse =
+        PlayerExtractor.extractCommentReplies(innerTube, continuation)
+
     suspend fun loadCaptions(track: CaptionTrack): List<CaptionCue> =
         CaptionsService.loadCaptionTrack(innerTube.httpClient, track)
 

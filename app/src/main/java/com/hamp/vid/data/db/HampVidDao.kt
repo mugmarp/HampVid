@@ -24,6 +24,9 @@ interface HampVidDao {
     @Query("DELETE FROM history WHERE videoId NOT IN (SELECT videoId FROM history ORDER BY lastWatchedAt DESC LIMIT :keepLimit)")
     suspend fun pruneHistory(keepLimit: Int = 100)
 
+    @Query("DELETE FROM history WHERE videoId = :videoId")
+    suspend fun deleteHistoryItem(videoId: String)
+
     @Query("DELETE FROM history")
     suspend fun clearHistory()
 

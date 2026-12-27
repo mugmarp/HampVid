@@ -241,6 +241,11 @@ data class LiveVideoDetails(
     val chapters: List<VideoChapter> = emptyList()
 )
 
+enum class CommentSort(val key: String, val label: String) {
+    TOP("top", "Top"),
+    NEWEST("newest", "Newest")
+}
+
 data class LiveComment(
     val id: String,
     val author: String,
@@ -248,14 +253,19 @@ data class LiveComment(
     val text: String,
     val published: String,
     val likes: Long,
-    val thumbnail: String
+    val thumbnail: String,
+    val replyCount: Long = 0L,
+    val repliesContinuation: String? = null,
+    val isCreator: Boolean = false,
+    val isPinned: Boolean = false
 )
 
 data class LiveCommentsResponse(
     val commentCount: Long?,
     val items: List<LiveComment>,
     val nextPage: String?,
-    val disabled: Boolean
+    val disabled: Boolean,
+    val sortOptions: Map<CommentSort, String> = emptyMap()
 )
 
 data class DiscoveryResult(

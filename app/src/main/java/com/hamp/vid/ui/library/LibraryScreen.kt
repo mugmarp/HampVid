@@ -105,10 +105,15 @@ import androidx.compose.material3.Surface
 import com.hamp.vid.data.db.LocalVideoMetadata
 import com.hamp.vid.data.db.PlaylistModel
 import com.hamp.vid.data.download.OfflineDownloadItem
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Search
 import com.hamp.vid.domain.DownloadHubFilter
+import com.hamp.vid.domain.DownloadHubSort
 import com.hamp.vid.domain.DownloadsHubLogic
+import com.hamp.vid.domain.LiveVideo
 import com.hamp.vid.domain.MediaSelection
 import com.hamp.vid.ui.components.HampVidCategoryChip
+import com.hamp.vid.ui.components.SaveVideoToPlaylistSheet
 import com.hamp.vid.ui.theme.HampVidColors
 import com.hamp.vid.ui.theme.HampVidSemantic
 import java.util.Locale
@@ -155,6 +160,8 @@ fun LibraryScreen(
     var userPullPending by remember { mutableStateOf(false) }
     var pendingResumeAll by rememberSaveable { mutableStateOf(false) }
     var pendingSaveItemId by rememberSaveable { mutableStateOf<Int?>(null) }
+    var historyOptionsVideoId by rememberSaveable { mutableStateOf<String?>(null) }
+    var playlistPickerVideoId by rememberSaveable { mutableStateOf<String?>(null) }
     val downloadToDelete = remember(downloads, downloadToDeleteId) {
         downloadToDeleteId?.let { id -> downloads.firstOrNull { it.id == id } }
     }
@@ -281,6 +288,34 @@ fun LibraryScreen(
             sort = state.downloadsSort,
             query = state.downloadsSearchQuery
         )
+    }
+    val offlineDateSections = remember(filteredDownloads, state.downloadsSort) {
+        if (state.downloadsSort == DownloadHubSort.NEWEST) {
+            LibraryFilterHelpers.groupByDateBucket(
+                items = filteredDownloads,
+                timestampSelector = { it.downloadedAt }
+            )
+        } else {
+            emptyList()
+        }
+    }
+    val filteredHistory = remember(history, catalog, state.historySearchQuery, state.historyFilter) {
+        LibraryFilterHelpers.filterHistory(
+            history = history,
+            catalog = catalog,
+            query = state.historySearchQuery,
+            filter = state.historyFilter
+        )
+    }
+    val historyDateSections = remember(filteredHistory) {
+        LibraryFilterHelpers.groupByDateBucket(
+            items = filteredHistory,
+            timestampSelector = { it.lastWatchedAt }
+        )
+    }
+    val savedIdSet = remember(savedIds) { savedIds.toSet() }
+    val recentIds = remember(history, savedIds, likedIds) {
+        (history.map { it.videoId } + savedIds + likedIds).distinct().take(24)
     }
 
     Scaffold(
@@ -653,6 +688,103 @@ fun LibraryScreen(
                                                 actionTestTag = "downloads_reset_filters_button"
                                             )
                                         }
+                                    } else if (state.downloadsSort == DownloadHubSort.NEWEST && offlineDateSections.isNotEmpty()) {
+                                        offlineDateSections.forEach { section ->
+                                            item(key = "offline_date_${section.key}") {
+                                                LibraryDateHeader(
+                                                    label = section.label,
+                                                    summary = LibraryFilterHelpers.formatOfflineDateSummary(section.items)
+                                                )
+                                            }
+                                            if (isTwoColumn) {
+                                                val downloadRows = section.items.chunked(2)
+                                                items(downloadRows, key = { "od_${section.key}_" + it.joinToString("|") { d -> d.fileName } }) { pair ->
+                                                    Row(
+                                                        modifier = Modifier.fillMaxWidth(),
+                                                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                                    ) {
+                                                        pair.forEach { item ->
+                                                            Box(modifier = Modifier.weight(1f)) {
+                                                                DownloadHubCard(
+                                                                    item = item,
+                                                                    onOpenOffline = {
+                                                                        if (item.status == "completed" && item.uri != null) {
+                                                                            onOpenVideo(
+                                                                                item.videoId,
+                                                                                item.effectiveTitle,
+                                                                                item.channel,
+                                                                                item.thumbnail,
+                                                                                item.uri,
+                                                                                null,
+                                                                                0,
+                                                                                true
+                                                                            )
+                                                                        }
+                                                                    },
+                                                                    onOpenSourceOnline = {
+                                                                        onOpenVideo(
+                                                                            item.videoId,
+                                                                            item.effectiveTitle,
+                                                                            item.channel,
+                                                                            item.thumbnail,
+                                                                            null,
+                                                                            null,
+                                                                            0,
+                                                                            false
+                                                                        )
+                                                                    },
+                                                                    onPause = { viewModel.pauseDownload(item) },
+                                                                    onResumeOrRetry = { resumeDownloadWithNotificationCheck(item) },
+                                                                    onRename = { downloadToRenameId = item.id },
+                                                                    onSaveToDevice = { launchSaveToDevice(item) },
+                                                                    onExport = { viewModel.exportDownload(context, item) },
+                                                                    onDelete = { downloadToDeleteId = item.id }
+                                                                )
+                                                            }
+                                                        }
+                                                        if (pair.size == 1) Spacer(modifier = Modifier.weight(1f))
+                                                    }
+                                                }
+                                            } else {
+                                                items(section.items, key = { "od_${section.key}_${it.fileName}" }) { item ->
+                                                    DownloadHubCard(
+                                                        item = item,
+                                                        onOpenOffline = {
+                                                            if (item.status == "completed" && item.uri != null) {
+                                                                onOpenVideo(
+                                                                    item.videoId,
+                                                                    item.effectiveTitle,
+                                                                    item.channel,
+                                                                    item.thumbnail,
+                                                                    item.uri,
+                                                                    null,
+                                                                    0,
+                                                                    true
+                                                                )
+                                                            }
+                                                        },
+                                                        onOpenSourceOnline = {
+                                                            onOpenVideo(
+                                                                item.videoId,
+                                                                item.effectiveTitle,
+                                                                item.channel,
+                                                                item.thumbnail,
+                                                                null,
+                                                                null,
+                                                                0,
+                                                                false
+                                                            )
+                                                        },
+                                                        onPause = { viewModel.pauseDownload(item) },
+                                                        onResumeOrRetry = { resumeDownloadWithNotificationCheck(item) },
+                                                        onRename = { downloadToRenameId = item.id },
+                                                        onSaveToDevice = { launchSaveToDevice(item) },
+                                                        onExport = { viewModel.exportDownload(context, item) },
+                                                        onDelete = { downloadToDeleteId = item.id }
+                                                    )
+                                                }
+                                            }
+                                        }
                                     } else if (isTwoColumn) {
                                         val downloadRows = filteredDownloads.chunked(2)
                                         items(downloadRows, key = { it.joinToString("|") { d -> d.fileName } }) { pair ->
@@ -745,90 +877,327 @@ fun LibraryScreen(
                             }
 
                             LibraryTab.PLAYLISTS -> {
-                                if (playlists.isEmpty()) {
-                                    item(key = "playlists_empty") {
-                                        LibraryEmptyState(
-                                            icon = Icons.AutoMirrored.Outlined.List,
-                                            title = "No local playlists yet",
-                                            detail = "Create a HampVid playlist to organize videos on this device."
-                                        )
-                                    }
-                                } else if (isTwoColumn) {
-                                    val playlistRows = playlists.chunked(2)
-                                    items(playlistRows, key = { it.first().id }) { pair ->
-                                        Row(
-                                            modifier = Modifier.fillMaxWidth(),
-                                            horizontalArrangement = Arrangement.spacedBy(16.dp)
-                                        ) {
-                                            pair.forEach { pl ->
-                                                Box(modifier = Modifier.weight(1f)) {
-                                                    PlaylistListRow(
-                                                        playlist = pl,
-                                                        onClick = { viewModel.selectPlaylist(pl.id) }
-                                                    )
-                                                }
+                                if (authState.hasYouTubeScope && history.isNotEmpty()) {
+                                    item(key = "signed_in_history_strip") {
+                                        HistoryHorizontalStrip(
+                                            items = history,
+                                            catalog = catalog,
+                                            onViewAll = { viewModel.selectTab(LibraryTab.HISTORY) },
+                                            onOpenVideo = { entry, meta ->
+                                                onOpenVideo(
+                                                    entry.videoId,
+                                                    meta?.title ?: entry.title,
+                                                    meta?.channel ?: entry.channel,
+                                                    meta?.thumbnail ?: entry.thumbnail,
+                                                    null,
+                                                    null,
+                                                    0,
+                                                    false
+                                                )
                                             }
-                                            if (pair.size == 1) Spacer(modifier = Modifier.weight(1f))
-                                        }
-                                    }
-                                } else {
-                                    items(playlists, key = { it.id }) { pl ->
-                                        PlaylistListRow(
-                                            playlist = pl,
-                                            onClick = { viewModel.selectPlaylist(pl.id) }
                                         )
+                                    }
+                                    item(key = "playlists_subtab_row") {
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(bottom = 8.dp),
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            PlaylistsSubTab.entries.forEach { subTab ->
+                                                HampVidCategoryChip(
+                                                    label = subTab.label,
+                                                    selected = state.playlistsSubTab == subTab,
+                                                    onClick = { viewModel.setPlaylistsSubTab(subTab) },
+                                                    testTag = "library_playlists_subtab_${subTab.key}"
+                                                )
+                                            }
+                                        }
                                     }
                                 }
 
-                                item(key = "new_playlist_cta") {
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .heightIn(min = 48.dp)
-                                            .clickable(role = Role.Button) { viewModel.openCreatePlaylist() }
-                                            .padding(vertical = 12.dp)
-                                            .testTag("library_new_playlist_row"),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Filled.Add,
-                                            contentDescription = null,
-                                            tint = MaterialTheme.colorScheme.primary
-                                        )
-                                        Text(
-                                            text = "New playlist",
-                                            style = MaterialTheme.typography.titleSmall,
-                                            color = MaterialTheme.colorScheme.primary
-                                        )
+                                val showRecents = authState.hasYouTubeScope && state.playlistsSubTab == PlaylistsSubTab.RECENTS
+                                if (showRecents) {
+                                    if (recentIds.isEmpty()) {
+                                        item(key = "recents_empty") {
+                                            LibraryEmptyState(
+                                                icon = Icons.Outlined.History,
+                                                title = "No recent videos yet",
+                                                detail = "Videos you watch, save, or like will show up here."
+                                            )
+                                        }
+                                    } else {
+                                        items(recentIds, key = { "recent_$it" }) { vid ->
+                                            val meta = catalog[vid] ?: historyById[vid]
+                                            LocalVideoRow(
+                                                videoId = vid,
+                                                metadata = meta,
+                                                progress = historyEntityById[vid]?.progress,
+                                                lastWatchedAt = historyEntityById[vid]?.lastWatchedAt,
+                                                onOpen = {
+                                                    onOpenVideo(
+                                                        vid,
+                                                        meta?.title,
+                                                        meta?.channel,
+                                                        meta?.thumbnail,
+                                                        null,
+                                                        null,
+                                                        0,
+                                                        false
+                                                    )
+                                                },
+                                                onRemove = null,
+                                                onMoreClick = { historyOptionsVideoId = vid }
+                                            )
+                                        }
+                                    }
+                                } else {
+                                    if (playlists.isEmpty()) {
+                                        item(key = "playlists_empty") {
+                                            LibraryEmptyState(
+                                                icon = Icons.AutoMirrored.Outlined.List,
+                                                title = "No local playlists yet",
+                                                detail = "Create a HampVid playlist to organize videos on this device."
+                                            )
+                                        }
+                                    } else if (isTwoColumn) {
+                                        val playlistRows = playlists.chunked(2)
+                                        items(playlistRows, key = { it.first().id }) { pair ->
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.spacedBy(16.dp)
+                                            ) {
+                                                pair.forEach { pl ->
+                                                    val cover = pl.videoIds.firstNotNullOfOrNull { vid ->
+                                                        catalog[vid]?.thumbnail?.takeIf { it.isNotBlank() }
+                                                            ?: historyById[vid]?.thumbnail?.takeIf { it.isNotBlank() }
+                                                    }
+                                                    Box(modifier = Modifier.weight(1f)) {
+                                                        PlaylistListRow(
+                                                            playlist = pl,
+                                                            coverThumbnail = cover,
+                                                            onClick = { viewModel.selectPlaylist(pl.id) }
+                                                        )
+                                                    }
+                                                }
+                                                if (pair.size == 1) Spacer(modifier = Modifier.weight(1f))
+                                            }
+                                        }
+                                    } else {
+                                        items(playlists, key = { it.id }) { pl ->
+                                            val cover = pl.videoIds.firstNotNullOfOrNull { vid ->
+                                                catalog[vid]?.thumbnail?.takeIf { it.isNotBlank() }
+                                                    ?: historyById[vid]?.thumbnail?.takeIf { it.isNotBlank() }
+                                            }
+                                            PlaylistListRow(
+                                                playlist = pl,
+                                                coverThumbnail = cover,
+                                                onClick = { viewModel.selectPlaylist(pl.id) }
+                                            )
+                                        }
+                                    }
+
+                                    item(key = "new_playlist_cta") {
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .heightIn(min = 48.dp)
+                                                .clickable(role = Role.Button) { viewModel.openCreatePlaylist() }
+                                                .padding(vertical = 12.dp)
+                                                .testTag("library_new_playlist_row"),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Filled.Add,
+                                                contentDescription = null,
+                                                tint = MaterialTheme.colorScheme.primary
+                                            )
+                                            Text(
+                                                text = "New playlist",
+                                                style = MaterialTheme.typography.titleSmall,
+                                                color = MaterialTheme.colorScheme.primary
+                                            )
+                                        }
                                     }
                                 }
                             }
 
-                            LibraryTab.HISTORY, LibraryTab.SAVED, LibraryTab.LIKED -> {
-                                val ids = when (state.activeTab) {
-                                    LibraryTab.HISTORY -> history.map { it.videoId }
-                                    LibraryTab.LIKED -> likedIds
-                                    else -> savedIds
+                            LibraryTab.HISTORY -> {
+                                if (history.isEmpty()) {
+                                    item(key = "history_empty") {
+                                        LibraryEmptyState(
+                                            icon = Icons.Outlined.History,
+                                            title = "No watch history yet",
+                                            detail = "Videos you open will appear here."
+                                        )
+                                    }
+                                } else {
+                                    item(key = "history_search_filter") {
+                                        Column(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(bottom = 6.dp),
+                                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            OutlinedTextField(
+                                                value = state.historySearchQuery,
+                                                onValueChange = { viewModel.setHistorySearchQuery(it) },
+                                                placeholder = {
+                                                    Text(
+                                                        text = "Search watch history…",
+                                                        style = MaterialTheme.typography.bodyMedium,
+                                                        color = HampVidSemantic.colors.foregroundMuted
+                                                    )
+                                                },
+                                                leadingIcon = {
+                                                    Icon(
+                                                        imageVector = Icons.Filled.Search,
+                                                        contentDescription = null,
+                                                        tint = HampVidSemantic.colors.foregroundMuted,
+                                                        modifier = Modifier.size(20.dp)
+                                                    )
+                                                },
+                                                trailingIcon = {
+                                                    if (state.historySearchQuery.isNotEmpty()) {
+                                                        IconButton(
+                                                            onClick = { viewModel.setHistorySearchQuery("") },
+                                                            modifier = Modifier.testTag("history_search_clear")
+                                                        ) {
+                                                            Icon(
+                                                                imageVector = Icons.Filled.Close,
+                                                                contentDescription = "Clear search",
+                                                                modifier = Modifier.size(18.dp)
+                                                            )
+                                                        }
+                                                    }
+                                                },
+                                                singleLine = true,
+                                                shape = RoundedCornerShape(12.dp),
+                                                colors = OutlinedTextFieldDefaults.colors(
+                                                    focusedContainerColor = MaterialTheme.colorScheme.surface,
+                                                    unfocusedContainerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                                                    focusedBorderColor = MaterialTheme.colorScheme.primary,
+                                                    unfocusedBorderColor = MaterialTheme.colorScheme.outlineVariant
+                                                ),
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .testTag("history_search_input")
+                                            )
+                                            LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                                items(HistoryFilterChip.entries, key = { it.key }) { chip ->
+                                                    HampVidCategoryChip(
+                                                        label = chip.label,
+                                                        selected = state.historyFilter == chip,
+                                                        onClick = { viewModel.setHistoryFilter(chip) },
+                                                        testTag = "history_filter_${chip.key}"
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+
+                                    if (historyDateSections.isEmpty()) {
+                                        item(key = "history_filtered_empty") {
+                                            LibraryEmptyState(
+                                                icon = Icons.Outlined.History,
+                                                title = "No matching history",
+                                                detail = "Try clearing your search or picking another filter.",
+                                                actionLabel = "Reset filters",
+                                                onAction = {
+                                                    viewModel.setHistorySearchQuery("")
+                                                    viewModel.setHistoryFilter(HistoryFilterChip.ALL)
+                                                },
+                                                actionTestTag = "history_reset_filters_button"
+                                            )
+                                        }
+                                    } else {
+                                        historyDateSections.forEach { section ->
+                                            item(key = "history_date_${section.key}") {
+                                                LibraryDateHeader(label = section.label)
+                                            }
+                                            if (isTwoColumn) {
+                                                val videoRows = section.items.chunked(2)
+                                                items(videoRows, key = { "hd_${section.key}_" + it.first().videoId }) { pair ->
+                                                    Row(
+                                                        modifier = Modifier.fillMaxWidth(),
+                                                        horizontalArrangement = Arrangement.spacedBy(16.dp)
+                                                    ) {
+                                                        pair.forEach { entry ->
+                                                            val meta = catalog[entry.videoId] ?: historyById[entry.videoId]
+                                                            Box(modifier = Modifier.weight(1f)) {
+                                                                LocalVideoRow(
+                                                                    videoId = entry.videoId,
+                                                                    metadata = meta,
+                                                                    progress = entry.progress,
+                                                                    lastWatchedAt = entry.lastWatchedAt,
+                                                                    onOpen = {
+                                                                        onOpenVideo(
+                                                                            entry.videoId,
+                                                                            meta?.title,
+                                                                            meta?.channel,
+                                                                            meta?.thumbnail,
+                                                                            null,
+                                                                            null,
+                                                                            0,
+                                                                            false
+                                                                        )
+                                                                    },
+                                                                    onRemove = null,
+                                                                    onMoreClick = { historyOptionsVideoId = entry.videoId }
+                                                                )
+                                                            }
+                                                        }
+                                                        if (pair.size == 1) Spacer(modifier = Modifier.weight(1f))
+                                                    }
+                                                }
+                                            } else {
+                                                items(section.items, key = { "h_${section.key}_${it.videoId}" }) { entry ->
+                                                    val meta = catalog[entry.videoId] ?: historyById[entry.videoId]
+                                                    LocalVideoRow(
+                                                        videoId = entry.videoId,
+                                                        metadata = meta,
+                                                        progress = entry.progress,
+                                                        lastWatchedAt = entry.lastWatchedAt,
+                                                        onOpen = {
+                                                            onOpenVideo(
+                                                                entry.videoId,
+                                                                meta?.title,
+                                                                meta?.channel,
+                                                                meta?.thumbnail,
+                                                                null,
+                                                                null,
+                                                                0,
+                                                                false
+                                                            )
+                                                        },
+                                                        onRemove = null,
+                                                        onMoreClick = { historyOptionsVideoId = entry.videoId }
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
                                 }
+                            }
+
+                            LibraryTab.SAVED, LibraryTab.LIKED -> {
+                                val ids = if (state.activeTab == LibraryTab.LIKED) likedIds else savedIds
                                 if (ids.isEmpty()) {
                                     item(key = "list_empty") {
                                         LibraryEmptyState(
-                                            icon = when (state.activeTab) {
-                                                LibraryTab.HISTORY -> Icons.Outlined.History
-                                                LibraryTab.LIKED -> Icons.Outlined.FavoriteBorder
-                                                else -> Icons.Outlined.BookmarkBorder
-                                            },
-                                            title = when (state.activeTab) {
-                                                LibraryTab.HISTORY -> "No watch history yet"
-                                                LibraryTab.LIKED -> "No liked videos yet"
-                                                else -> "No saved videos yet"
-                                            },
-                                            detail = if (state.activeTab == LibraryTab.HISTORY) {
-                                                "Videos you open will appear here."
+                                            icon = if (state.activeTab == LibraryTab.LIKED) {
+                                                Icons.Outlined.FavoriteBorder
                                             } else {
-                                                "Use the Like or Save action on a video to keep it in this library."
-                                            }
+                                                Icons.Outlined.BookmarkBorder
+                                            },
+                                            title = if (state.activeTab == LibraryTab.LIKED) {
+                                                "No liked videos yet"
+                                            } else {
+                                                "No saved videos yet"
+                                            },
+                                            detail = "Use the Like or Save action on a video to keep it in this library."
                                         )
                                     }
                                 } else if (isTwoColumn) {
@@ -858,9 +1227,10 @@ fun LibraryScreen(
                                                                 false
                                                             )
                                                         },
-                                                        onRemove = when (state.activeTab) {
-                                                            LibraryTab.HISTORY, LibraryTab.LIKED -> null
-                                                            else -> ({ viewModel.removeSave(vid) })
+                                                        onRemove = if (state.activeTab == LibraryTab.LIKED) {
+                                                            null
+                                                        } else {
+                                                            ({ viewModel.removeSave(vid) })
                                                         }
                                                     )
                                                 }
@@ -888,9 +1258,10 @@ fun LibraryScreen(
                                                     false
                                                 )
                                             },
-                                            onRemove = when (state.activeTab) {
-                                                LibraryTab.HISTORY, LibraryTab.LIKED -> null
-                                                else -> ({ viewModel.removeSave(vid) })
+                                            onRemove = if (state.activeTab == LibraryTab.LIKED) {
+                                                null
+                                            } else {
+                                                ({ viewModel.removeSave(vid) })
                                             }
                                         )
                                     }
@@ -1206,6 +1577,58 @@ fun LibraryScreen(
                 TextButton(onClick = { confirmClearOffline = false }) {
                     Text("Cancel")
                 }
+            }
+        )
+    }
+
+    historyOptionsVideoId?.let { vid ->
+        val meta = catalog[vid] ?: historyById[vid]
+        val title = meta?.title?.takeIf { it.isNotBlank() } ?: "Video $vid"
+        val channel = meta?.channel.orEmpty()
+        val thumbnail = meta?.thumbnail.orEmpty()
+        HistoryItemOptionsSheet(
+            videoId = vid,
+            title = title,
+            channel = channel,
+            thumbnail = thumbnail,
+            isSaved = vid in savedIdSet,
+            onDismiss = { historyOptionsVideoId = null },
+            onPlayNow = {
+                onOpenVideo(vid, title, channel, thumbnail, null, null, 0, false)
+            },
+            onToggleSave = { viewModel.toggleSaveVideo(vid, meta) },
+            onSaveToPlaylist = { playlistPickerVideoId = vid },
+            onRemoveFromHistory = { viewModel.removeHistoryItem(vid) }
+        )
+    }
+
+    playlistPickerVideoId?.let { vid ->
+        val meta = catalog[vid] ?: historyById[vid]
+        val title = meta?.title?.takeIf { it.isNotBlank() } ?: "Video $vid"
+        val channel = meta?.channel.orEmpty()
+        val thumbnail = meta?.thumbnail.orEmpty()
+        val liveVideo = LiveVideo(
+            id = vid,
+            title = title,
+            description = "",
+            channel = channel,
+            channelId = "",
+            publishedAt = "",
+            thumbnail = thumbnail,
+            watchUrl = "https://www.youtube.com/watch?v=$vid"
+        )
+        SaveVideoToPlaylistSheet(
+            video = liveVideo,
+            isSaved = vid in savedIdSet,
+            playlists = playlists,
+            onDismiss = { playlistPickerVideoId = null },
+            onToggleSave = { viewModel.toggleSaveVideo(vid, meta) },
+            onTogglePlaylist = { playlistId, playlistName, currentlyAdded ->
+                viewModel.toggleVideoInPlaylist(playlistId, playlistName, vid, meta, currentlyAdded)
+            },
+            onOpenPlaylists = {
+                playlistPickerVideoId = null
+                viewModel.selectTab(LibraryTab.PLAYLISTS)
             }
         )
     }

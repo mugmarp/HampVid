@@ -56,6 +56,9 @@ data class LibraryUiState(
     val downloadsFilter: DownloadHubFilter = DownloadHubFilter.ALL,
     val downloadsSort: DownloadHubSort = DownloadHubSort.NEWEST,
     val downloadsSearchQuery: String = "",
+    val historySearchQuery: String = "",
+    val historyFilter: HistoryFilterChip = HistoryFilterChip.ALL,
+    val playlistsSubTab: PlaylistsSubTab = PlaylistsSubTab.PLAYLISTS,
     val snackbarMessage: String? = null,
     val snackbarError: UserFacingError? = null
 )
@@ -351,6 +354,85 @@ class LibraryViewModel(
     fun removeSave(videoId: String) {
         viewModelScope.launch {
             libraryRepository.toggleSave(videoId, null, currentlySaved = true)
+        }
+    }
+
+    fun setHistorySearchQuery(query: String) {
+        _uiState.update { it.copy(historySearchQuery = query) }
+    }
+
+    fun setHistoryFilter(filter: HistoryFilterChip) {
+        _uiState.update { it.copy(historyFilter = filter) }
+    }
+
+    fun setPlaylistsSubTab(subTab: PlaylistsSubTab) {
+        _uiState.update { it.copy(playlistsSubTab = subTab) }
+    }
+
+    fun removeHistoryItem(videoId: String) {
+        viewModelScope.launch {
+            runCatching { libraryRepository.removeHistoryItem(videoId) }
+                .onSuccess {
+                    _uiState.update { it.copy(snackbarMessage = "Removed from history", snackbarError = null) }
+                }
+                .onFailure { err ->
+                    val mapped = AppErrorMapper.from(err, context = ErrorContext.PLAYLIST)
+                    _uiState.update { it.copy(snackbarMessage = mapped.message, snackbarError = mapped) }
+                }
+        }
+    }
+
+    fun toggleSaveVideo(videoId: String, meta: LocalVideoMetadata?) {
+        val currentlySaved = videoId in savedVideoIds.value
+        viewModelScope.launch {
+            runCatching { libraryRepository.toggleSave(videoId, meta, currentlySaved) }
+                .onSuccess {
+                    _uiState.update {
+                        it.copy(
+                            snackbarMessage = if (currentlySaved) "Removed from Watch later" else "Saved to Watch later",
+                            snackbarError = null
+                        )
+                    }
+                }
+                .onFailure { err ->
+                    android.util.Log.w("LibraryViewModel", "Failed toggling Watch later", err)
+                    _uiState.update {
+                        it.copy(snackbarMessage = "Could not update saved list", snackbarError = null)
+                    }
+                }
+        }
+    }
+
+    fun toggleVideoInPlaylist(
+        playlistId: String,
+        playlistName: String,
+        videoId: String,
+        meta: LocalVideoMetadata?,
+        currentlyAdded: Boolean
+    ) {
+        viewModelScope.launch {
+            runCatching {
+                if (currentlyAdded) {
+                    youTubeSyncRepository.removeVideoFromPlaylistWithSync(playlistId, videoId)
+                } else {
+                    youTubeSyncRepository.addVideoToPlaylistWithSync(playlistId, videoId, meta)
+                }
+            }.onSuccess { result ->
+                result.onSuccess {
+                    _uiState.update {
+                        it.copy(
+                            snackbarMessage = if (currentlyAdded) "Removed from $playlistName" else "Added to $playlistName",
+                            snackbarError = null
+                        )
+                    }
+                }.onFailure { err ->
+                    val mapped = AppErrorMapper.from(err, context = ErrorContext.PLAYLIST)
+                    _uiState.update { it.copy(snackbarMessage = mapped.message, snackbarError = mapped) }
+                }
+            }.onFailure { err ->
+                val mapped = AppErrorMapper.from(err, context = ErrorContext.PLAYLIST)
+                _uiState.update { it.copy(snackbarMessage = mapped.message, snackbarError = mapped) }
+            }
         }
     }
 

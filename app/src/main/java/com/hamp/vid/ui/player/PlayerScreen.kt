@@ -241,6 +241,7 @@ fun PlayerScreen(
     var showPlaylistSheet by remember { mutableStateOf(false) }
     var showQueueSheet by remember { mutableStateOf(false) }
     var showChaptersSheet by remember { mutableStateOf(false) }
+    var showCommentsSheet by rememberSaveable { mutableStateOf(false) }
     var showFullscreenSuggestions by rememberSaveable { mutableStateOf(false) }
     var optionsVideo by remember { mutableStateOf<LiveVideo?>(null) }
     var playlistTargetVideo by remember { mutableStateOf<LiveVideo?>(null) }
@@ -323,6 +324,7 @@ fun PlayerScreen(
                 showQualitySheet = false
                 showCaptionsSheet = false
                 showAudioTracksSheet = false
+                showCommentsSheet = false
                 showFullscreenSuggestions = false
                 optionsVideo = null
                 playlistTargetVideo = null
@@ -437,6 +439,7 @@ fun PlayerScreen(
         showPlaylistSheet ||
         showQueueSheet ||
         showChaptersSheet ||
+        showCommentsSheet ||
         showFullscreenSuggestions ||
         optionsVideo != null ||
         playlistTargetVideo != null
@@ -1374,7 +1377,8 @@ fun PlayerScreen(
                                         controlsInteractionToken++
                                         HampVidPlaybackHost.performUserSeek(targetMs, fastKeyFrame = false)
                                     }
-                                }
+                                },
+                                onOpenCommentsSheet = { showCommentsSheet = true }
                             )
                         }
                     }
@@ -1535,7 +1539,8 @@ fun PlayerScreen(
                                             controlsInteractionToken++
                                             HampVidPlaybackHost.performUserSeek(targetMs, fastKeyFrame = false)
                                         }
-                                    }
+                                    },
+                                    onOpenCommentsSheet = { showCommentsSheet = true }
                                 )
                             }
                         }
@@ -1649,6 +1654,18 @@ fun PlayerScreen(
                 viewModel.toggleVideoInPlaylist(target, playlistId, playlistName, currentlyAdded)
             },
             onOpenPlaylists = onOpenPlaylists
+        )
+    }
+
+    if (showCommentsSheet) {
+        CommentsBottomSheet(
+            state = state,
+            onDismiss = { showCommentsSheet = false },
+            onSelectSort = { viewModel.selectCommentSort(it) },
+            onToggleReplies = { viewModel.toggleCommentReplies(it) },
+            onLoadMoreReplies = { viewModel.loadMoreCommentReplies(it) },
+            onRetryComments = { viewModel.retryComments() },
+            onLoadMoreComments = { viewModel.loadMoreComments() }
         )
     }
 

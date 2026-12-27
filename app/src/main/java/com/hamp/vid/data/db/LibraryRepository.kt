@@ -906,6 +906,10 @@ class LibraryRepository(
         dao.clearRemoteAccountCache(clearSyncedLikes = clearSyncedLikes)
     }
 
+    suspend fun removeHistoryItem(videoId: String) {
+        dao.deleteHistoryItem(videoId)
+    }
+
     suspend fun clearHistory() {
         dao.clearHistory()
         dao.pruneVideoCatalog(keepLimit = 0)
