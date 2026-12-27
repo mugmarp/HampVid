@@ -132,9 +132,9 @@ Verified against HampVid's current repo (`okhttp 4.12.0`, `mozilla-rhino 1.8.1`,
 | 2 | **18+ Client / UA Spoofing Matrix** (`UserAgents.smali`, `ClientConfig$*.smali`) | Low–Medium (High maintenance churn) | `data/innertube/InnerTubeConstants.kt`, `data/innertube/PlayerExtractor.kt` (`:120–127`), `data/download/NativeDownloadService.kt` (`:747, 783`) | None (client registry expansion only) | **Already covered** by HampVid's 8 profiles (`ANDROID_VR`, `VISIONOS`, `MWEB`, `TVHTML5`, `IOS`, `ANDROID`, `WEB_SAFARI`, `WEB`). |
 | 3 | **Embedded WebView YouTube Login + Cookie Jar + `SAPISIDHASH`** (`YTWebViewSignInPluginImpl`, `YTLoginUtils`, `YouTubeCookieJar`, `SessionStore`, `YouTubeRequester`) | **High** | `gradle/libs.versions.toml`, `app/build.gradle.kts`, `data/innertube/InnerTubeClient.kt` (currently stateless OkHttp `4.12.0`), `data/account/GoogleAuthManager.kt`, `data/account/YouTubeSyncRepository.kt`, `ui/settings/SettingsAccountScreen.kt`, `ui/profile/ProfileScreen.kt` | `androidx.webkit` dep; encrypted cookie store (Keystore AES-256-GCM); OkHttp rotating `CookieJar`; `SAPISIDHASH` signer; ephemeral WebView login screen; disconnect/wipe handler; unit tests | **Excluded** — ToS/Google embedded-WebView login violation + broad session risk + Google *"not secure"* login blocks. |
 | 4 | **Playback Telemetry Write-Back** (`videostatsPlaybackUrl` / `videostatsWatchtimeUrl` + `cpn` + `state=playing/paused/final`) | **High** | `data/innertube/PlayerExtractor.kt` (currently **0** `playbackTracking` matches), `domain/MediaModels.kt`, `ui/player/PlayerViewModel.kt`, `playback/HampVidPlaybackHost.kt`, `data/innertube/InnerTubeClient.kt` | `PlaybackTrackingUrls` parser; telemetry scheduler (`cpn` lock, seek/pause/flush, `3.0×` speed delta guard, cookie-rotation capture, `state=paused` & `final=1` lifecycle hooks) | **Excluded** (cookie-backed YouTube endpoint); HampVid tracks watch history in Room + Firestore instead. |
-| 5 | **PoToken / GmsCore Integrity Replay** (`assets/youtube/getpo_precoded`, `o/C7310sb`, `deviceintegritytokens-pa.googleapis.com`, `BaseJsPatchPoTokenProvider`, `BotGuardPoTokenProvider`) | **Very High** (High rotation fragility) | `data/innertube/PoTokenProvider.kt`, `data/innertube/AndroidBotGuardPoTokenProvider.kt`, `data/innertube/BotGuardProtocol.kt`, `data/innertube/PlayerExtractor.kt`, `data/captions/CaptionsService.kt` (`:296–305`) | Pre-recorded protobuf asset (`getpo_precoded`), protobuf wire decoder, forged descriptor/AES-GCM wrapper, WebView BotGuard/base.js runner (replacing zero-WebView Rhino) | **Excluded** — GmsCore attestation replay / descriptor forgery. HampVid already runs in-process Mozilla Rhino (`1.8.1`) via `BotGuardRhinoRuntime`. |
+| 5 | **PoToken / GmsCore Integrity Replay** (`assets/youtube/getpo_precoded`, `o/C7310sb`, `deviceintegritytokens-pa.googleapis.com`, `BaseJsPatchPoTokenProvider`, `BotGuardPoTokenProvider`) | **Very High** (High rotation fragility) | `data/innertube/PoTokenProvider.kt`, `HybridPoTokenProvider.kt`, `WebViewBotGuardPoTokenProvider.kt`, `AndroidBotGuardPoTokenProvider.kt`, `BotGuardProtocol.kt`, `PlayerExtractor.kt`, `data/captions/CaptionsService.kt` (`:296–305`) | Pre-recorded protobuf asset (`getpo_precoded`), protobuf wire decoder, forged descriptor/AES-GCM wrapper | **Excluded** — GmsCore attestation replay / descriptor forgery. HampVid already runs `HybridPoTokenProvider` (headless WebView BotGuard primary + in-process Rhino `1.8.1` fallback). |
 | 6 | **SafeBox Embedded Google Login + JS Email Autofill** (`GoogleLoginWebViewFragment`) | Medium (High policy/security risk) | `ui/settings/` (if vault existed), `data/account/GoogleAuthManager.kt` | Vault auth WebView screen, JS DOM injection handler, cookie restore prefs | **Excluded / N/A** — HampVid has no SafeBox vault and uses `CredentialManager` (`1.5.0`). |
-| 7 | **WebView Page/Playlist Interception Bundle** (`assets/js/loader.js`, `snaptube@` bridge) | **High** | `data/innertube/BrowseExtractor.kt`, `data/innertube/PlayerExtractor.kt`, `data/YouTubeRepository.kt` | `assets/js/loader.js` webpack bundle, hidden WebView host, `@JavascriptInterface` bridge | **Excluded / Unnecessary** — HampVid parses InnerTube JSON directly over stateless OkHttp with zero WebView renderer overhead. |
+| 7 | **WebView Page/Playlist Interception Bundle** (`assets/js/loader.js`, `snaptube@` bridge) | **High** | `data/innertube/BrowseExtractor.kt`, `data/innertube/PlayerExtractor.kt`, `data/YouTubeRepository.kt` | `assets/js/loader.js` webpack bundle, hidden WebView host, `@JavascriptInterface` bridge | **Excluded / Unnecessary** — HampVid parses InnerTube JSON directly over stateless OkHttp (WebView is isolated only to `WebViewBotGuardPoTokenProvider`). |
 | 8 | **Redacted API Keys** | N/A | `data/innertube/BotGuardProtocol.kt:22` (`WAA_REQUEST_KEY`) | None | Public first-party Google client identifiers, not user credentials or private secrets. |
 
 ### Subsystem-by-Subsystem Technical Deep Dive
@@ -171,16 +171,16 @@ Verified against HampVid's current repo (`okhttp 4.12.0`, `mozilla-rhino 1.8.1`,
   - Telemetry URLs carry signed query params (`cl`, `ei`, `plid`, `vm`, `of`) tied to a single 16-char `cpn`; mis-matching `cpn`, attaching `SAPISIDHASH` to `s.youtube.com`, sending stale `st`/`et` deltas at `2.75×`/`3.0×` playback speed, or missing `state=paused` on seek / `final=1` on release causes YouTube's backend to **silently drop** history writes with HTTP 204 (making bugs hard to diagnose).
   - **Blast radius:** 5 existing files (`PlayerExtractor.kt`, `MediaModels.kt`, `PlayerViewModel.kt`, `HampVidPlaybackHost.kt`, `InnerTubeClient.kt`) + 2 new telemetry modules.
 
-#### 5. PoToken / Integrity Architecture (`getpo_precoded` vs. HampVid's Rhino VM)
+#### 5. PoToken / Integrity Architecture (`getpo_precoded` vs. HampVid's Hybrid BotGuard)
 - **SnapTube's hybrid stack:**
   1. Logged-out player PoToken: reads 34,319-byte `assets/youtube/getpo_precoded`, POSTs to `deviceintegritytokens-pa.googleapis.com/v1/getPoIntegrityToken` with `UA: GmsCore/250832016`, wraps result into AES-GCM-encrypted `ServiceIntegrityDimensions` using a hardcoded key and `pkgName="com.google.android.youtube"` / hardcoded 32-byte `pkgSignature`. Caches per `visitorData` for `max(5 min, (time ?: 7200) - 1800s)`.
   2. Logged-in player PoToken: **explicitly rejected** (`ExtractException(24, "login not support player pot")`).
   3. Other surfaces (streaming/subtitles): `BaseJsPatchPoTokenProvider` (patches YouTube's `base.js`) and `BotGuardPoTokenProvider` (runs BotGuard JS inside a WebView on API ≥ 24), appending `?pot=<token>` to GoogleVideo/subtitle URLs.
-- **HampVid's actual stack:**
-  - `AndroidBotGuardPoTokenProvider.kt` (`:14–120`) + `BotGuardProtocol.kt` (`:20–100`) run an **in-process Mozilla Rhino `1.8.1` VM** (`BotGuardRhinoRuntime`) against `/youtubei/v1/att/get` (fallback: `Waa/Create`).
-  - Zero Chromium/WebView process overhead (saves tens of MB of RAM and avoids WebView renderer crashes/double-logging playback).
-  - Caches `WarmBotGuardSession` keyed by `visitorData` with a `15_000L` ms cooldown (`FAILURE_COOLDOWN_MS`).
-  - `CaptionsService.kt:296–305` and `CipherDecipherer.kt:154–228` already handle `?pot=` query attachment safely.
+- **HampVid's actual stack (`data/innertube/`):**
+  - `HybridPoTokenProvider.kt` (`:9–66`) tries **`WebViewBotGuardPoTokenProvider.kt`** (headless Chromium WebView BotGuard, returning HTTP `403` for blocked sub-resources at `:626`) **first**, then falls back to **`AndroidBotGuardPoTokenProvider.kt`** (in-process Mozilla Rhino `1.8.1` VM via `BotGuardRhinoRuntime.kt`).
+  - Both share `BotGuardProtocol.kt` (`:20–100`): acquires challenge from `/youtubei/v1/att/get` (fallback: `Waa/Create` with `WAA_REQUEST_KEY`).
+  - Combined error reporting emits `"webview: <err> | rhino: <err>"` (`HybridPoTokenProvider.kt:47–50`); `AndroidBotGuardPoTokenProvider` caches `WarmBotGuardSession` keyed by `visitorData` with a `15_000L` ms cooldown (`FAILURE_COOLDOWN_MS`).
+  - `CaptionsService.kt:296–305` and `CipherDecipherer.kt:154–228` handle `?pot=` query attachment safely.
 - **Why adopting SnapTube's `getpo_precoded` path would hurt HampVid:**
   - Very high fragility: static captured GmsCore protobuf blobs, spoofed `GmsCore` version strings, hardcoded package signatures, and AES keys break whenever Google rotates integrity proto schemas or backend checks.
   - Also constitutes an explicit GmsCore attestation/integrity bypass.
@@ -191,11 +191,98 @@ Verified against HampVid's current repo (`okhttp 4.12.0`, `mozilla-rhino 1.8.1`,
 
 #### 7. `assets/js/loader.js` Webpack Interception Bundle
 - **What it actually is:** 15,350-byte injected webpack script using a `@JavascriptInterface` bridge (`snaptube@`, `evalAllowed`) to scrape video/playlist metadata out of rendered YouTube WebView pages.
-- **Technical trade-off vs HampVid:** HampVid's stateless OkHttp `InnerTubeClient` + `BrowseExtractor.kt` + `PlayerExtractor.kt` avoids spawning a WebView renderer for discovery, keeps memory low, and fails cleanly with typed `InnerTubeCascadeException` diagnostics instead of opaque DOM breakage.
+- **Technical trade-off vs HampVid:** HampVid's stateless OkHttp `InnerTubeClient` + `BrowseExtractor.kt` + `PlayerExtractor.kt` keeps metadata/feed discovery free of WebView rendering, isolating WebView strictly to `WebViewBotGuardPoTokenProvider`, and fails with typed `InnerTubeCascadeException` diagnostics instead of opaque DOM breakage.
 
 #### 8. Note on Redacted API Keys
 - Both keys removed from the SnapTube report—the `key=` on `deviceintegritytokens-pa.googleapis.com/v1/getPoIntegrityToken` and YouTube's InnerTube web API keys—are **public first-party client keys** shipped inside Google's own binaries/HTML (identifying project/quota, not user accounts or private server secrets).
 - HampVid likewise references the public `WAA_REQUEST_KEY` constant in `BotGuardProtocol.kt:22`. Redacting keys when sharing logs/reports remains good practice.
+
+#### 9. Cipher / `n`-Parameter / `player.js` Pipeline Comparison
+- **SnapTube:** bundles `BaseJsPatchPoTokenProvider` (`potoken.b`) patching YouTube's `base.js` alongside native extractor logic.
+- **HampVid (`data/innertube/`):** cleanly decomposed across 4 dedicated files:
+  - `CipherDecipherer.kt`: facade with `nSolutionCache` (LRU-64, guarded by `nSolutionMutex`), `extractWaaApiKey()`, `getSignatureTimestamp()`, `extractPlayerId()`, and deterministic `decipherForTest()` hook.
+  - `PlayerScriptRepository.kt`: fetches and disk-caches YouTube `player.js` (`initDiskCache`).
+  - `PlayerJsParser.kt`: parses `sigOps` and `modernSig` descriptor calls.
+  - `PlayerJsEvaluator.kt`: applies fast-path `sigOps` directly in Kotlin and falls back to Rhino `1.8.1` (`evaluateRhinoModernCall`) when encountering modern JS transforms.
+- **Maintenance difference:** HampVid's isolated parser/evaluator allows offline regression testing against captured `player.js` fixtures without spinning up a WebView or patching assets inside smali.
+
+#### 10. Download Engine, Muxing & Native Libraries
+- **SnapTube:** ships native C/C++ media and utility libs (`libvideo_v1`, `libmp3cvt`, `libzstd-jni`, `libmmkv`, `libfastmd5_v1`, `libimagehash`, `libpglarmor`, `libmatrix-hookcommon`/`pthreadhook`, `libbuffer_pgl`, `libfile_lock_pgl`) — larger ABI footprint, native crash surface, closed-source behavior.
+- **HampVid (`data/download/`, 11 Kotlin files, zero custom `.so` binaries):**
+  - `DownloadStore.kt`: raw `SQLiteOpenHelper` (`hampvid_download_jobs.db`, version 2, WAL enabled, `PRAGMA synchronous=FULL`) with `control(epoch)` fence table, `jobs` table tracking separate `bytes`/`total`/`etag`/`modified` and `audioBytes`/`audioTotal`/`audioEtag`/`audioModified`, `run` lease tokens (`owns(id, run)`), `claimPublication(id)`, and deterministic staging files (`.job-<id>.part`, `.job-<id>.audio.part`, `.job-<id>.processed.part`, `job-<id>-<name>`).
+  - `TransferEngine.kt`: HTTP Range resumable transfer engine distinguishing re-extraction errors (`401`, `403`, `404`, `410` → `SourceRequired`) from transient retries (`408`, `425`, `429`, `500..599`).
+  - `NativeDownloadService.kt`: `JobService` (`exported="false"`, `BIND_JOB_SERVICE`) orchestrating resumable jobs and avoiding `?pot=` on non-web clients (`:783`).
+  - `PlatformAudioProcessor.kt`, `PlatformVideoAudioMuxer.kt`, `MediaValidation.kt`: Android platform `MediaExtractor`/`MediaMuxer` processing and output validation instead of FFmpeg/`libmp3cvt`.
+
+#### 11. Storage & Persistence Topology
+| Store | SnapTube | HampVid | Crash / Migration Notes |
+|---|---|---|---|
+| Library / History / Queue | Prefs + internal DB + `MMKV` | **`HampVidDatabase` (Room v6, `exportSchema = true`)**: `history`, `likes`, `dislikes`, `saves`, `playlists`, `playlist_items`, `subscriptions`, `video_catalog`, `offline_video_extras`, `pending_sync_mutations` | Atomic Room `@Transaction` writes; `history`/`likes`/`dislikes`/`saves` lack `ownerUid`/`source` columns. |
+| Download Journal | App DB / MMKV | **`DownloadStore` (SQLite v2, WAL + `synchronous=FULL`)** | Isolated from Room migrations; `run` tokens + `epoch` fence prevent stale-worker overwrites across process death. |
+| Preferences | SharedPreferences + MMKV | **`SharedPrefsPlaybackPreferences`** (`PlaybackPreferences.kt`) | Interface-backed with `InMemoryPlaybackPreferences` for JVM tests; stores auth metadata, quality/download caps, hold speed, seek step, controls timeout. |
+| Auth Cookies / Tokens | WebView `CookieManager` ↔ serialized cookie list | **`GoogleAuthManager`** in-memory OAuth token (`TOKEN_SOFT_TTL_MS`) + Firebase Auth session | No long-lived Google web session cookies persisted anywhere. |
+| Cloud Backup | None (Firebase used for analytics/config `snaptube-eb104.firebaseio.com`) | **Cloud Firestore** (`FirestoreLibraryRepository.kt`, named DB via `R.string.firestore_database_id`) | Owner-scoped under `/users/{userId}` with strict `firestore.rules` (see §13). |
+
+#### 12. Concurrency, Session Generation & Fault Isolation
+- **Session fencing (`GoogleAuthManager.kt`):** `sessionGeneration: AtomicLong`, `sessionLock`, `tokenRefreshMutex`, `startupRefreshMutex` ensure an in-flight `replayPendingMutations()` or `syncAll()` from Session A cannot mutate Room after sign-out or switch to Session B (`if (startGen != authManager.currentSessionGeneration()) return`).
+- **Sync serialization (`YouTubeSyncRepository.kt`):** `syncMutex` guards `syncAll()` and `pushLocalPlaylistToYouTube()`; `replayPendingMutations()` (`:294–360`) handles `subscriptionDuplicate` gracefully by fetching the existing `subscriptionId` and merging locally, treats `404` on unsubscribe as already deleted, and isolates permission errors (`403`) vs retryable errors (`429`/`5xx`).
+- **BotGuard isolation (`AndroidBotGuardPoTokenProvider.kt`):** `sessionMutex` prevents thundering-herd VM creation; `FAILURE_COOLDOWN_MS = 15_000L` caps retry storms.
+- **Discovery diagnostics (`InnerTubeClient.kt:33–55`):** `InnerTubeCascadeException` records per-client failure tuples `(client, playabilityStatus/HTTP code, message)` across the entire 8-client fallback chain instead of opaque `ExtractException(24)` errors.
+
+#### 13. Firestore Schema, `firestore.rules` & Write-Cost Reality Check
+- **`FirestoreLibraryRepository.kt` (11 public `suspend fun` methods):** `upsertUserProfile`, `upsertLibraryItemProgress`, `setVideoLiked`, `setVideoDisliked`, `setVideoSaved`, `upsertPlaylist`, `deletePlaylist`, `upsertSubscription`, `deleteSubscription`, `clearAllCloudDataForUser`, `pushLocalSnapshotToCloud`.
+- **`firestore.rules` (214 lines, deny-by-default):**
+  - Strict owner isolation (`request.auth.uid == userId`), `isValidId` (`^[a-zA-Z0-9_\-]+$`, 1–128 chars; enforced via `FirestoreDocIds.safeDocId`), no `users` collection `list` (`allow list: if false`).
+  - **Field allowlists & immutability:** `libraryItems/{videoId}` enforces exact `affectedKeys().hasOnly(...)` combinations on update (`title`, `channel`, `thumbnail`, `watchProgress`, `lastWatchedAtMs`, `updatedAt`, etc.) and locks `userId`, `videoId`, and `createdAt` immutable. `playlists/{playlistId}` caps `videoIds.size() <= 200`. All timestamps checked against `<= request.time`.
+- **Write-cost & offline implication:**
+  - `upsertLibraryItemProgress()` (`:189–243`) currently runs a `db.runTransaction` every 10s of playback = **1 document read + 1 write per heartbeat** (6 reads + 6 writes/minute/viewer), AND transactions **fail immediately offline** (unlike queued non-transactional writes or batched flush on pause/seek/stop).
+  - Any future `SetOptions.mergeFields` optimization must still supply every required field from `allow create` (`userId`, `videoId`, `title`, `channel`, `thumbnail`, `liked`, `saved`, `watchProgress`, `lastWatchedAtMs`, `createdAt`, `updatedAt`) when a document might not yet exist, or `firestore.rules` will reject it with `PERMISSION_DENIED`.
+
+#### 14. Binary Footprint, Memory & Runtime Surface
+- **SnapTube:** 28.2 MB APK, 5 dex files, ~17,256 classes, Tencent Matrix native hook libs (`libmatrix-hookcommon`/`pthreadhook`), MMKV, 6+ ad monetization SDKs, multiple WebView hosts (`YTWebViewSignInPluginImpl`, `GoogleLoginWebViewFragment`, `VideoWebViewFragment`, `BotGuardPoTokenProvider`).
+- **HampVid:** Single-module Kotlin/Compose/Media3 app, R8-minified in release builds (`.github/workflows/release.yml`), zero ad/analytics SDKs, zero custom `.so` binaries, one foreground `MediaSessionService` (`HampVidPlaybackService.kt`), and WebView isolated exclusively to `WebViewBotGuardPoTokenProvider` (with Rhino `1.8.1` fallback).
+
+#### 15. Error & Status-Code Taxonomy Across HampVid
+| Signal / Code | Where Handled | HampVid Behavior |
+|---|---|---|
+| `HTTP 401/403/404/410` (CDN) | `TransferEngine.kt:92`, `NativeDownloadService.kt:143, 287` | Throws `SourceRequired(code)` to trigger fresh URL/client re-extraction (never blindly retries dead signed URLs). |
+| `HTTP 403` (missing/bad `pot`) | `NativeDownloadService.kt:783`, `PlayerTrackAndRecoveryController.kt:683` | Avoids web PoTokens on non-web clients; detects expired URL `403` for stream recovery. |
+| `HTTP 408/425/429/500..599` | `TransferEngine.kt:93`, `SponsorBlockClient.kt:90`, `YouTubeSyncRepository.kt:415` | Marked transient/retryable; SponsorBlock avoids caching empty results on `429`/`5xx`. |
+| `quotaExceeded` / `dailyLimitExceeded` | `YouTubeAccountApi.kt:671`, `AppErrorMapper.kt:248, 492` | Surfaces structured quota-exceeded `UserFacingError`. |
+| `subscriptionDuplicate` | `YouTubeSyncRepository.kt:320, 542`, `AppErrorMapper.kt:500` | Fetches existing `subscriptionId` and reconciles Room without failing sync. |
+| `channelNotFound` / `404` | `YouTubeSyncRepository.kt:316, 358` | Stops retrying missing channel; treats `404` on unsubscribe as success. |
+| `LOGIN_REQUIRED` / `AGE_CHECK_REQUIRED` | `PlayerExtractor.kt:395`, `AppErrorMapper.kt:426–434` | Tracks web-client `LOGIN_REQUIRED` across cascade and maps structured user-facing verification/age-gate errors. |
+| `HTTP 403` (WebView sub-resource) | `WebViewBotGuardPoTokenProvider.kt:626` | Intentionally blocks unrelated network requests inside headless BotGuard WebView. |
+
+#### 16. CI, Signing & Supply-Chain Comparison
+- **SnapTube:** `CN=wandoujia`, `SHA1withRSA` + 1024-bit RSA (both flagged weak by `keytool`), `META-INF/DEAMON2.RSA/.SF`, valid 2010–2060, hardcoded `http://staging.api.snaptube.app/...`.
+- **HampVid:**
+  - `.github/workflows/android.yml` (359 lines): Temurin JDK 17, `debug.keystore.base64` restore (or ephemeral 2048-bit RSA debug cert fallback), `GOOGLE_SERVICES_JSON_BASE64` decode + JSON validation, cached Robolectric SDK 35 artifacts verified via SHA-512 checksum, runs `:app:testDebugUnitTest` + Android Lint.
+  - `.github/workflows/release.yml` (356 lines): strict semver tag validation (`vMAJOR.MINOR.PATCH`, deterministic `major*10000 + minor*100 + patch` `versionCode`), fails fast if any of the 5 release/Firebase secrets are missing, R8-minified release build signed via `apksigner` using `RELEASE_KEYSTORE_BASE64`.
+
+#### 17. Network Endpoint & Egress Audit (Verified via `grep` across `app/src/main/java/`)
+- **SnapTube (Part A §8):** `snaptubeapp.com`, `api.snaptube.app`, `staging.api.snaptube.app`, `dl-master.snaptube.app`, `mp.getsnap.link`, `api-event.falconnet.app`, `config.ad.falconnet.app`, `*.thejeu.com`, `dl-st.mb-cdn.com`, `d3rxegl586f1ks.cloudfront.net`, `snaptube-eb104.firebaseio.com`, plus ad SDK endpoints.
+- **HampVid (all hardcoded HTTP/HTTPS origins in `app/src/main/java/`):**
+  - `https://www.youtube.com` (InnerTube API + watch/bootstrap)
+  - `https://m.youtube.com` (`MWEB` origin/referer)
+  - `https://i.ytimg.com` (thumbnails)
+  - `https://suggestqueries-clients6.youtube.com` (search autocomplete)
+  - `https://www.googleapis.com` (YouTube Data API v3 + OAuth userinfo)
+  - `https://jnn-pa.googleapis.com` (BotGuard/WAA challenge/integrity endpoint)
+  - `https://sponsor.ajay.app` (SponsorBlock skip segments, opt-in)
+  - `https://api.github.com` & `https://github.com` (in-app release update check)
+  - *(Plus dynamic signed `googlevideo.com` CDN streams returned by InnerTube and Google/Firebase SDK endpoints for Auth & Firestore.)*
+- **Zero** HTTP cleartext origins anywhere in HampVid source code.
+
+#### 18. Testability & Verification Surface
+- **SnapTube:** logic spread across smali/obfuscated classes (`o/C7310sb`), static binary assets (`getpo_precoded`), WebView DOM hooks (`loader.js`), and ad SDKs — hard to verify deterministically offline.
+- **HampVid (33 JVM/Robolectric test files under `app/src/test/java/`):**
+  - **Account/Cloud:** `Phase3SyncTest`, `YouTubeAccountSyncTest`, `CloudSyncAndUiTest`, `DislikePersistenceTest`.
+  - **Downloads:** `DownloadPhase1FoundationTest`, `DownloadPhase1Test`, `DownloadPhase2ComposerTest`, `DownloadsHubLogicTest`, `TransferAndStoreTest`, `Phase5ControlsAndBackupTest`.
+  - **InnerTube/PoToken:** `Batch2PoTokenAndSyncTest`, `BrowseExtractorMetadataTest`, `CaptionsAndPlaybackLogicTest`, `PlaybackExtractionPipelineTest`, `YouTubeRepositoryDiscoveryTest`.
+  - **Domain/Error:** `AppErrorMapperTest`, `MediaSelectionTest`, `Phase2ResilienceTest`.
+  - **Player/UI/Settings/Theme:** `Batch1AuditFixesTest`, `Batch3SyncUiTest`, `DeepAuditFixesTest`, `FloatingMiniPlayerMathTest`, `Phase3PlaybackTest`, `Phase4OfflineAndExportTest`, `Phase4PreferencesTest`, `Phase4StructuredErrorTest`, `Phase6ThemeModeTest`, `Phase7FeaturesTest`, `Phase8SponsorBlockTest`, `Phase9AboutUpdateTest`, `PlayerGestureUtilsTest`, `PlayerPipAndBackgroundTest`, `PlayerQueueLogicTest`.
+  - **Additional gates:** opt-in live probes (`-Dhampvid.liveTests=true`) and Firestore emulator rules suite (`firebase emulators:exec --only firestore "node --test firestore.test.js"`).
 
 ---
 
