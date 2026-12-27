@@ -29,6 +29,7 @@ import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.Headphones
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
@@ -45,6 +46,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -353,9 +355,17 @@ internal fun LazyListScope.playerFeedDetailsItems(
     onPrevious: () -> Unit = {},
     onNext: () -> Unit = {},
     onOpenQueue: () -> Unit = {},
+    onOpenChapters: () -> Unit = {},
+    onOpenVideoOptions: ((LiveVideo) -> Unit)? = null,
     currentPositionMs: Long = 0L,
     onSeekToPosition: (Long) -> Unit = {}
 ) {
+    if (state.detailsLoading && state.details == null && !state.offlineOnly && state.detailsError == null) {
+        item(key = "player_loading_skeleton") {
+            PlayerLoadingSkeleton()
+        }
+        return
+    }
     if (state.queue.size > 1 || state.playlistName != null) {
         item(key = "queue_summary_card") {
             val nextItem = state.nextQueueItem
@@ -474,71 +484,92 @@ internal fun LazyListScope.playerFeedDetailsItems(
     val chapters = state.details?.chapters.orEmpty()
     if (chapters.size >= 2) {
         item(key = "chapters_row") {
-            val activeChapter = MediaSelection.chapterAt(chapters, currentPositionMs)
+            val activeChapter = MediaSelection.chapterAt(chapters, currentPositionMs) ?: chapters.first()
+            val activeIdx = chapters.indexOf(activeChapter).coerceAtLeast(0)
+            val prevChapter = chapters.getOrNull(activeIdx - 1)
+            val nextChapter = chapters.getOrNull(activeIdx + 1)
+            val totalDurationMs = (state.details?.durationSeconds?.toLong()?.times(1000L) ?: 0L)
+            val chapterEndMs = nextChapter?.startMs
+                ?: totalDurationMs.takeIf { it > activeChapter.startMs }
+                ?: activeChapter.startMs
+            val chapterSpanMs = (chapterEndMs - activeChapter.startMs).coerceAtLeast(1L)
+            val chapterProgress = if (chapterEndMs > activeChapter.startMs) {
+                ((currentPositionMs - activeChapter.startMs).toFloat() / chapterSpanMs.toFloat()).coerceIn(0f, 1f)
+            } else {
+                0f
+            }
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(top = 12.dp)
+                    .padding(horizontal = 14.dp, vertical = 10.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(MaterialTheme.colorScheme.surface)
+                    .border(0.5.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(12.dp))
+                    .clickable(role = Role.Button, onClick = onOpenChapters)
+                    .testTag("player_current_chapter_card")
             ) {
-                Text(
-                    text = "Chapters",
-                    style = MaterialTheme.typography.titleSmall,
-                    color = MaterialTheme.colorScheme.onBackground,
-                    modifier = Modifier.padding(horizontal = 14.dp)
-                )
-                LazyRow(
-                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 12.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
-                    items(chapters, key = { "chap_${it.startMs}_${it.title}" }) { chapter ->
-                        val isActive = activeChapter == chapter
-                        Box(
-                            modifier = Modifier
-                                .minimumInteractiveComponentSize()
-                                .clip(RoundedCornerShape(10.dp))
-                                .clickable(role = Role.Button) { onSeekToPosition(chapter.startMs) }
-                                .testTag("player_chapter_chip_${chapter.startMs}"),
-                            contentAlignment = Alignment.CenterStart
-                        ) {
-                            Row(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .background(
-                                        if (isActive) {
-                                            MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)
-                                        } else {
-                                            MaterialTheme.colorScheme.surface
-                                        }
-                                    )
-                                    .border(
-                                        1.dp,
-                                        if (isActive) {
-                                            MaterialTheme.colorScheme.primary
-                                        } else {
-                                            MaterialTheme.colorScheme.outlineVariant
-                                        },
-                                        RoundedCornerShape(10.dp)
-                                    )
-                                    .padding(horizontal = 10.dp, vertical = 6.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                Text(
-                                    text = formatPlayerTime(chapter.startMs),
-                                    style = MaterialTheme.typography.labelSmall,
-                                    fontWeight = FontWeight.Bold,
-                                    color = MaterialTheme.colorScheme.primary
-                                )
-                                Text(
-                                    text = chapter.title,
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = MaterialTheme.colorScheme.onBackground,
-                                    maxLines = 1
-                                )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Chapter ${activeIdx + 1}/${chapters.size} · ${formatPlayerTime(activeChapter.startMs)}",
+                            style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                            color = MaterialTheme.colorScheme.primary,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1
+                        )
+                        Text(
+                            text = activeChapter.title,
+                            style = MaterialTheme.typography.titleSmall,
+                            color = MaterialTheme.colorScheme.onBackground,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    IconButton(
+                        onClick = { prevChapter?.let { onSeekToPosition(it.startMs) } },
+                        enabled = prevChapter != null,
+                        modifier = Modifier.testTag("player_chapter_prev_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.SkipPrevious,
+                            contentDescription = "Previous chapter",
+                            tint = if (prevChapter != null) {
+                                MaterialTheme.colorScheme.onBackground
+                            } else {
+                                HampVidSemantic.colors.foregroundMuted.copy(alpha = 0.4f)
                             }
-                        }
+                        )
+                    }
+                    IconButton(
+                        onClick = { nextChapter?.let { onSeekToPosition(it.startMs) } },
+                        enabled = nextChapter != null,
+                        modifier = Modifier.testTag("player_chapter_next_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.SkipNext,
+                            contentDescription = "Next chapter",
+                            tint = if (nextChapter != null) {
+                                MaterialTheme.colorScheme.onBackground
+                            } else {
+                                HampVidSemantic.colors.foregroundMuted.copy(alpha = 0.4f)
+                            }
+                        )
                     }
                 }
+                LinearProgressIndicator(
+                    progress = { chapterProgress },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(3.dp),
+                    color = MaterialTheme.colorScheme.primary,
+                    trackColor = MaterialTheme.colorScheme.surfaceVariant
+                )
             }
         }
     }
@@ -884,6 +915,19 @@ internal fun LazyListScope.playerFeedDetailsItems(
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis
                     )
+                }
+                if (onOpenVideoOptions != null) {
+                    IconButton(
+                        onClick = { onOpenVideoOptions(rel) },
+                        modifier = Modifier.testTag("player_up_next_more_${rel.id}")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.MoreVert,
+                            contentDescription = "More options for ${rel.title}",
+                            tint = HampVidSemantic.colors.foregroundMuted,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
                 }
             }
         }

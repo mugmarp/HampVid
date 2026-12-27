@@ -656,17 +656,27 @@ private fun HampVidAppShell(
     }
 
     val isOnPlayerRoute = currentDest?.hasRoute<PlayerRoute>() == true
-    val showFloatingMiniPlayer = activePlayerVm != null && !isOnPlayerRoute && !isInPipMode
+    val isMinimizedInApp = activePlayerVm != null && !isOnPlayerRoute && !isInPipMode
+    val isAudioOnlyMinimized = activeMiniState?.audioOnlyMode == true
+    val showFloatingMiniPlayer = isMinimizedInApp && !isAudioOnlyMinimized
+    val showDockedAudioBar = isMinimizedInApp && isAudioOnlyMinimized
     val showBottomNav = isTopLevel && !useNavigationRail && !isInPipMode
     val navBarInsetBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
     val statusBarInsetTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
     val density = LocalDensity.current
     var bottomBarHeightPx by remember { mutableIntStateOf(0) }
+    var dockedBarHeightPx by remember { mutableIntStateOf(0) }
     val measuredBottomBarHeightDp = with(density) { bottomBarHeightPx.toDp() }
+    val measuredDockedBarHeightDp = with(density) { dockedBarHeightPx.toDp() }
     val bottomClearanceDp = if (showBottomNav) {
         if (measuredBottomBarHeightDp > 0.dp) measuredBottomBarHeightDp else navBarInsetBottom + 66.dp
     } else {
         navBarInsetBottom
+    }
+    val snackbarBottomClearanceDp = bottomClearanceDp + if (showDockedAudioBar) {
+        if (measuredDockedBarHeightDp > 0.dp) measuredDockedBarHeightDp else 64.dp
+    } else {
+        0.dp
     }
 
     val globalErrorSnackbarController = com.hamp.vid.ui.components.rememberErrorSnackbarController(globalSnackbarHostState)
@@ -1195,6 +1205,68 @@ private fun HampVidAppShell(
             }
         }
 
+        // Docked full-width bar strictly for minimized audio-only playback (Visha-style split)
+        AnimatedVisibility(
+            visible = showDockedAudioBar && activePlayerVm != null && activeMiniState != null,
+            enter = expandVertically(expandFrom = Alignment.Bottom),
+            exit = shrinkVertically(shrinkTowards = Alignment.Bottom),
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .padding(bottom = bottomClearanceDp)
+                .onSizeChanged { dockedBarHeightPx = it.height }
+        ) {
+            val vm = activePlayerVm
+            val mini = activeMiniState
+            if (vm != null && mini != null) {
+                com.hamp.vid.ui.player.MiniPlayerBar(
+                    title = mini.title,
+                    channel = mini.channel,
+                    thumbnailUrl = mini.thumbnail,
+                    isPlaying = playbackRuntime.isPlaying,
+                    audioOnlyMode = true,
+                    positionMs = playbackRuntime.positionMs,
+                    bufferedPositionMs = playbackRuntime.bufferedPositionMs,
+                    durationMs = playbackRuntime.durationMs,
+                    canSkipPrevious = mini.hasPrevious,
+                    canSkipNext = mini.nextQueueItem != null,
+                    onSkipPrevious = if (mini.hasAnyAdjacentTrack) {
+                        {
+                            HampVidPlaybackHost.prepareForFreshPlayback(autoPlay = true)
+                            vm.playPrevious()
+                        }
+                    } else null,
+                    onSkipNext = if (mini.hasAnyAdjacentTrack) {
+                        {
+                            HampVidPlaybackHost.prepareForFreshPlayback(autoPlay = true)
+                            vm.playNext()
+                        }
+                    } else null,
+                    onExpand = {
+                        navController.navigate(
+                            PlayerRoute(
+                                videoId = mini.videoId,
+                                title = mini.title,
+                                channel = mini.channel,
+                                thumbnail = mini.thumbnail,
+                                localUri = mini.localUri,
+                                playlistId = mini.playlistId
+                            )
+                        ) {
+                            launchSingleTop = true
+                        }
+                    },
+                    onTogglePlayPause = {
+                        HampVidPlaybackHost.togglePlayPause(context, vm)
+                    },
+                    onClose = {
+                        pipSourceRectHint = null
+                        closeMiniPlayer()
+                    },
+                    shape = RoundedCornerShape(topStart = 12.dp, topEnd = 12.dp)
+                )
+            }
+        }
+
         // Seamless full-bleed OS PiP surface when minimized in the floating miniplayer and leaving the app
         if (isInPipMode && !isOnPlayerRoute && activePlayerVm != null && activeMiniState != null) {
             Box(
@@ -1254,7 +1326,7 @@ private fun HampVidAppShell(
                 .padding(
                     start = 12.dp,
                     end = 12.dp,
-                    bottom = bottomClearanceDp + 8.dp
+                    bottom = snackbarBottomClearanceDp + 8.dp
                 )
         )
 

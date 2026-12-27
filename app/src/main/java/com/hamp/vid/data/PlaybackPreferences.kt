@@ -62,6 +62,7 @@ interface PlaybackPreferences {
     val autoCheckUpdates: StateFlow<Boolean>
     val lastUpdateCheckAtMs: StateFlow<Long>
     val lastKnownLatestVersion: StateFlow<String?>
+    val gestureTutorialSeen: StateFlow<Boolean>
 
     fun setAutoplayNext(enabled: Boolean)
     fun setBackgroundPlayback(enabled: Boolean)
@@ -87,6 +88,7 @@ interface PlaybackPreferences {
     fun setSponsorBlockCategoryEnabled(category: SponsorCategory, enabled: Boolean)
     fun setAutoCheckUpdates(enabled: Boolean)
     fun setLastUpdateCheck(timestampMs: Long, latestVersion: String?)
+    fun setGestureTutorialSeen(seen: Boolean)
 
     companion object {
         val MAX_AUTO_QUALITY_OPTIONS = listOf(0, 1080, 720, 480, 360)
@@ -289,6 +291,11 @@ class SharedPrefsPlaybackPreferences(
     )
     override val lastKnownLatestVersion: StateFlow<String?> = _lastKnownLatestVersion.asStateFlow()
 
+    private val _gestureTutorialSeen = MutableStateFlow(
+        prefs.getBoolean(KEY_GESTURE_TUTORIAL_SEEN, false)
+    )
+    override val gestureTutorialSeen: StateFlow<Boolean> = _gestureTutorialSeen.asStateFlow()
+
     override fun setAutoplayNext(enabled: Boolean) {
         _autoplayNext.value = enabled
         prefs.edit().putBoolean(KEY_AUTOPLAY_NEXT, enabled).apply()
@@ -426,6 +433,11 @@ class SharedPrefsPlaybackPreferences(
         }.apply()
     }
 
+    override fun setGestureTutorialSeen(seen: Boolean) {
+        _gestureTutorialSeen.value = seen
+        prefs.edit().putBoolean(KEY_GESTURE_TUTORIAL_SEEN, seen).apply()
+    }
+
     companion object {
         private const val PREFS_NAME = "hampvid_playback_prefs"
         private const val KEY_AUTOPLAY_NEXT = "autoplay_next"
@@ -453,6 +465,7 @@ class SharedPrefsPlaybackPreferences(
         private const val KEY_AUTO_CHECK_UPDATES = "auto_check_updates"
         private const val KEY_LAST_UPDATE_CHECK_AT_MS = "last_update_check_at_ms"
         private const val KEY_LAST_KNOWN_LATEST_VERSION = "last_known_latest_version"
+        private const val KEY_GESTURE_TUTORIAL_SEEN = "gesture_tutorial_seen"
 
         fun create(context: Context): SharedPrefsPlaybackPreferences {
             val sp = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -486,7 +499,8 @@ class InMemoryPlaybackPreferences(
     initialSponsorBlockCategories: Set<SponsorCategory> = SponsorCategory.defaultCategories,
     initialAutoCheckUpdates: Boolean = true,
     initialLastUpdateCheckAtMs: Long = 0L,
-    initialLastKnownLatestVersion: String? = null
+    initialLastKnownLatestVersion: String? = null,
+    initialGestureTutorialSeen: Boolean = false
 ) : PlaybackPreferences {
     private val _autoplayNext = MutableStateFlow(initialAutoplayNext)
     override val autoplayNext: StateFlow<Boolean> = _autoplayNext.asStateFlow()
@@ -574,6 +588,9 @@ class InMemoryPlaybackPreferences(
 
     private val _lastKnownLatestVersion = MutableStateFlow(initialLastKnownLatestVersion)
     override val lastKnownLatestVersion: StateFlow<String?> = _lastKnownLatestVersion.asStateFlow()
+
+    private val _gestureTutorialSeen = MutableStateFlow(initialGestureTutorialSeen)
+    override val gestureTutorialSeen: StateFlow<Boolean> = _gestureTutorialSeen.asStateFlow()
 
     override fun setAutoplayNext(enabled: Boolean) {
         _autoplayNext.value = enabled
@@ -672,5 +689,9 @@ class InMemoryPlaybackPreferences(
     override fun setLastUpdateCheck(timestampMs: Long, latestVersion: String?) {
         _lastUpdateCheckAtMs.value = timestampMs.coerceAtLeast(0L)
         _lastKnownLatestVersion.value = latestVersion?.trim()?.takeIf { it.isNotEmpty() }
+    }
+
+    override fun setGestureTutorialSeen(seen: Boolean) {
+        _gestureTutorialSeen.value = seen
     }
 }

@@ -31,6 +31,7 @@ import androidx.compose.material.icons.outlined.ScreenRotation
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Speed
 import androidx.compose.material.icons.outlined.Timer
+import androidx.compose.material.icons.outlined.TouchApp
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
@@ -296,6 +297,22 @@ fun SettingsPlaybackScreen(
                     checked = showSubscriptionBadges,
                     onCheckedChange = { viewModel.setShowSubscriptionBadges(it) },
                     testTag = "settings_subscription_badges_switch"
+                )
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant, thickness = 0.5.dp)
+                SettingsRow(
+                    icon = Icons.Outlined.TouchApp,
+                    label = "Replay gesture guide",
+                    value = "Reset",
+                    detail = "Show the 4-step swipe, double-tap, hold, and pinch tips on your next video",
+                    onClick = {
+                        viewModel.replayGestureTutorial()
+                        android.widget.Toast.makeText(
+                            context,
+                            "Gesture guide will show on your next video",
+                            android.widget.Toast.LENGTH_SHORT
+                        ).show()
+                    },
+                    testTag = "settings_replay_gesture_guide_row"
                 )
             }
         }

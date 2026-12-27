@@ -73,6 +73,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -86,6 +87,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import coil.compose.AsyncImage
 import coil.imageLoader
 import coil.request.ImageRequest
 import coil.request.SuccessResult
@@ -1183,6 +1185,75 @@ internal fun BoxScope.PlayerControlsLayer(
                         color = MaterialTheme.colorScheme.primary,
                         style = MaterialTheme.typography.labelMedium,
                         fontWeight = FontWeight.Bold,
+                        maxLines = 1
+                    )
+                }
+            }
+        }
+    }
+
+    val firstRelated = state.relatedVideos.firstOrNull()
+    val showMoreVideosPill = state.isFullscreen &&
+        state.showRelatedContent &&
+        !state.offlineOnly &&
+        firstRelated != null &&
+        props.showControls &&
+        !props.showFullscreenSuggestions &&
+        !props.showGestureTutorial &&
+        !isScrubActive &&
+        !showingAutoAdvance &&
+        !showingSponsorOverlay
+    AnimatedVisibility(
+        visible = showMoreVideosPill,
+        enter = fadeIn(tween(150)),
+        exit = fadeOut(tween(150)),
+        modifier = Modifier
+            .align(Alignment.BottomEnd)
+            .then(controlsCutoutPadding)
+            .padding(
+                end = 12.dp,
+                bottom = measuredBottomBarDp.coerceAtLeast(72.dp) + 8.dp
+            )
+    ) {
+        firstRelated?.let { rel ->
+            Box(
+                modifier = Modifier
+                    .minimumInteractiveComponentSize()
+                    .clip(RoundedCornerShape(20.dp))
+                    .clickable(role = Role.Button, onClick = props.onOpenFullscreenSuggestions)
+                    .testTag("player_more_videos_pill"),
+                contentAlignment = Alignment.CenterEnd
+            ) {
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(20.dp))
+                        .background(Color.Black.copy(alpha = 0.82f))
+                        .border(1.dp, Color.White.copy(alpha = 0.24f), RoundedCornerShape(20.dp))
+                        .padding(start = 4.dp, end = 10.dp, top = 4.dp, bottom = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .width(38.dp)
+                            .height(22.dp)
+                            .clip(RoundedCornerShape(4.dp))
+                            .background(Color.White.copy(alpha = 0.14f))
+                    ) {
+                        if (rel.thumbnail.isNotBlank()) {
+                            AsyncImage(
+                                model = rel.thumbnail,
+                                contentDescription = null,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        }
+                    }
+                    Text(
+                        text = "More videos",
+                        color = Color.White,
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
                         maxLines = 1
                     )
                 }

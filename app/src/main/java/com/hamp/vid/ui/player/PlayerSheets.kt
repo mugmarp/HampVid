@@ -187,12 +187,11 @@ internal fun PlayerModalSheets(
 
     if (showSpeedSheet) {
         val speedPresets = remember {
-            listOf(0.25f, 0.5f, 0.75f, 1.0f, 1.25f, 1.5f, 1.75f, 2.0f, 2.25f, 2.5f, 2.75f, 3.0f)
+            listOf(0.25f, 1.0f, 1.25f, 1.5f, 2.0f)
         }
         var draftSpeed by remember(showSpeedSheet, state.playbackSpeed) {
             mutableFloatStateOf(state.playbackSpeed.coerceIn(0.25f, 3.0f))
         }
-        val speedRows = remember(speedPresets) { speedPresets.chunked(4) }
         ModalBottomSheet(
             onDismissRequest = onDismissSpeedSheet,
             sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
@@ -217,7 +216,7 @@ internal fun PlayerModalSheets(
                     Text(
                         text = formatSpeedLabel(draftSpeed),
                         color = MaterialTheme.colorScheme.primary,
-                        style = MaterialTheme.typography.headlineSmall,
+                        style = MaterialTheme.typography.headlineSmall.copy(fontFeatureSettings = "tnum"),
                         fontWeight = FontWeight.Bold,
                         modifier = Modifier.testTag("speed_current_label")
                     )
@@ -233,55 +232,63 @@ internal fun PlayerModalSheets(
                     }
                 }
 
-                // 4x3 grid so every playback speed (0.25x–3.0x) is visible without horizontal scrolling
-                Column(
+                // Single sleek row of 5 quick presets paired with the continuous 0.25x–3.0x slider below
+                Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .testTag("speed_grid_picker"),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    speedRows.forEach { rowPresets ->
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    speedPresets.forEach { preset ->
+                        val selected = abs(draftSpeed - preset) < 0.01f
+                        val isNormal = abs(preset - 1.0f) < 0.01f
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 50.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(
+                                    if (selected) MaterialTheme.colorScheme.primary
+                                    else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
+                                )
+                                .border(
+                                    width = 1.dp,
+                                    color = if (selected) MaterialTheme.colorScheme.primary
+                                    else MaterialTheme.colorScheme.outlineVariant,
+                                    shape = RoundedCornerShape(12.dp)
+                                )
+                                .selectable(
+                                    selected = selected,
+                                    role = Role.RadioButton,
+                                    onClick = {
+                                        draftSpeed = preset
+                                        onSelectSpeed(preset)
+                                        onDismissSpeedSheet()
+                                    }
+                                )
+                                .padding(horizontal = 2.dp, vertical = 6.dp)
+                                .testTag("speed_chip_${(preset * 100).roundToInt()}"),
+                            contentAlignment = Alignment.Center
                         ) {
-                            rowPresets.forEach { preset ->
-                                val selected = abs(draftSpeed - preset) < 0.01f
-                                val label = formatSpeedLabel(preset)
-                                Box(
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .heightIn(min = 48.dp)
-                                        .clip(RoundedCornerShape(12.dp))
-                                        .background(
-                                            if (selected) MaterialTheme.colorScheme.primary
-                                            else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
-                                        )
-                                        .border(
-                                            width = 1.dp,
-                                            color = if (selected) MaterialTheme.colorScheme.primary
-                                            else MaterialTheme.colorScheme.outlineVariant,
-                                            shape = RoundedCornerShape(12.dp)
-                                        )
-                                        .selectable(
-                                            selected = selected,
-                                            role = Role.RadioButton,
-                                            onClick = {
-                                                draftSpeed = preset
-                                                onSelectSpeed(preset)
-                                                onDismissSpeedSheet()
-                                            }
-                                        )
-                                        .padding(horizontal = 2.dp, vertical = 10.dp)
-                                        .testTag("speed_chip_${(preset * 100).roundToInt()}"),
-                                    contentAlignment = Alignment.Center
-                                ) {
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(1.dp)
+                            ) {
+                                Text(
+                                    text = if (isNormal) "1.0" else formatSpeedLabel(preset).removeSuffix("×"),
+                                    color = if (selected) MaterialTheme.colorScheme.onPrimary
+                                    else MaterialTheme.colorScheme.onSurface,
+                                    style = MaterialTheme.typography.titleSmall.copy(fontFeatureSettings = "tnum"),
+                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
+                                if (isNormal) {
                                     Text(
-                                        text = label,
-                                        color = if (selected) MaterialTheme.colorScheme.onPrimary
-                                        else MaterialTheme.colorScheme.onSurface,
-                                        style = MaterialTheme.typography.titleSmall.copy(fontFeatureSettings = "tnum"),
-                                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                        text = "Normal",
+                                        color = if (selected) MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.88f)
+                                        else MaterialTheme.colorScheme.onSurfaceVariant,
+                                        style = MaterialTheme.typography.labelSmall,
                                         maxLines = 1,
                                         softWrap = false
                                     )

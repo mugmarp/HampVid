@@ -19,6 +19,8 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Headphones
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.SkipNext
+import androidx.compose.material.icons.filled.SkipPrevious
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -57,7 +59,11 @@ fun MiniPlayerBar(
     onTogglePlayPause: () -> Unit,
     onClose: () -> Unit,
     modifier: Modifier = Modifier,
-    shape: androidx.compose.ui.graphics.Shape = RoundedCornerShape(0.dp)
+    shape: androidx.compose.ui.graphics.Shape = RoundedCornerShape(0.dp),
+    canSkipPrevious: Boolean = false,
+    canSkipNext: Boolean = false,
+    onSkipPrevious: (() -> Unit)? = null,
+    onSkipNext: (() -> Unit)? = null
 ) {
     val safeDuration = durationMs.coerceAtLeast(1L)
     val playedFraction = if (durationMs > 0L) (positionMs.toFloat() / safeDuration.toFloat()).coerceIn(0f, 1f) else 0f
@@ -168,6 +174,24 @@ fun MiniPlayerBar(
                     }
                 }
 
+                if (onSkipPrevious != null && (canSkipPrevious || canSkipNext)) {
+                    IconButton(
+                        onClick = onSkipPrevious,
+                        enabled = canSkipPrevious,
+                        modifier = Modifier.testTag("mini_player_previous")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.SkipPrevious,
+                            contentDescription = "Previous track",
+                            tint = if (canSkipPrevious) {
+                                MaterialTheme.colorScheme.onSurface
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.38f)
+                            }
+                        )
+                    }
+                }
+
                 IconButton(
                     onClick = onTogglePlayPause,
                     modifier = Modifier.testTag("mini_player_play_pause")
@@ -179,6 +203,24 @@ fun MiniPlayerBar(
                         ),
                         tint = MaterialTheme.colorScheme.onSurface
                     )
+                }
+
+                if (onSkipNext != null && (canSkipPrevious || canSkipNext)) {
+                    IconButton(
+                        onClick = onSkipNext,
+                        enabled = canSkipNext,
+                        modifier = Modifier.testTag("mini_player_next")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.SkipNext,
+                            contentDescription = "Next track",
+                            tint = if (canSkipNext) {
+                                MaterialTheme.colorScheme.onSurface
+                            } else {
+                                MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.38f)
+                            }
+                        )
+                    }
                 }
 
                 IconButton(

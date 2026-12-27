@@ -177,4 +177,99 @@ internal class PlayerQueueController(
             cur.copy(queue = updated, queueIndex = nextIdx.coerceIn(0, updated.lastIndex))
         }
     }
+
+    data class QueueUpdate(
+        val nextQueue: List<QueuedVideoItem>,
+        val nextIndex: Int
+    )
+
+    private fun baseQueueFor(cur: PlayerUiState): List<QueuedVideoItem> =
+        cur.queue.ifEmpty {
+            listOf(
+                QueuedVideoItem(
+                    videoId = cur.videoId,
+                    title = cur.title,
+                    channel = cur.channel,
+                    thumbnail = cur.thumbnail,
+                    localUri = cur.localUri
+                )
+            )
+        }
+
+    fun computeInsertNext(cur: PlayerUiState, video: LiveVideo): QueueUpdate? {
+        if (video.id.isBlank() || video.id == cur.videoId) return null
+        val baseQueue = baseQueueFor(cur)
+        val activeIdx = cur.queueIndex.coerceIn(0, baseQueue.lastIndex)
+        val targetItem = QueuedVideoItem(
+            videoId = video.id,
+            title = video.title,
+            channel = video.channel,
+            thumbnail = video.thumbnail,
+            durationLabel = video.duration
+        )
+        val existingIdx = baseQueue.indexOfFirst { it.videoId == video.id }
+        if (existingIdx == activeIdx) return null
+        if (existingIdx == activeIdx + 1) {
+            return QueueUpdate(baseQueue, activeIdx)
+        }
+        val mutable = baseQueue.toMutableList()
+        var adjustedActive = activeIdx
+        if (existingIdx >= 0) {
+            mutable.removeAt(existingIdx)
+            if (existingIdx < adjustedActive) {
+                adjustedActive = (adjustedActive - 1).coerceAtLeast(0)
+            }
+        }
+        val insertAt = (adjustedActive + 1).coerceAtMost(mutable.size)
+        mutable.add(insertAt, targetItem)
+        return QueueUpdate(mutable, adjustedActive)
+    }
+
+    fun computeAppendLast(cur: PlayerUiState, video: LiveVideo): QueueUpdate? {
+        if (video.id.isBlank() || video.id == cur.videoId) return null
+        val baseQueue = baseQueueFor(cur)
+        val activeIdx = cur.queueIndex.coerceIn(0, baseQueue.lastIndex)
+        val targetItem = QueuedVideoItem(
+            videoId = video.id,
+            title = video.title,
+            channel = video.channel,
+            thumbnail = video.thumbnail,
+            durationLabel = video.duration
+        )
+        val existingIdx = baseQueue.indexOfFirst { it.videoId == video.id }
+        if (existingIdx == activeIdx) return null
+        if (existingIdx == baseQueue.lastIndex) {
+            return QueueUpdate(baseQueue, activeIdx)
+        }
+        val mutable = baseQueue.toMutableList()
+        var adjustedActive = activeIdx
+        if (existingIdx >= 0) {
+            mutable.removeAt(existingIdx)
+            if (existingIdx < adjustedActive) {
+                adjustedActive = (adjustedActive - 1).coerceAtLeast(0)
+            }
+        }
+        mutable.add(targetItem)
+        return QueueUpdate(mutable, adjustedActive)
+    }
+
+    fun insertNext(video: LiveVideo): Boolean {
+        var changed = false
+        uiState.update { cur ->
+            val update = computeInsertNext(cur, video) ?: return@update cur
+            changed = true
+            cur.copy(queue = update.nextQueue, queueIndex = update.nextIndex)
+        }
+        return changed
+    }
+
+    fun appendLast(video: LiveVideo): Boolean {
+        var changed = false
+        uiState.update { cur ->
+            val update = computeAppendLast(cur, video) ?: return@update cur
+            changed = true
+            cur.copy(queue = update.nextQueue, queueIndex = update.nextIndex)
+        }
+        return changed
+    }
 }

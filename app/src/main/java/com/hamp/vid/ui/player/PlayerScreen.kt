@@ -123,6 +123,8 @@ fun PlayerScreen(
     val isLiked by viewModel.isLiked.collectAsStateWithLifecycle()
     val isDisliked by viewModel.isDisliked.collectAsStateWithLifecycle()
     val isSaved by viewModel.isSaved.collectAsStateWithLifecycle()
+    val savedVideoIds by viewModel.savedVideoIds.collectAsStateWithLifecycle()
+    val gestureTutorialSeen by viewModel.gestureTutorialSeen.collectAsStateWithLifecycle()
     val playlists by viewModel.playlists.collectAsStateWithLifecycle()
     val subscriptions by viewModel.subscriptions.collectAsStateWithLifecycle()
     val downloads by viewModel.downloads.collectAsStateWithLifecycle()
@@ -239,9 +241,16 @@ fun PlayerScreen(
     var showPlaylistSheet by remember { mutableStateOf(false) }
     var showQueueSheet by remember { mutableStateOf(false) }
     var showChaptersSheet by remember { mutableStateOf(false) }
+    var showFullscreenSuggestions by rememberSaveable { mutableStateOf(false) }
+    var optionsVideo by remember { mutableStateOf<LiveVideo?>(null) }
+    var playlistTargetVideo by remember { mutableStateOf<LiveVideo?>(null) }
     var showNativeDiagnostics by remember { mutableStateOf(false) }
     var autoAdvanceDismissedForVideo by remember(state.videoId, state.playbackSessionNonce) { mutableStateOf(false) }
     var autoAdvanceSecondsLeft by remember(state.videoId, state.playbackSessionNonce) { mutableStateOf<Int?>(null) }
+
+    LaunchedEffect(state.isFullscreen) {
+        if (!state.isFullscreen) showFullscreenSuggestions = false
+    }
 
     val localPipMode = if (externalInPipMode == null) {
         rememberPipModeState(componentActivity) { entering ->
@@ -355,13 +364,20 @@ fun PlayerScreen(
         }
     }
 
-    BackHandler(enabled = (isControlsLocked || (state.isFullscreen && !state.autoFullscreenEnabled)) && !isInPipMode) {
-        if (isControlsLocked) {
-            isControlsLocked = false
-            showControls = true
-            controlsInteractionToken++
-        } else {
-            viewModel.setFullscreen(false)
+    BackHandler(
+        enabled = (isControlsLocked || showFullscreenSuggestions || (state.isFullscreen && !state.autoFullscreenEnabled)) && !isInPipMode
+    ) {
+        when {
+            isControlsLocked -> {
+                isControlsLocked = false
+                showControls = true
+                controlsInteractionToken++
+            }
+            showFullscreenSuggestions -> {
+                showFullscreenSuggestions = false
+                controlsInteractionToken++
+            }
+            else -> viewModel.setFullscreen(false)
         }
     }
 
@@ -434,13 +450,21 @@ fun PlayerScreen(
         showQualitySheet ||
         showPlaylistSheet ||
         showQueueSheet ||
-        showChaptersSheet
+        showChaptersSheet ||
+        showFullscreenSuggestions ||
+        optionsVideo != null ||
+        playlistTargetVideo != null
 
     val activeSource = state.activeSource
     val isLiveStream = state.details?.liveState == LiveState.LIVE || state.details?.livestream == true
     val isSeekable = exoPlayer != null && (!isLiveStream || runtime.durationMs > 0L)
 
     val hasVideoTrack = runtime.hasVideoTrack && !isLikelyAudioOnlyUri(state.localUri) && !state.audioOnlyMode
+    val gestureGuideActive = !gestureTutorialSeen &&
+        hasVideoTrack &&
+        !isInPipMode &&
+        !anyModalOpen &&
+        !isControlsLocked
     val canEnterPipManually = PlayerPipMath.canEnterPipManually(
         pipSupported = pipSupported,
         hasActivePlayer = exoPlayer != null,
@@ -742,6 +766,7 @@ fun PlayerScreen(
             !isScrubbing &&
             !isHorizontalGestureScrubbing &&
             !anyModalOpen &&
+            !gestureGuideActive &&
             !isInPipMode
         ) {
             delay(state.controlsTimeoutSeconds.coerceAtLeast(3) * 1000L)
@@ -904,9 +929,12 @@ fun PlayerScreen(
             }
         },
         onVerticalSwipeUp = {
-            if (!state.isFullscreen && !state.autoFullscreenEnabled) {
-                controlsInteractionToken++
-                viewModel.setFullscreen(true)
+            controlsInteractionToken++
+            when {
+                !state.isFullscreen && !state.autoFullscreenEnabled -> viewModel.setFullscreen(true)
+                state.isFullscreen && state.showRelatedContent && !state.offlineOnly && state.relatedVideos.isNotEmpty() -> {
+                    showFullscreenSuggestions = true
+                }
             }
         },
         onVerticalSwipeDown = {
@@ -915,10 +943,10 @@ fun PlayerScreen(
                 isHoldSpeedActive = false
                 exoPlayer?.setPlaybackSpeed(speedBeforeHold)
             }
-            if (state.isFullscreen && !state.autoFullscreenEnabled) {
-                viewModel.setFullscreen(false)
-            } else {
-                onBack()
+            when {
+                showFullscreenSuggestions -> showFullscreenSuggestions = false
+                state.isFullscreen && !state.autoFullscreenEnabled -> viewModel.setFullscreen(false)
+                else -> onBack()
             }
         },
         onHoldSpeedStart = {
@@ -1169,6 +1197,28 @@ fun PlayerScreen(
                 label = if (targetStep == 0) "Mute" else "${pct}%",
                 token = ++gaugeToken
             )
+        },
+        showFullscreenSuggestions = showFullscreenSuggestions,
+        showGestureTutorial = gestureGuideActive,
+        onOpenFullscreenSuggestions = {
+            controlsInteractionToken++
+            showFullscreenSuggestions = true
+        },
+        onDismissFullscreenSuggestions = {
+            controlsInteractionToken++
+            showFullscreenSuggestions = false
+        },
+        onSelectSuggestionVideo = { rel ->
+            showFullscreenSuggestions = false
+            HampVidPlaybackHost.prepareForFreshPlayback(autoPlay = true)
+            onOpenVideo(rel)
+        },
+        onOpenSuggestionOptions = { rel ->
+            optionsVideo = rel
+        },
+        onFinishGestureTutorial = {
+            controlsInteractionToken++
+            viewModel.markGestureTutorialSeen()
         }
     )
 
@@ -1309,6 +1359,8 @@ fun PlayerScreen(
                                 onPrevious = { performPrevious() },
                                 onNext = { performNext() },
                                 onOpenQueue = { showQueueSheet = true },
+                                onOpenChapters = { showChaptersSheet = true },
+                                onOpenVideoOptions = { rel -> optionsVideo = rel },
                                 currentPositionMs = displayedPositionMs,
                                 onSeekToPosition = { targetMs ->
                                     if (isSeekable) {
@@ -1468,6 +1520,8 @@ fun PlayerScreen(
                                     onPrevious = { performPrevious() },
                                     onNext = { performNext() },
                                     onOpenQueue = { showQueueSheet = true },
+                                    onOpenChapters = { showChaptersSheet = true },
+                                    onOpenVideoOptions = { rel -> optionsVideo = rel },
                                     currentPositionMs = displayedPositionMs,
                                     onSeekToPosition = { targetMs ->
                                         if (isSeekable) {
@@ -1564,6 +1618,32 @@ fun PlayerScreen(
         onOpenPlaylists = onOpenPlaylists,
         viewModel = viewModel
     )
+
+    optionsVideo?.let { target ->
+        com.hamp.vid.ui.components.VideoOptionsSheet(
+            video = target,
+            isSaved = target.id in savedVideoIds,
+            onDismiss = { optionsVideo = null },
+            onPlayNext = { viewModel.playNextInQueue(it) },
+            onPlayLast = { viewModel.playLastInQueue(it) },
+            onToggleSave = { viewModel.toggleSaveVideo(it) },
+            onSaveToPlaylist = { playlistTargetVideo = it }
+        )
+    }
+
+    playlistTargetVideo?.let { target ->
+        com.hamp.vid.ui.components.SaveVideoToPlaylistSheet(
+            video = target,
+            isSaved = target.id in savedVideoIds,
+            playlists = playlists,
+            onDismiss = { playlistTargetVideo = null },
+            onToggleSave = { viewModel.toggleSaveVideo(target) },
+            onTogglePlaylist = { playlistId, playlistName, currentlyAdded ->
+                viewModel.toggleVideoInPlaylist(target, playlistId, playlistName, currentlyAdded)
+            },
+            onOpenPlaylists = onOpenPlaylists
+        )
+    }
 }
 
 private tailrec fun Context.findActivity(): Activity? = when (this) {

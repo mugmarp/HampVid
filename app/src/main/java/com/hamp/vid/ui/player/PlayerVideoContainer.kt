@@ -125,7 +125,14 @@ internal data class VideoContainerProps(
     val onDragStartBrightness: () -> Unit,
     val onAdjustBrightness: (Float) -> Unit,
     val onSyncVolumeStart: () -> Unit,
-    val onAdjustVolume: (Float) -> Unit
+    val onAdjustVolume: (Float) -> Unit,
+    val showFullscreenSuggestions: Boolean = false,
+    val showGestureTutorial: Boolean = false,
+    val onOpenFullscreenSuggestions: () -> Unit = {},
+    val onDismissFullscreenSuggestions: () -> Unit = {},
+    val onSelectSuggestionVideo: (com.hamp.vid.domain.LiveVideo) -> Unit = {},
+    val onOpenSuggestionOptions: (com.hamp.vid.domain.LiveVideo) -> Unit = {},
+    val onFinishGestureTutorial: () -> Unit = {}
 )
 
 @OptIn(UnstableApi::class)
@@ -351,6 +358,21 @@ internal fun PlayerVideoContainer(
             isCompactWidth = isCompactWidth,
             isCompactHeight = isCompactHeight,
             isSeekable = props.isSeekable
+        )
+
+        FullscreenSuggestionsOverlay(
+            visible = state.isFullscreen && props.showFullscreenSuggestions,
+            videos = state.relatedVideos,
+            onDismiss = props.onDismissFullscreenSuggestions,
+            onSelectVideo = props.onSelectSuggestionVideo,
+            onOpenOptions = props.onOpenSuggestionOptions
+        )
+
+        GestureTutorialOverlay(
+            visible = props.showGestureTutorial && !props.isInPipMode,
+            seekIntervalSeconds = state.seekIntervalSeconds,
+            holdSpeedLabel = props.holdSpeedLabel,
+            onFinish = props.onFinishGestureTutorial
         )
     }
 }

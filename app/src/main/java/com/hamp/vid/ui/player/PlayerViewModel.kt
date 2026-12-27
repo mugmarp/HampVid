@@ -161,6 +161,12 @@ class PlayerViewModel(
     ) { vid, ids -> vid in ids }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
 
+    val savedVideoIds: StateFlow<Set<String>> = libraryRepository.savedVideoIds
+        .map { it.toSet() }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptySet())
+
+    val gestureTutorialSeen: StateFlow<Boolean> = playbackPreferences.gestureTutorialSeen
+
     val playlists: StateFlow<List<PlaylistModel>> = libraryRepository.playlists
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
@@ -533,6 +539,70 @@ class PlayerViewModel(
     }
 
     fun removeFromQueue(index: Int) = queueController.removeAt(index)
+
+    fun playNextInQueue(video: LiveVideo): Boolean {
+        val inserted = queueController.insertNext(video)
+        if (inserted) {
+            _uiState.update { it.copy(feedbackMessage = "Playing next: ${video.title}", feedbackError = null) }
+        }
+        return inserted
+    }
+
+    fun playLastInQueue(video: LiveVideo): Boolean {
+        val appended = queueController.appendLast(video)
+        if (appended) {
+            _uiState.update { it.copy(feedbackMessage = "Added to end of queue", feedbackError = null) }
+        }
+        return appended
+    }
+
+    fun markGestureTutorialSeen() {
+        playbackPreferences.setGestureTutorialSeen(true)
+    }
+
+    fun toggleSaveVideo(video: LiveVideo) {
+        val currentlySaved = video.id in savedVideoIds.value
+        val meta = com.hamp.vid.data.db.LocalVideoMetadata(
+            title = video.title,
+            channel = video.channel,
+            thumbnail = video.thumbnail
+        )
+        viewModelScope.launch {
+            runCatching { libraryRepository.toggleSave(video.id, meta, currentlySaved) }
+                .onSuccess {
+                    _uiState.update {
+                        it.copy(
+                            feedbackMessage = if (currentlySaved) "Removed from Watch later" else "Saved to Watch later",
+                            feedbackError = null
+                        )
+                    }
+                }
+        }
+    }
+
+    fun toggleVideoInPlaylist(video: LiveVideo, playlistId: String, playlistName: String, currentlyAdded: Boolean) {
+        val meta = com.hamp.vid.data.db.LocalVideoMetadata(
+            title = video.title,
+            channel = video.channel,
+            thumbnail = video.thumbnail
+        )
+        viewModelScope.launch {
+            runCatching {
+                if (currentlyAdded) {
+                    libraryRepository.removeVideoFromPlaylist(playlistId, video.id)
+                } else {
+                    libraryRepository.addVideoToPlaylist(playlistId, video.id, meta)
+                }
+            }.onSuccess {
+                _uiState.update {
+                    it.copy(
+                        feedbackMessage = if (currentlyAdded) "Removed from $playlistName" else "Added to $playlistName",
+                        feedbackError = null
+                    )
+                }
+            }
+        }
+    }
 
     fun toggleAutoplayNext(): Boolean {
         val next = !playbackPreferences.autoplayNext.value

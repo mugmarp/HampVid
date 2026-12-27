@@ -455,4 +455,51 @@ class PlayerQueueLogicTest {
             db.close()
         }
     }
+
+    @Test
+    fun `playNextInQueue and playLastInQueue handle empty queue, moves, and active item safely`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val db = Room.inMemoryDatabaseBuilder(context, HampVidDatabase::class.java)
+            .allowMainThreadQueries()
+            .build()
+        try {
+            val prefs = InMemoryPlaybackPreferences(initialGestureTutorialSeen = false)
+            val (vm, _) = createHarness(db, videoId = "q_cur", prefs = prefs)
+
+            // Ignoring currently playing video
+            assertFalse(vm.playNextInQueue(sampleRelated("q_cur", "Current")))
+            assertFalse(vm.playLastInQueue(sampleRelated("q_cur", "Current")))
+
+            // Empty queue seeds current video at index 0 and inserts next at index 1
+            assertTrue(vm.playNextInQueue(sampleRelated("q_next", "Next Up")))
+            assertEquals(listOf("q_cur", "q_next"), vm.uiState.value.queue.map { it.videoId })
+            assertEquals(0, vm.uiState.value.queueIndex)
+
+            // Append last adds to end without changing active index
+            assertTrue(vm.playLastInQueue(sampleRelated("q_last", "Last Item")))
+            assertEquals(listOf("q_cur", "q_next", "q_last"), vm.uiState.value.queue.map { it.videoId })
+            assertEquals(0, vm.uiState.value.queueIndex)
+
+            // Moving an existing item to "Play next" relocates without duplicating
+            assertTrue(vm.playNextInQueue(sampleRelated("q_last", "Last Item")))
+            assertEquals(listOf("q_cur", "q_last", "q_next"), vm.uiState.value.queue.map { it.videoId })
+            assertEquals(0, vm.uiState.value.queueIndex)
+
+            // Jump to index 2 ("q_next"), then move index 0 ("q_cur") to last -> active index shifts down to 1
+            assertTrue(vm.playQueueIndex(2))
+            assertEquals("q_next", vm.uiState.value.videoId)
+            assertTrue(vm.playLastInQueue(sampleRelated("q_cur", "Current")))
+            assertEquals(listOf("q_last", "q_next", "q_cur"), vm.uiState.value.queue.map { it.videoId })
+            assertEquals(1, vm.uiState.value.queueIndex)
+
+            // Gesture guide preference flips to seen and resets cleanly
+            assertFalse(vm.gestureTutorialSeen.value)
+            vm.markGestureTutorialSeen()
+            assertTrue(vm.gestureTutorialSeen.value)
+            prefs.setGestureTutorialSeen(false)
+            assertFalse(vm.gestureTutorialSeen.value)
+        } finally {
+            db.close()
+        }
+    }
 }

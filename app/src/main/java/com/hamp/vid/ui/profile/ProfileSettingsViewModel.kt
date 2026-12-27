@@ -239,6 +239,10 @@ class ProfileSettingsViewModel(
         playbackPreferences.setAutoCheckUpdates(enabled)
     }
 
+    fun replayGestureTutorial() {
+        playbackPreferences.setGestureTutorialSeen(false)
+    }
+
     fun checkForUpdates(force: Boolean = true) {
         if (!force && updateCheckJob?.isActive == true) return
         val now = clockMs()
