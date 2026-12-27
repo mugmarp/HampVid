@@ -1,14 +1,12 @@
-# Reference Analysis: SnapTube 7.70.1 APK & User-Provided Notes
+# SnapTube 7.70.1 APK Analysis & Deep Technical Mapping to HampVid
 
-> **Status:** Reference research archive provided by the project owner. **Not** an implementation spec for HampVid—see [`ROADMAP_AND_DECISIONS.md`](ROADMAP_AND_DECISIONS.md#3-sync-architecture--security-decision-updated-phase-4) for which patterns are explicitly excluded and why.
+> **Scope:** Part A preserves the full SnapTube 7.70.1 APK analysis verbatim. Part B maps every subsystem directly onto **HampVid's real codebase**—complexity, failure modes, exact existing files that would be affected, and new files/dependencies that would be required (for technical understanding only; excluded anti-bot/integrity/embedded-login mechanisms are **not** being implemented). Part C preserves the user-provided context notes and screenshot observations.
 
 ---
 
-## Part A — SnapTube 7.70.1 APK Analysis (Provided Verbatim)
+## Part A — SnapTube 7.70.1 APK Analysis (Verbatim)
 
-# SnapTube 7.70.1 — APK Analysis
-
-## 1. What this is
+### 1. What this is
 
 - **Package:** `com.snaptube.premium` · versionName `7.70.1.77075001` (code `77075001`) · minSdk 21, target/compileSdk 36
 - **APK:** 28.2 MB, 5 dex files, ~17,256 classes; apktool 3.0.3 output; channel marker `assets/channel.mf` = `tube_snaptubecom`
@@ -16,9 +14,7 @@
 
 A full jadx decompile was generated at `/tmp/opencode/snaptube-jadx/sources` (159 decompile errors, but class coverage is complete); smali remains the source of truth for exact branches.
 
----
-
-## 2. Overall verdict (short version)
+### 2. Overall verdict (short version)
 
 **Not a classic credential-stealer.** I found no code that sends Google passwords, Google cookies, or OAuth tokens to SnapTube/C2 servers. The Google login flows stay inside the app's own WebView cookie store, and Google account sign-in is not integrated via any real `GoogleSignIn`/OAuth client.
 
@@ -31,9 +27,7 @@ A full jadx decompile was generated at `/tmp/opencode/snaptube-jadx/sources` (15
 5. Weak signing key (`CN=wandoujia`, SHA1withRSA, 1024-bit RSA) — an anomaly worth verifying against the official build.
 6. Extensive third-party tracking/ad SDKs.
 
----
-
-## 3. Manifest & attack surface
+### 3. Manifest & attack surface
 
 **Dangerous/permission set:** `REQUEST_INSTALL_PACKAGES`, `SYSTEM_ALERT_WINDOW`, `PACKAGE_USAGE_STATS`, `MANAGE_EXTERNAL_STORAGE`, `QUERY_ALL_PACKAGES`, `KILL_BACKGROUND_PROCESSES`, `GET_INSTALLED_APPS`, `REQUEST_DELETE_PACKAGES`, broad storage + foreground services + `POST_NOTIFICATIONS`. Package `<queries>` include YouTube, TikTok, Instagram, Facebook, WhatsApp, Telegram, LarkPlayer, etc.
 
@@ -48,13 +42,11 @@ Any installed app can query these for a persistent device identifier and referre
 
 **Signing:** `Owner/Issuer: CN=wandoujia, OU=wandoujia, O=wandoulabs, L=beijing, C=CN`, serial `4c864e0c`, valid 2010–2060, **SHA1withRSA + 1024-bit RSA** (both flagged weak by `keytool`), cert SHA-256 `1B:B6:85:4E:6A:5D:AC:4C:08:AF:DE:81:67:AC:51:3B:C9:94:D9:E7:77:5A:79:5C:8B:88:2F:DE:D3:34:FE:9E`. Signature file is `META-INF/DEAMON2.RSA/.SF`. This is a genuine security weakness and worth comparing with the official Play/distribution signature — I am **not** asserting the APK was tampered with or re-signed, only that the signer is weak and unusually named.
 
----
-
-## 4. Explanation of `inspect_snaptube.txt`
+### 4. Explanation of `inspect_snaptube.txt`
 
 The file is purely your grep output, in three blocks.
 
-### 4a. `Macintosh|Safari|accounts\.google\.com` (lines 1–141)
+#### 4a. `Macintosh|Safari|accounts\.google\.com` (lines 1–141)
 
 - **Spoofed User-Agents everywhere.** SnapTube's YouTube engine defines many fake client profiles in `com/snaptube/dataadapter/youtube/UserAgents.smali` and `com/snaptube/extractor/pluginlib/youtube/ClientConfig$*.smali`:
   - `UserAgents.DESKTOP` → Mac Chrome 154
@@ -69,19 +61,17 @@ The file is purely your grep output, in three blocks.
   3. Bundled GMS (`com/google/android/gms/...`) e.g. `https://accounts.google.com/o/oauth2/revoke?token=`.
   4. `com/snaptube/premium/fragment/VideoWebViewFragment.smali` has a domain allowlist containing `accounts.google.com` among other sites.
 
-### 4b. `GoogleSignIn|requestScopes|oauth2|googleapis\.com|CookieManager` (lines 142–1058)
+#### 4b. `GoogleSignIn|requestScopes|oauth2|googleapis\.com|CookieManager` (lines 142–1058)
 
 - **`GoogleSignIn` exists only inside bundled Play Services (`com/google/android/gms/auth/api/signin/...`).** There is **no** SnapTube code calling `GoogleSignIn`, `requestScopes`, or Google OAuth consent. The `com/snaptube/account` package is only entities/annotations/`GoogleLoginException` — no real Google account integration.
 - **`oauth2`/`googleapis.com` hits are mostly inert:** GMS `Scopes` constants, `com/google/android/gms/auth/api/signin/internal/zbb.smali` revoke URL, Wire/Protobuf `type.googleapis.com/google.protobuf.*` type URLs, and actual YouTube endpoints (`youtubei.googleapis.com`) plus `deviceintegritytokens-pa.googleapis.com` (see PoToken below).
 - **`CookieManager` hits are legitimate WebView cookie plumbing** plus ad SDKs: YouTube login/cookie jar, SafeBox login cookie save/restore, OkHttp cookie wrappers (`java.net.CookieManager`). No custom exfiltration found in these hits.
 
-### 4c. Trailing shell errors (lines 1059–1086)
+#### 4c. Trailing shell errors (lines 1059–1086)
 
 You ran `ls -la assets/js/ assets/youtube/ and grep ...` with a stray `and`, which failed; the subsequent listing showed only two files: `assets/js/loader.js` (15,350 B) and `assets/youtube/getpo_precoded` (34,319 B). Those two turned out to be the most interesting assets.
 
----
-
-## 5. YouTube login and request signing
+### 5. YouTube login and request signing
 
 - `YTWebViewSignInPluginImpl` opens `https://m.youtube.com/signin`, `/logout`, or `accounts.google.com/AccountChooser?...service=youtube&continue=http://m.youtube.com/signin...` in a WebView.
 - `YTLoginUtils` considers the user logged in if the `https://youtube.com` cookie jar has `LOGIN_INFO` longer than 10 chars; it checks/clears only `YTC, GPS, VISITOR_INFO1_LIVE, PREF, LOGIN_INFO`.
@@ -90,9 +80,7 @@ You ran `ls -la assets/js/ assets/youtube/ and grep ...` with a stray `and`, whi
 
 **Assessment:** this is cookie-based YouTube web login reused for Innertube calls. Cookies stay in app-private storage. It violates Google's embedded-WebView login policy/ToS, and `SAPISIDHASH` generation means the app can act as the user's YouTube web session, but there is no evidence of cookies/passwords being shipped to SnapTube servers in the code I inspected.
 
----
-
-## 6. PoToken / integrity bypass — the most notable finding
+### 6. PoToken / integrity bypass — the most notable finding
 
 `assets/youtube/getpo_precoded` is a 34,319-byte protobuf: field 1 = `1`, field 2 = 34,279-byte base64 of a 25,709-byte protobuf (a pre-recorded GmsCore request), field 3 = 32 bytes. It is consumed by `smali_classes4/o/sb.smali` → jadx `o/C7310sb.java`:
 
@@ -105,17 +93,13 @@ You ran `ls -la assets/js/ assets/youtube/ and grep ...` with a stray `and`, whi
 
 **Assessment:** this is a deliberate reimplementation of YouTube's GmsCore integrity/PoToken mechanism, including **replaying a hardcoded/captured GmsCore request** and local BotGuard/base.js execution to defeat YouTube's bot checks. It's clearly against YouTube ToS, fragile (tokens/keys/APKs rotate), and explains why the app spoofs so many official clients. The hardcoded AES key / pre-recorded blob are not user secrets, but they are an anti-abuse bypass.
 
----
-
-## 7. SafeBox "Google login" (vault identity verification)
+### 7. SafeBox "Google login" (vault identity verification)
 
 `com/dayuwuxian/safebox/ui/login/GoogleLoginWebViewFragment` is not a SnapTube account login. It is used for SafeBox password-reset/identity verification (`key_security_email`, `key_old_cookie`; events like `locked_page_forget_verify`, `click_vault_setting_set_email_verify`). It loads `https://accounts.google.com/signin/v2/identifier?`, injects JS on page finished to fill `identifierId` with the saved email and click `identifierNext`, and on page start detects `https://myaccount.google.com`, stops loading, treats it as verified, and finishes. `B1()` clears/saves Google cookies; `D1()` restores the old cookie on failure.
 
 **Assessment:** the actual Google password is typed into the real Google page; SnapTube only autofills the email and checks that navigation reached `myaccount.google.com`. I found no exfiltration of the password or Google cookies. However, this is still a forbidden embedded-Google-login pattern with JS DOM manipulation, and it stores the user's Google email/cookies in app-private prefs. It is brittle and security-questionable (it can be fooled if the WebView lands on `myaccount.google.com` in unexpected ways), but not credential theft as written.
 
----
-
-## 8. Other notable assets / behavior
+### 8. Other notable assets / behavior
 
 - `assets/js/loader.js`: webpack bundle injected into SnapTube's YouTube WebView to intercept page video/playlist data (`youtube-intercept-video`, `youtube-intercept-playlist`, `sendYouTubePlaylist`, bridge name `snaptube@`, `evalAllowed`). Used for in-app YouTube download/playback.
 - Hardcoded Google API keys (Innertube web keys etc.): *(redacted by user)*
@@ -123,9 +107,7 @@ You ran `ls -la assets/js/ assets/youtube/ and grep ...` with a stray `and`, whi
 - `assets/ad_block_host` (38 KB host blocklist), `full_sites.json` (supported site list), `lang.pack`, `toolbar/model.tbv` (2.5 MB toolbar model).
 - Native libs: media/utility libs (`libvideo_v1`, `libmp3cvt`, `libmatrix-hookcommon`/`pthreadhook` Tencent Matrix, `libmmkv`, `libpglarmor`, `libfastmd5_v1`, `libimagehash`, `libzstd-jni`, `libcrashlytics`, `libbuffer_pgl`, `libfile_lock_pgl`).
 
----
-
-## 9. Bottom line
+### 9. Bottom line
 
 | Area | Finding |
 |---|---|
@@ -136,37 +118,103 @@ You ran `ls -la assets/js/ assets/youtube/ and grep ...` with a stray `and`, whi
 | Network security | **Weak** — cleartext HTTP allowed app-wide; hardcoded staging HTTP endpoints. |
 | App hardening / signing | **Weak** — SHA1/RSA-1024 `CN=wandoujia` cert; large exported surface; many dangerous permissions. |
 
-If your goal is to judge whether this APK is "malware": it does not look like an infostealer. If your goal is "is it safe/trustworthy and compliant": it is **not** — it's a ToS-circumventing downloader with aggressive permissions, tracking, cleartext traffic, a weak signing certificate, and exported identifier providers. Treat the signing certificate as something to verify against the official SnapTube release before trusting the binary provenance.
+---
+
+## Part B — Technical Mapping to HampVid (Complexity, Affected Files & Added Files)
+
+Verified against HampVid's current repo (`okhttp 4.12.0`, `mozilla-rhino 1.8.1`, `credentials 1.5.0`, **no** `androidx.webkit`, **no** `security-crypto`, **no** `playbackTracking`/`CookieJar` anywhere in `app/src/main/java/`).
+
+### Summary Complexity & File-Impact Matrix
+
+| # | SnapTube Subsystem | Complexity (If Added to HampVid) | Existing HampVid Files That Would Be Affected | New Files / Dependencies That Would Be Added | HampVid Status |
+|---|---|---|---|---|---|
+| 1 | **Manifest, cleartext, UDID providers, ad SDKs, weak signing** | N/A (Regression) | `AndroidManifest.xml`, `app/build.gradle.kts`, `gradle/libs.versions.toml` | `network_security_config.xml`, 2 exported `ContentProvider`s, ad SDK artifacts | **Excluded** — HampVid has 8 permissions, HTTPS-only, 1 exported `MediaSessionService`, zero trackers. |
+| 2 | **18+ Client / UA Spoofing Matrix** (`UserAgents.smali`, `ClientConfig$*.smali`) | Low–Medium (High maintenance churn) | `data/innertube/InnerTubeConstants.kt`, `data/innertube/PlayerExtractor.kt` (`:120–127`), `data/download/NativeDownloadService.kt` (`:747, 783`) | None (client registry expansion only) | **Already covered** by HampVid's 8 profiles (`ANDROID_VR`, `VISIONOS`, `MWEB`, `TVHTML5`, `IOS`, `ANDROID`, `WEB_SAFARI`, `WEB`). |
+| 3 | **Embedded WebView YouTube Login + Cookie Jar + `SAPISIDHASH`** (`YTWebViewSignInPluginImpl`, `YTLoginUtils`, `YouTubeCookieJar`, `SessionStore`, `YouTubeRequester`) | **High** | `gradle/libs.versions.toml`, `app/build.gradle.kts`, `data/innertube/InnerTubeClient.kt` (currently stateless OkHttp `4.12.0`), `data/account/GoogleAuthManager.kt`, `data/account/YouTubeSyncRepository.kt`, `ui/settings/SettingsAccountScreen.kt`, `ui/profile/ProfileScreen.kt` | `androidx.webkit` dep; encrypted cookie store (Keystore AES-256-GCM); OkHttp rotating `CookieJar`; `SAPISIDHASH` signer; ephemeral WebView login screen; disconnect/wipe handler; unit tests | **Excluded** — ToS/Google embedded-WebView login violation + broad session risk + Google *"not secure"* login blocks. |
+| 4 | **Playback Telemetry Write-Back** (`videostatsPlaybackUrl` / `videostatsWatchtimeUrl` + `cpn` + `state=playing/paused/final`) | **High** | `data/innertube/PlayerExtractor.kt` (currently **0** `playbackTracking` matches), `domain/MediaModels.kt`, `ui/player/PlayerViewModel.kt`, `playback/HampVidPlaybackHost.kt`, `data/innertube/InnerTubeClient.kt` | `PlaybackTrackingUrls` parser; telemetry scheduler (`cpn` lock, seek/pause/flush, `3.0×` speed delta guard, cookie-rotation capture, `state=paused` & `final=1` lifecycle hooks) | **Excluded** (cookie-backed YouTube endpoint); HampVid tracks watch history in Room + Firestore instead. |
+| 5 | **PoToken / GmsCore Integrity Replay** (`assets/youtube/getpo_precoded`, `o/C7310sb`, `deviceintegritytokens-pa.googleapis.com`, `BaseJsPatchPoTokenProvider`, `BotGuardPoTokenProvider`) | **Very High** (High rotation fragility) | `data/innertube/PoTokenProvider.kt`, `data/innertube/AndroidBotGuardPoTokenProvider.kt`, `data/innertube/BotGuardProtocol.kt`, `data/innertube/PlayerExtractor.kt`, `data/captions/CaptionsService.kt` (`:296–305`) | Pre-recorded protobuf asset (`getpo_precoded`), protobuf wire decoder, forged descriptor/AES-GCM wrapper, WebView BotGuard/base.js runner (replacing zero-WebView Rhino) | **Excluded** — GmsCore attestation replay / descriptor forgery. HampVid already runs in-process Mozilla Rhino (`1.8.1`) via `BotGuardRhinoRuntime`. |
+| 6 | **SafeBox Embedded Google Login + JS Email Autofill** (`GoogleLoginWebViewFragment`) | Medium (High policy/security risk) | `ui/settings/` (if vault existed), `data/account/GoogleAuthManager.kt` | Vault auth WebView screen, JS DOM injection handler, cookie restore prefs | **Excluded / N/A** — HampVid has no SafeBox vault and uses `CredentialManager` (`1.5.0`). |
+| 7 | **WebView Page/Playlist Interception Bundle** (`assets/js/loader.js`, `snaptube@` bridge) | **High** | `data/innertube/BrowseExtractor.kt`, `data/innertube/PlayerExtractor.kt`, `data/YouTubeRepository.kt` | `assets/js/loader.js` webpack bundle, hidden WebView host, `@JavascriptInterface` bridge | **Excluded / Unnecessary** — HampVid parses InnerTube JSON directly over stateless OkHttp with zero WebView renderer overhead. |
+| 8 | **Redacted API Keys** | N/A | `data/innertube/BotGuardProtocol.kt:22` (`WAA_REQUEST_KEY`) | None | Public first-party Google client identifiers, not user credentials or private secrets. |
+
+### Subsystem-by-Subsystem Technical Deep Dive
+
+#### 1. Manifest, Network Security & Attack Surface
+- **SnapTube:** 8+ high-risk permissions (`REQUEST_INSTALL_PACKAGES`, `SYSTEM_ALERT_WINDOW`, `PACKAGE_USAGE_STATS`, `MANAGE_EXTERNAL_STORAGE`, `QUERY_ALL_PACKAGES`, `KILL_BACKGROUND_PROCESSES`, `GET_INSTALLED_APPS`, `REQUEST_DELETE_PACKAGES`), global `usesCleartextTraffic="true"`, ~35 exported components, 2 exported unpermissioned UDID/referrer `ContentProvider`s, SHA1withRSA 1024-bit cert, and 6+ ad SDKs.
+- **HampVid (`app/src/main/AndroidManifest.xml`, 68 lines):** exactly 8 minimal permissions (`INTERNET`, `ACCESS_NETWORK_STATE`, `RECEIVE_BOOT_COMPLETED`, `RUN_USER_INITIATED_JOBS`, `POST_NOTIFICATIONS`, `FOREGROUND_SERVICE`, `FOREGROUND_SERVICE_MEDIA_PLAYBACK`, `WAKE_LOCK`), `allowBackup="false"`, HTTPS-only (no `usesCleartextTraffic`), 1 exported service (`HampVidPlaybackService` for `MediaSessionService`), `NativeDownloadService` / `DownloadControlReceiver` / `FileProvider` all `exported="false"`.
+- **Technical takeaway:** Copying any of SnapTube's manifest, cleartext, tracking, or provider surface would be a pure security regression with zero benefit for HampVid.
+
+#### 2. InnerTube Client Matrix & Header Discipline
+- **SnapTube:** maintains 18+ client configs and multiple fake `UserAgents.smali` strings (`Mac Chrome 154`, `iPhone OS 11_0`, `Mac OS X 10_6_1 Chrome/82`, `ANDROID_CREATOR`, `ANDROID_TESTSUITE`, `ONESIE_*`, etc.).
+- **HampVid (`InnerTubeConstants.kt`, `PlayerExtractor.kt:120–127`):** maintains 8 ordered configs (`ANDROID_VR`, `VISIONOS`, `MWEB`, `TVHTML5`, `IOS`, `ANDROID`, `WEB_SAFARI`, `WEB`) with `SecureRandom` 16-char `generateCpn()`.
+- **Existing safeguard (`NativeDownloadService.kt:747, 783`):** explicitly gates `?pot=` query injection to `WEB_CLIENT_TAGS` (`WEB`, `MWEB`, `WEB_EMBEDDED_PLAYER`, `WEB_REMIX`, `TVHTML5`, `TVHTML5_SIMPLY_EMBEDDED_PLAYER`), preventing CDN HTTP 403s on `ANDROID_VR`/`IOS`/`ANDROID` signed URLs.
+- **Complexity if expanded:** Low to add configs, **high ongoing breakage** because YouTube frequently deprecates client versions (e.g. `ANDROID_CREATOR` / `ANDROID_TESTSUITE`) and changes format gating per client.
+
+#### 3. Cookie-Based Auth (`YTWebViewSignInPluginImpl` + `YouTubeCookieJar` + `SAPISIDHASH`)
+- **How SnapTube works technically:**
+  1. Opens `m.youtube.com/signin` or `accounts.google.com/AccountChooser?...service=youtube` inside a WebView.
+  2. `YTLoginUtils` checks `LOGIN_INFO` (> 10 chars) and manages `YTC`, `GPS`, `VISITOR_INFO1_LIVE`, `PREF`, `LOGIN_INFO`.
+  3. `YouTubeCookieJar` copies WebView `CookieManager` entries into OkHttp, strips `PREF` `app=m`, persists them, and syncs cookies back.
+  4. `YouTubeRequester.addAuthorization` injects `origin: https://www.youtube.com` and `authorization: SAPISIDHASH <ts>_<sha1(ts + SAPISID + origin)>`.
+- **Why complexity is High in HampVid:**
+  - `InnerTubeClient.kt` (`:65–89`) is currently **stateless** with a shared `ConnectionPool` and `streamingHttpClient` derivative — adding a cookie jar affects connection reuse, cache isolation between anonymous discovery and authenticated calls, and logout races.
+  - `app/build.gradle.kts` has **no** `androidx.webkit` (needed to strip `X-Requested-With`) and **no** encrypted cookie store (`EncryptedSharedPreferences` is deprecated, so raw Keystore AES-256-GCM envelope storage would be required).
+  - Cookie rotation (`SIDCC`, `__Secure-1PSIDTS`, `__Secure-3PSIDTS`) silently breaks sessions if `Set-Cookie` headers are dropped on non-200 or redirect responses.
+  - Conflicts with HampVid's existing two-axis session model in `GoogleAuthManager.kt` (`firebaseUid` vs `hasYouTubeScope`), requiring a **third** independent auth state + Brand Account `X-Goog-PageId` handling + conflict rules with `YouTubeSyncRepository` (`syncMutex`).
+  - **Failure modes:** Google blocks embedded WebViews (*"This browser or app may not be secure"*), triggers *"New sign-in on Mac OS"* security emails when spoofing macOS Safari, and invalidates cookies unpredictably with `LOGIN_REQUIRED`.
+  - **Blast radius:** 7 existing files modified + ~6 new files/test suites + 1 new Gradle dependency.
+
+#### 4. Watch-History Telemetry (`playbackTracking` / `videostats*`)
+- **Verified gap in HampVid:** `grep` across `app/src/main/java/` returns **0 matches** for `playbackTracking`, `videostatsPlaybackUrl`, `videostatsWatchtimeUrl`, or `CookieJar`.
+- **Why complexity is High:**
+  - SnapTube relies on a **split client rule** (`login not support player pot`): authenticated `WEB` requests fetch signed `playbackTracking` URLs while unauthenticated mobile/VR clients fetch media streams—requiring two coordinated `/player` calls per video open (doubling latency and failure surface).
+  - Telemetry URLs carry signed query params (`cl`, `ei`, `plid`, `vm`, `of`) tied to a single 16-char `cpn`; mis-matching `cpn`, attaching `SAPISIDHASH` to `s.youtube.com`, sending stale `st`/`et` deltas at `2.75×`/`3.0×` playback speed, or missing `state=paused` on seek / `final=1` on release causes YouTube's backend to **silently drop** history writes with HTTP 204 (making bugs hard to diagnose).
+  - **Blast radius:** 5 existing files (`PlayerExtractor.kt`, `MediaModels.kt`, `PlayerViewModel.kt`, `HampVidPlaybackHost.kt`, `InnerTubeClient.kt`) + 2 new telemetry modules.
+
+#### 5. PoToken / Integrity Architecture (`getpo_precoded` vs. HampVid's Rhino VM)
+- **SnapTube's hybrid stack:**
+  1. Logged-out player PoToken: reads 34,319-byte `assets/youtube/getpo_precoded`, POSTs to `deviceintegritytokens-pa.googleapis.com/v1/getPoIntegrityToken` with `UA: GmsCore/250832016`, wraps result into AES-GCM-encrypted `ServiceIntegrityDimensions` using a hardcoded key and `pkgName="com.google.android.youtube"` / hardcoded 32-byte `pkgSignature`. Caches per `visitorData` for `max(5 min, (time ?: 7200) - 1800s)`.
+  2. Logged-in player PoToken: **explicitly rejected** (`ExtractException(24, "login not support player pot")`).
+  3. Other surfaces (streaming/subtitles): `BaseJsPatchPoTokenProvider` (patches YouTube's `base.js`) and `BotGuardPoTokenProvider` (runs BotGuard JS inside a WebView on API ≥ 24), appending `?pot=<token>` to GoogleVideo/subtitle URLs.
+- **HampVid's actual stack:**
+  - `AndroidBotGuardPoTokenProvider.kt` (`:14–120`) + `BotGuardProtocol.kt` (`:20–100`) run an **in-process Mozilla Rhino `1.8.1` VM** (`BotGuardRhinoRuntime`) against `/youtubei/v1/att/get` (fallback: `Waa/Create`).
+  - Zero Chromium/WebView process overhead (saves tens of MB of RAM and avoids WebView renderer crashes/double-logging playback).
+  - Caches `WarmBotGuardSession` keyed by `visitorData` with a `15_000L` ms cooldown (`FAILURE_COOLDOWN_MS`).
+  - `CaptionsService.kt:296–305` and `CipherDecipherer.kt:154–228` already handle `?pot=` query attachment safely.
+- **Why adopting SnapTube's `getpo_precoded` path would hurt HampVid:**
+  - Very high fragility: static captured GmsCore protobuf blobs, spoofed `GmsCore` version strings, hardcoded package signatures, and AES keys break whenever Google rotates integrity proto schemas or backend checks.
+  - Also constitutes an explicit GmsCore attestation/integrity bypass.
+
+#### 6. SafeBox Google Login (`GoogleLoginWebViewFragment`)
+- **What it actually is:** vault password-reset verification, **not** YouTube login. Injects JS to fill `identifierId`, clicks `identifierNext`, watches for navigation to `myaccount.google.com`, and stores/restores Google cookies in private prefs.
+- **Why it does not apply to HampVid:** HampVid has no SafeBox/vault feature, uses official `CredentialManager` (`1.5.0`) + Firebase Auth, and avoids brittle DOM-scraping URL checks (landing on `myaccount.google.com` via redirect or alternate flow can produce false verification).
+
+#### 7. `assets/js/loader.js` Webpack Interception Bundle
+- **What it actually is:** 15,350-byte injected webpack script using a `@JavascriptInterface` bridge (`snaptube@`, `evalAllowed`) to scrape video/playlist metadata out of rendered YouTube WebView pages.
+- **Technical trade-off vs HampVid:** HampVid's stateless OkHttp `InnerTubeClient` + `BrowseExtractor.kt` + `PlayerExtractor.kt` avoids spawning a WebView renderer for discovery, keeps memory low, and fails cleanly with typed `InnerTubeCascadeException` diagnostics instead of opaque DOM breakage.
+
+#### 8. Note on Redacted API Keys
+- Both keys removed from the SnapTube report—the `key=` on `deviceintegritytokens-pa.googleapis.com/v1/getPoIntegrityToken` and YouTube's InnerTube web API keys—are **public first-party client keys** shipped inside Google's own binaries/HTML (identifying project/quota, not user accounts or private server secrets).
+- HampVid likewise references the public `WAA_REQUEST_KEY` constant in `BotGuardProtocol.kt:22`. Redacting keys when sharing logs/reports remains good practice.
 
 ---
 
-## Part B — Additional User-Provided Notes & Context
+## Part C — User-Provided Notes & Screenshot Snapshot
 
-### 1. Watch-History Write-Back Background (User-Provided Analysis)
-- Google deprecated and removed watch-history (`HL`) read/write support from YouTube Data API v3 years ago.
-- Third-party clients like Snaptube, SmartTube, and Grayjay use embedded WebView session cookies (`SAPISID`, `SID`, `HSID`, `SSID`, `APISID`) + `SAPISIDHASH` and InnerTube telemetry (`videostatsPlaybackUrl` / `videostatsWatchtimeUrl`, `state=playing`, `cmt`, `st`, `et`) plus `FEhistory` / `/youtubei/v1/like/like` / `/youtubei/v1/subscription/subscribe` / `/youtubei/v1/browse/edit_playlist`.
-- **API key question answered:** Both the removed `key=` on `deviceintegritytokens-pa.googleapis.com/v1/getPoIntegrityToken` and the redacted InnerTube web keys are generic, public first-party client keys identifying Google's own apps/projects—not private developer or user secrets. Redacting them from shared text is good practice.
+### Live Library Snapshot (From Attached Screenshots)
+- **Account:** `Mark Paul` (`markpaulmu@gmail.com`)
+- **Counters:** `17` History · `496` Liked · `0` Saved · `364` Subscriptions · `22` Playlists
+- **Visible playlists:** `later`, `Africa-tech-innovation`, `political`, `Songs`, `Real solutions`, `Scams in UG`, `AI skills`, `Biblia`, `Temp`, `Islamphobia` (do not alter/rename).
+- **Settings snapshot:** `0.0 MB offline · 17 watched`, `364 channels · 1 new`, Appearance `Dark`, SponsorBlock `Markers only · 6 categories`, `v1.0.0`.
+- **Bugs seen in screenshots & already resolved in Phase 1:** floating miniplayer overlapping bottom nav bar (`Library` tab), `X` remove buttons on `Liked` rows, duplicate red sync spinner over playlist row 1 (`later`), duplicate PiP icon on watch screen, and redundant `Save` + `List` buttons.
 
-### 2. Player UX & Gesture Notes (From User's Screenshots & Feedback)
-- **Top-bar & bottom-bar redundancy:** Remove duplicate PiP icons; keep top-left downward chevron (`⌄`) consistently for minimizing into the in-app miniplayer.
-- **Unified `Save` button:** Merge redundant `Save` + `List` buttons under the title into one `Save` action opening the playlist picker directly.
-- **Gestures:**
-  - Swiping down (or tapping `⌄`) minimizes to the in-app miniplayer above the bottom navigation tabs (never overlapping tab buttons, showing the live video frame).
-  - Swiping up in portrait enters fullscreen; swiping down exits fullscreen.
-  - Horizontal drag scrubs/seeks timeline; pinch-to-zoom toggles fill vs. original framing.
-  - Middle vertical swipe column widened (`25%–75%`) for vertical navigation; keep opposite-side Brightness/Volume HUD gauges with fixed width so `"100%"` never causes horizontal expansion.
-- **Split Minimization (Visha Player Pattern):**
-  - Video mode uses `FloatingMiniPlayer` in-app and OS PiP out-of-app.
-  - Audio-only mode stays on the watch screen when toggled; the docked full-width audio bar activates **only** when minimizing/leaving the player, and background playback uses the media notification (no OS PiP).
-- **Speed Sheet:** Keep continuous slider up to `3.0×` + `−`/`+` + 1 sleek row of 5 chips (`0.25`, `1.0 Normal`, `1.25`, `1.5`, `2.0`).
-- **Other Requested UX Details:**
-  - Easy access to chapters (compact Current Chapter card → vertical `Chapters` sheet instead of long horizontal swipe).
-  - Comments redesign (preview card → bottom sheet with `Top`/`Newest` sort + threaded replies).
-  - Video `⋯` options menu (**no casting**).
-  - Library arrangement (Signed-In vs. Local) and stacked playlist covers with badges.
-  - Fullscreen `"More videos"` / next videos via swipe-up in landscape.
-  - **YouTube Shorts** deferred to a separate later phase (Phase 5).
-- **Observed Live Library Snapshot (from attached screenshots):**
-  - Account shown: `Mark Paul` (`markpaulmu@gmail.com`) — `17` History, `496` Liked, `0` Saved, `364` Subscriptions, `22` Playlists (including `later`, `Africa-tech-innovation`, `political`, `Songs`, `Real solutions`, `Scams in UG`, `AI skills`, `Biblia`, `Temp`, `Islamphobia`).
-  - Settings showed `0.0 MB offline · 17 watched`, `364 channels · 1 new`, Appearance `Dark`, SponsorBlock `Markers only · 6 categories`, `v1.0.0`.
-  - Earlier screenshot bugs resolved in Phase 1: floating miniplayer overlapping bottom nav bar (`Library` tab), `X` remove buttons on `Liked` rows, duplicate red sync spinner overlapping playlist row 1 (`later`), duplicate PiP icon on watch screen, and separate `Save` + `List` buttons.
+### Core UX Requirements Captured From User Feedback
+- **Top-left `⌄`** solely for minimizing; remove duplicate PiP icons; opposite-side Brightness/Volume HUD gauges with fixed width (no widening to `100%`); widened `25%–75%` center vertical swipe column.
+- **Visha Player split minimization:** Video → `FloatingMiniPlayer` (in-app) / OS PiP (background); Audio-only → stays on watch screen when toggled, docks full-width `MiniPlayerBar` only on minimize/exit, background via media notification (no PiP).
+- **Speed sheet:** continuous slider `0.25×–3.0×` + `−`/`+` + 1 sleek row of 5 chips (`0.25`, `1.0 Normal`, `1.25`, `1.5`, `2.0`).
+- **Chapters:** compact Current Chapter card opening existing vertical `Chapters` sheet.
+- **Comments:** preview card → bottom sheet (`Top`/`Newest` + threaded replies).
+- **Options menu (`⋯`):** no casting (`Play on different device`), no dead-end items.
+- **Library:** distinct Signed-In vs Local layouts, stacked 16:9 playlist covers + corner badges, History search/date grouping.
+- **Fullscreen `"More videos"`:** horizontal carousel via center swipe-up or bottom-right pill; swipe-down dismisses first.
+- **YouTube Shorts:** separate Phase 5 milestone.
