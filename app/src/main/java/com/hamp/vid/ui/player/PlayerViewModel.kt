@@ -577,6 +577,15 @@ class PlayerViewModel(
                         )
                     }
                 }
+                .onFailure { err ->
+                    android.util.Log.w("PlayerViewModel", "Failed updating Watch later", err)
+                    _uiState.update {
+                        it.copy(
+                            feedbackMessage = "Could not update saved list",
+                            feedbackError = null
+                        )
+                    }
+                }
         }
     }
 
@@ -597,6 +606,14 @@ class PlayerViewModel(
                 _uiState.update {
                     it.copy(
                         feedbackMessage = if (currentlyAdded) "Removed from $playlistName" else "Added to $playlistName",
+                        feedbackError = null
+                    )
+                }
+            }.onFailure { err ->
+                android.util.Log.w("PlayerViewModel", "Failed updating playlist", err)
+                _uiState.update {
+                    it.copy(
+                        feedbackMessage = "Could not update saved list",
                         feedbackError = null
                     )
                 }

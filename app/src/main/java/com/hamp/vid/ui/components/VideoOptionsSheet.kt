@@ -16,10 +16,15 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.PlaylistAdd
 import androidx.compose.material.icons.filled.Bookmark
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.outlined.AddCircleOutline
 import androidx.compose.material.icons.outlined.BookmarkBorder
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.QueuePlayNext
@@ -43,6 +48,8 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -268,7 +275,10 @@ fun SaveVideoToPlaylistSheet(
                     fontWeight = FontWeight.SemiBold,
                     color = MaterialTheme.colorScheme.onSurface
                 )
-                IconButton(onClick = onDismiss) {
+                IconButton(
+                    onClick = onDismiss,
+                    modifier = Modifier.testTag("video_save_sheet_close")
+                ) {
                     Icon(
                         imageVector = Icons.Outlined.Close,
                         contentDescription = "Close save sheet",
@@ -285,7 +295,14 @@ fun SaveVideoToPlaylistSheet(
                         if (isSaved) MaterialTheme.colorScheme.primary.copy(alpha = 0.10f)
                         else MaterialTheme.colorScheme.surface
                     )
-                    .clickable(role = Role.Checkbox, onClick = onToggleSave)
+                    .semantics {
+                        stateDescription = if (isSaved) "Saved" else "Not saved"
+                    }
+                    .toggleable(
+                        value = isSaved,
+                        role = Role.Checkbox,
+                        onValueChange = { onToggleSave() }
+                    )
                     .padding(horizontal = 8.dp, vertical = 10.dp)
                     .testTag("video_save_sheet_watch_later"),
                 verticalAlignment = Alignment.CenterVertically,
@@ -296,56 +313,82 @@ fun SaveVideoToPlaylistSheet(
                     contentDescription = null,
                     tint = MaterialTheme.colorScheme.primary
                 )
-                Text(
-                    text = "Saved (Watch later)",
-                    style = MaterialTheme.typography.titleSmall,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    modifier = Modifier.weight(1f)
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Saved (Watch later)",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Text(
+                        text = "This device & HampVid Cloud Backup",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = HampVidSemantic.colors.foregroundMuted
+                    )
+                }
+                Icon(
+                    imageVector = if (isSaved) Icons.Filled.CheckCircle else Icons.Outlined.AddCircleOutline,
+                    contentDescription = null,
+                    tint = if (isSaved) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-            if (editablePlaylists.isEmpty()) {
-                androidx.compose.material3.TextButton(
-                    onClick = {
-                        onDismiss()
-                        onOpenPlaylists()
-                    }
-                ) {
-                    Text("Open playlists")
-                }
-            } else {
-                editablePlaylists.forEach { playlist ->
-                    val added = video.id in playlist.videoIds
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(min = 48.dp)
-                            .clip(RoundedCornerShape(10.dp))
-                            .clickable(role = Role.Checkbox) {
-                                onTogglePlaylist(playlist.id, playlist.name, added)
-                            }
-                            .padding(horizontal = 8.dp, vertical = 8.dp)
-                            .testTag("video_save_sheet_playlist_${playlist.id}"),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f, fill = false)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                if (editablePlaylists.isEmpty()) {
+                    androidx.compose.material3.TextButton(
+                        onClick = {
+                            onDismiss()
+                            onOpenPlaylists()
+                        }
                     ) {
-                        androidx.compose.material3.Checkbox(
-                            checked = added,
-                            onCheckedChange = null
-                        )
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = playlist.name,
-                                style = MaterialTheme.typography.titleSmall,
-                                color = MaterialTheme.colorScheme.onSurface,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
+                        Text("Open playlists")
+                    }
+                } else {
+                    editablePlaylists.forEach { playlist ->
+                        val added = video.id in playlist.videoIds
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .semantics {
+                                    stateDescription = if (added) "Added" else "Not added"
+                                }
+                                .toggleable(
+                                    value = added,
+                                    role = Role.Checkbox,
+                                    onValueChange = {
+                                        onTogglePlaylist(playlist.id, playlist.name, added)
+                                    }
+                                )
+                                .padding(horizontal = 8.dp, vertical = 8.dp)
+                                .testTag("video_save_sheet_playlist_${playlist.id}"),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            androidx.compose.material3.Checkbox(
+                                checked = added,
+                                onCheckedChange = null
                             )
-                            Text(
-                                text = "${playlist.videoIds.size} videos",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = HampVidSemantic.colors.foregroundMuted
-                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = playlist.name,
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = "${playlist.videoIds.size} videos",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = HampVidSemantic.colors.foregroundMuted
+                                )
+                            }
                         }
                     }
                 }

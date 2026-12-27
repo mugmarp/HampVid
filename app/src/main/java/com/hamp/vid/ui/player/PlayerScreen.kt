@@ -323,6 +323,9 @@ fun PlayerScreen(
                 showQualitySheet = false
                 showCaptionsSheet = false
                 showAudioTracksSheet = false
+                showFullscreenSuggestions = false
+                optionsVideo = null
+                playlistTargetVideo = null
                 autoAdvanceSecondsLeft = null
                 controlsInteractionToken++
             }
@@ -361,23 +364,6 @@ fun PlayerScreen(
         if (seekBurst != null) {
             delay(PlayerGestureMath.DEFAULT_BURST_WINDOW_MS)
             seekBurst = null
-        }
-    }
-
-    BackHandler(
-        enabled = (isControlsLocked || showFullscreenSuggestions || (state.isFullscreen && !state.autoFullscreenEnabled)) && !isInPipMode
-    ) {
-        when {
-            isControlsLocked -> {
-                isControlsLocked = false
-                showControls = true
-                controlsInteractionToken++
-            }
-            showFullscreenSuggestions -> {
-                showFullscreenSuggestions = false
-                controlsInteractionToken++
-            }
-            else -> viewModel.setFullscreen(false)
         }
     }
 
@@ -465,6 +451,27 @@ fun PlayerScreen(
         !isInPipMode &&
         !anyModalOpen &&
         !isControlsLocked
+
+    BackHandler(
+        enabled = (isControlsLocked || gestureGuideActive || showFullscreenSuggestions || (state.isFullscreen && !state.autoFullscreenEnabled)) && !isInPipMode
+    ) {
+        when {
+            isControlsLocked -> {
+                isControlsLocked = false
+                showControls = true
+                controlsInteractionToken++
+            }
+            gestureGuideActive -> {
+                controlsInteractionToken++
+                viewModel.markGestureTutorialSeen()
+            }
+            showFullscreenSuggestions -> {
+                showFullscreenSuggestions = false
+                controlsInteractionToken++
+            }
+            else -> viewModel.setFullscreen(false)
+        }
+    }
     val canEnterPipManually = PlayerPipMath.canEnterPipManually(
         pipSupported = pipSupported,
         hasActivePlayer = exoPlayer != null,
@@ -1644,6 +1651,16 @@ fun PlayerScreen(
             onOpenPlaylists = onOpenPlaylists
         )
     }
+
+    GestureTutorialOverlay(
+        visible = gestureGuideActive,
+        seekIntervalSeconds = state.seekIntervalSeconds,
+        holdSpeedLabel = com.hamp.vid.data.PlaybackPreferences.formatHoldSpeedLabel(state.holdSpeed),
+        onFinish = {
+            controlsInteractionToken++
+            viewModel.markGestureTutorialSeen()
+        }
+    )
 }
 
 private tailrec fun Context.findActivity(): Activity? = when (this) {

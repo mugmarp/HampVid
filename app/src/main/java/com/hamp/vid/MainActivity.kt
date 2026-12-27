@@ -657,7 +657,11 @@ private fun HampVidAppShell(
 
     val isOnPlayerRoute = currentDest?.hasRoute<PlayerRoute>() == true
     val isMinimizedInApp = activePlayerVm != null && !isOnPlayerRoute && !isInPipMode
-    val isAudioOnlyMinimized = activeMiniState?.audioOnlyMode == true
+    val isAudioOnlyMinimized = activeMiniState != null &&
+        com.hamp.vid.ui.player.MiniPlayerRouting.shouldUseDockedAudioBar(
+            audioOnlyMode = activeMiniState.audioOnlyMode,
+            isAudioOnlyUri = isLikelyAudioOnlyUri(activeMiniState.localUri)
+        )
     val showFloatingMiniPlayer = isMinimizedInApp && !isAudioOnlyMinimized
     val showDockedAudioBar = isMinimizedInApp && isAudioOnlyMinimized
     val showBottomNav = isTopLevel && !useNavigationRail && !isInPipMode
@@ -673,10 +677,14 @@ private fun HampVidAppShell(
     } else {
         navBarInsetBottom
     }
-    val snackbarBottomClearanceDp = bottomClearanceDp + if (showDockedAudioBar) {
-        if (measuredDockedBarHeightDp > 0.dp) measuredDockedBarHeightDp else 64.dp
-    } else {
-        0.dp
+    val snackbarBottomClearanceDp = when {
+        showDockedAudioBar && !showBottomNav -> {
+            if (measuredDockedBarHeightDp > 0.dp) measuredDockedBarHeightDp else navBarInsetBottom + 64.dp
+        }
+        showDockedAudioBar -> {
+            bottomClearanceDp + if (measuredDockedBarHeightDp > 0.dp) measuredDockedBarHeightDp else 64.dp
+        }
+        else -> bottomClearanceDp
     }
 
     val globalErrorSnackbarController = com.hamp.vid.ui.components.rememberErrorSnackbarController(globalSnackbarHostState)
@@ -1153,6 +1161,74 @@ private fun HampVidAppShell(
                     }
                 }
             }
+                // Docked full-width bar strictly for minimized audio-only playback (Visha-style split),
+                // placed inside the content Column so it never covers NavigationRail and feeds clear it automatically.
+                AnimatedVisibility(
+                    visible = showDockedAudioBar && activePlayerVm != null && activeMiniState != null,
+                    enter = expandVertically(expandFrom = Alignment.Bottom),
+                    exit = shrinkVertically(shrinkTowards = Alignment.Bottom),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .then(if (!showBottomNav) Modifier.navigationBarsPadding() else Modifier)
+                        .onSizeChanged { dockedBarHeightPx = it.height }
+                ) {
+                    val vm = activePlayerVm
+                    val mini = activeMiniState
+                    if (vm != null && mini != null) {
+                        val canRestartOrPrev = mini.hasPrevious || (isPipSeekable && playbackRuntime.positionMs > 5_000L)
+                        com.hamp.vid.ui.player.MiniPlayerBar(
+                            title = mini.title,
+                            channel = mini.channel,
+                            thumbnailUrl = mini.thumbnail,
+                            isPlaying = playbackRuntime.isPlaying,
+                            audioOnlyMode = true,
+                            positionMs = playbackRuntime.positionMs,
+                            bufferedPositionMs = playbackRuntime.bufferedPositionMs,
+                            durationMs = playbackRuntime.durationMs,
+                            canSkipPrevious = canRestartOrPrev,
+                            canSkipNext = mini.nextQueueItem != null,
+                            onSkipPrevious = if (mini.hasAnyAdjacentTrack) {
+                                {
+                                    if (isPipSeekable && playbackRuntime.positionMs > 5_000L) {
+                                        vm.prepareExplicitRestart()
+                                        HampVidPlaybackHost.performUserSeek(0L, fastKeyFrame = false)
+                                    } else {
+                                        HampVidPlaybackHost.prepareForFreshPlayback(autoPlay = true)
+                                        vm.playPrevious()
+                                    }
+                                }
+                            } else null,
+                            onSkipNext = if (mini.hasAnyAdjacentTrack) {
+                                {
+                                    HampVidPlaybackHost.prepareForFreshPlayback(autoPlay = true)
+                                    vm.playNext()
+                                }
+                            } else null,
+                            onExpand = {
+                                navController.navigate(
+                                    PlayerRoute(
+                                        videoId = mini.videoId,
+                                        title = mini.title,
+                                        channel = mini.channel,
+                                        thumbnail = mini.thumbnail,
+                                        localUri = mini.localUri,
+                                        playlistId = mini.playlistId
+                                    )
+                                ) {
+                                    launchSingleTop = true
+                                }
+                            },
+                            onTogglePlayPause = {
+                                HampVidPlaybackHost.togglePlayPause(context, vm)
+                            },
+                            onClose = {
+                                pipSourceRectHint = null
+                                closeMiniPlayer()
+                            },
+                            shape = RoundedCornerShape(topStart = 12.dp, topEnd = 12.dp)
+                        )
+                    }
+                }
             }
         }
         }
@@ -1201,68 +1277,6 @@ private fun HampVidAppShell(
                             pipSourceRectHint = bounds
                         }
                     }
-                )
-            }
-        }
-
-        // Docked full-width bar strictly for minimized audio-only playback (Visha-style split)
-        AnimatedVisibility(
-            visible = showDockedAudioBar && activePlayerVm != null && activeMiniState != null,
-            enter = expandVertically(expandFrom = Alignment.Bottom),
-            exit = shrinkVertically(shrinkTowards = Alignment.Bottom),
-            modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .padding(bottom = bottomClearanceDp)
-                .onSizeChanged { dockedBarHeightPx = it.height }
-        ) {
-            val vm = activePlayerVm
-            val mini = activeMiniState
-            if (vm != null && mini != null) {
-                com.hamp.vid.ui.player.MiniPlayerBar(
-                    title = mini.title,
-                    channel = mini.channel,
-                    thumbnailUrl = mini.thumbnail,
-                    isPlaying = playbackRuntime.isPlaying,
-                    audioOnlyMode = true,
-                    positionMs = playbackRuntime.positionMs,
-                    bufferedPositionMs = playbackRuntime.bufferedPositionMs,
-                    durationMs = playbackRuntime.durationMs,
-                    canSkipPrevious = mini.hasPrevious,
-                    canSkipNext = mini.nextQueueItem != null,
-                    onSkipPrevious = if (mini.hasAnyAdjacentTrack) {
-                        {
-                            HampVidPlaybackHost.prepareForFreshPlayback(autoPlay = true)
-                            vm.playPrevious()
-                        }
-                    } else null,
-                    onSkipNext = if (mini.hasAnyAdjacentTrack) {
-                        {
-                            HampVidPlaybackHost.prepareForFreshPlayback(autoPlay = true)
-                            vm.playNext()
-                        }
-                    } else null,
-                    onExpand = {
-                        navController.navigate(
-                            PlayerRoute(
-                                videoId = mini.videoId,
-                                title = mini.title,
-                                channel = mini.channel,
-                                thumbnail = mini.thumbnail,
-                                localUri = mini.localUri,
-                                playlistId = mini.playlistId
-                            )
-                        ) {
-                            launchSingleTop = true
-                        }
-                    },
-                    onTogglePlayPause = {
-                        HampVidPlaybackHost.togglePlayPause(context, vm)
-                    },
-                    onClose = {
-                        pipSourceRectHint = null
-                        closeMiniPlayer()
-                    },
-                    shape = RoundedCornerShape(topStart = 12.dp, topEnd = 12.dp)
                 )
             }
         }

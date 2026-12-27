@@ -9,6 +9,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -27,15 +28,16 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 
 @Composable
 internal fun PlayerLoadingSkeleton(modifier: Modifier = Modifier) {
     val transition = rememberInfiniteTransition(label = "player_skeleton_shimmer")
-    val shimmerOffset by transition.animateFloat(
-        initialValue = -200f,
-        targetValue = 900f,
+    val progress by transition.animateFloat(
+        initialValue = -0.4f,
+        targetValue = 1.4f,
         animationSpec = infiniteRepeatable(
             animation = tween(durationMillis = 1200, easing = LinearEasing),
             repeatMode = RepeatMode.Restart
@@ -44,19 +46,25 @@ internal fun PlayerLoadingSkeleton(modifier: Modifier = Modifier) {
     )
     val baseColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
     val highlightColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.25f)
-    val brush = Brush.linearGradient(
-        colors = listOf(baseColor, highlightColor, baseColor),
-        start = Offset(shimmerOffset, 0f),
-        end = Offset(shimmerOffset + 260f, 120f)
-    )
+    val density = LocalDensity.current
 
-    Column(
-        modifier = modifier
-            .fillMaxWidth()
-            .padding(horizontal = 14.dp, vertical = 14.dp)
-            .testTag("player_loading_skeleton"),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
-    ) {
+    BoxWithConstraints(modifier = modifier.fillMaxWidth()) {
+        val maxWidthPx = with(density) { maxWidth.toPx() }.coerceAtLeast(1f)
+        val shimmerStart = maxWidthPx * progress
+        val shimmerSpan = maxWidthPx * 0.4f
+        val brush = Brush.linearGradient(
+            colors = listOf(baseColor, highlightColor, baseColor),
+            start = Offset(shimmerStart, 0f),
+            end = Offset(shimmerStart + shimmerSpan, shimmerSpan * 0.45f)
+        )
+
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 14.dp)
+                .testTag("player_loading_skeleton"),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
         // Title lines
         Box(
             modifier = Modifier
@@ -145,5 +153,6 @@ internal fun PlayerLoadingSkeleton(modifier: Modifier = Modifier) {
                 .clip(RoundedCornerShape(12.dp))
                 .background(brush)
         )
+        }
     }
 }

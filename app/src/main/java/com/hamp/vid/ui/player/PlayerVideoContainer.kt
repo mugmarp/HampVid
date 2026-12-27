@@ -367,12 +367,5 @@ internal fun PlayerVideoContainer(
             onSelectVideo = props.onSelectSuggestionVideo,
             onOpenOptions = props.onOpenSuggestionOptions
         )
-
-        GestureTutorialOverlay(
-            visible = props.showGestureTutorial && !props.isInPipMode,
-            seekIntervalSeconds = state.seekIntervalSeconds,
-            holdSpeedLabel = props.holdSpeedLabel,
-            onFinish = props.onFinishGestureTutorial
-        )
     }
 }

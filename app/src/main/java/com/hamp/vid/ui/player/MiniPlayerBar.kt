@@ -42,8 +42,20 @@ import coil.compose.AsyncImage
 import com.hamp.vid.R
 
 /**
+ * Pure routing rule for Visha-style split minimization:
+ * - Audio-only mode OR audio-only local URIs (.m4a/.mp3/.opus/etc.) -> docked MiniPlayerBar
+ * - Video playback -> FloatingMiniPlayer (in-app) / native OS PiP (out-of-app)
+ */
+object MiniPlayerRouting {
+    fun shouldUseDockedAudioBar(
+        audioOnlyMode: Boolean,
+        isAudioOnlyUri: Boolean
+    ): Boolean = audioOnlyMode || isAudioOnlyUri
+}
+
+/**
  * Compact docked mini-player bar shown above the bottom navigation bar (or at the bottom of
- * rail layouts) whenever an active playback session is minimized while navigating inside the app.
+ * rail layouts) whenever an audio-only playback session is minimized inside the app.
  */
 @Composable
 fun MiniPlayerBar(
@@ -104,6 +116,7 @@ fun MiniPlayerBar(
                 }
             }
 
+            val showSkipButtons = (onSkipPrevious != null || onSkipNext != null) && (canSkipPrevious || canSkipNext)
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -113,14 +126,13 @@ fun MiniPlayerBar(
                         onClickLabel = stringResource(R.string.cd_mini_player_expand),
                         onClick = onExpand
                     )
-                    .padding(start = 10.dp, end = 4.dp, top = 6.dp, bottom = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    .padding(start = 10.dp, end = 2.dp, top = 6.dp, bottom = 6.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
                 Box(
                     modifier = Modifier
-                        .width(68.dp)
-                        .height(42.dp)
+                        .width(if (showSkipButtons) 52.dp else 64.dp)
+                        .height(40.dp)
                         .clip(RoundedCornerShape(6.dp))
                         .background(MaterialTheme.colorScheme.surfaceVariant),
                     contentAlignment = Alignment.Center
@@ -150,7 +162,11 @@ fun MiniPlayerBar(
                     }
                 }
 
-                Column(modifier = Modifier.weight(1f)) {
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(start = 10.dp, end = 4.dp)
+                ) {
                     Text(
                         text = title.ifBlank { "Now playing" },
                         style = MaterialTheme.typography.bodyMedium,
@@ -174,64 +190,66 @@ fun MiniPlayerBar(
                     }
                 }
 
-                if (onSkipPrevious != null && (canSkipPrevious || canSkipNext)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (onSkipPrevious != null && showSkipButtons) {
+                        IconButton(
+                            onClick = onSkipPrevious,
+                            enabled = canSkipPrevious,
+                            modifier = Modifier.testTag("mini_player_previous")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.SkipPrevious,
+                                contentDescription = "Previous track",
+                                tint = if (canSkipPrevious) {
+                                    MaterialTheme.colorScheme.onSurface
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.38f)
+                                }
+                            )
+                        }
+                    }
+
                     IconButton(
-                        onClick = onSkipPrevious,
-                        enabled = canSkipPrevious,
-                        modifier = Modifier.testTag("mini_player_previous")
+                        onClick = onTogglePlayPause,
+                        modifier = Modifier.testTag("mini_player_play_pause")
                     ) {
                         Icon(
-                            imageVector = Icons.Filled.SkipPrevious,
-                            contentDescription = "Previous track",
-                            tint = if (canSkipPrevious) {
-                                MaterialTheme.colorScheme.onSurface
-                            } else {
-                                MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.38f)
-                            }
+                            imageVector = if (isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
+                            contentDescription = stringResource(
+                                if (isPlaying) R.string.cd_mini_player_pause else R.string.cd_mini_player_play
+                            ),
+                            tint = MaterialTheme.colorScheme.onSurface
                         )
                     }
-                }
 
-                IconButton(
-                    onClick = onTogglePlayPause,
-                    modifier = Modifier.testTag("mini_player_play_pause")
-                ) {
-                    Icon(
-                        imageVector = if (isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
-                        contentDescription = stringResource(
-                            if (isPlaying) R.string.cd_mini_player_pause else R.string.cd_mini_player_play
-                        ),
-                        tint = MaterialTheme.colorScheme.onSurface
-                    )
-                }
+                    if (onSkipNext != null && showSkipButtons) {
+                        IconButton(
+                            onClick = onSkipNext,
+                            enabled = canSkipNext,
+                            modifier = Modifier.testTag("mini_player_next")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.SkipNext,
+                                contentDescription = "Next track",
+                                tint = if (canSkipNext) {
+                                    MaterialTheme.colorScheme.onSurface
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.38f)
+                                }
+                            )
+                        }
+                    }
 
-                if (onSkipNext != null && (canSkipPrevious || canSkipNext)) {
                     IconButton(
-                        onClick = onSkipNext,
-                        enabled = canSkipNext,
-                        modifier = Modifier.testTag("mini_player_next")
+                        onClick = onClose,
+                        modifier = Modifier.testTag("mini_player_close")
                     ) {
                         Icon(
-                            imageVector = Icons.Filled.SkipNext,
-                            contentDescription = "Next track",
-                            tint = if (canSkipNext) {
-                                MaterialTheme.colorScheme.onSurface
-                            } else {
-                                MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.38f)
-                            }
+                            imageVector = Icons.Filled.Close,
+                            contentDescription = stringResource(R.string.cd_mini_player_close),
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
-                }
-
-                IconButton(
-                    onClick = onClose,
-                    modifier = Modifier.testTag("mini_player_close")
-                ) {
-                    Icon(
-                        imageVector = Icons.Filled.Close,
-                        contentDescription = stringResource(R.string.cd_mini_player_close),
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
                 }
             }
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant, thickness = 0.5.dp)

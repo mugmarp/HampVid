@@ -360,12 +360,6 @@ internal fun LazyListScope.playerFeedDetailsItems(
     currentPositionMs: Long = 0L,
     onSeekToPosition: (Long) -> Unit = {}
 ) {
-    if (state.detailsLoading && state.details == null && !state.offlineOnly && state.detailsError == null) {
-        item(key = "player_loading_skeleton") {
-            PlayerLoadingSkeleton()
-        }
-        return
-    }
     if (state.queue.size > 1 || state.playlistName != null) {
         item(key = "queue_summary_card") {
             val nextItem = state.nextQueueItem
@@ -481,11 +475,18 @@ internal fun LazyListScope.playerFeedDetailsItems(
         }
     }
 
+    if (state.detailsLoading && state.details == null && !state.offlineOnly && state.detailsError == null) {
+        item(key = "player_loading_skeleton") {
+            PlayerLoadingSkeleton()
+        }
+        return
+    }
+
     val chapters = state.details?.chapters.orEmpty()
     if (chapters.size >= 2) {
         item(key = "chapters_row") {
             val activeChapter = MediaSelection.chapterAt(chapters, currentPositionMs) ?: chapters.first()
-            val activeIdx = chapters.indexOf(activeChapter).coerceAtLeast(0)
+            val activeIdx = chapters.indexOfFirst { it === activeChapter }.takeIf { it >= 0 } ?: 0
             val prevChapter = chapters.getOrNull(activeIdx - 1)
             val nextChapter = chapters.getOrNull(activeIdx + 1)
             val totalDurationMs = (state.details?.durationSeconds?.toLong()?.times(1000L) ?: 0L)

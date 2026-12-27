@@ -1202,7 +1202,8 @@ internal fun BoxScope.PlayerControlsLayer(
         !props.showGestureTutorial &&
         !isScrubActive &&
         !showingAutoAdvance &&
-        !showingSponsorOverlay
+        !showingSponsorOverlay &&
+        !(isCompactWidth && resumedMs != null)
     AnimatedVisibility(
         visible = showMoreVideosPill,
         enter = fadeIn(tween(150)),

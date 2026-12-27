@@ -14,6 +14,7 @@ import com.hamp.vid.data.db.LocalVideoMetadata
 import com.hamp.vid.data.download.DownloadRepository
 import com.hamp.vid.data.innertube.InnerTubeClient
 import com.hamp.vid.domain.LiveVideo
+import com.hamp.vid.playback.isLikelyAudioOnlyUri
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.first
@@ -501,5 +502,38 @@ class PlayerQueueLogicTest {
         } finally {
             db.close()
         }
+    }
+
+    @Test
+    fun `MiniPlayerRouting uses docked audio bar for audio-only mode or audio-only URIs`() {
+        assertTrue(MiniPlayerRouting.shouldUseDockedAudioBar(audioOnlyMode = false, isAudioOnlyUri = true))
+        assertTrue(MiniPlayerRouting.shouldUseDockedAudioBar(audioOnlyMode = true, isAudioOnlyUri = false))
+        assertTrue(MiniPlayerRouting.shouldUseDockedAudioBar(audioOnlyMode = true, isAudioOnlyUri = true))
+        assertFalse(MiniPlayerRouting.shouldUseDockedAudioBar(audioOnlyMode = false, isAudioOnlyUri = false))
+
+        assertTrue(
+            MiniPlayerRouting.shouldUseDockedAudioBar(
+                audioOnlyMode = false,
+                isAudioOnlyUri = isLikelyAudioOnlyUri("file:///storage/emulated/0/Music/track.m4a")
+            )
+        )
+        assertTrue(
+            MiniPlayerRouting.shouldUseDockedAudioBar(
+                audioOnlyMode = false,
+                isAudioOnlyUri = isLikelyAudioOnlyUri("file:///storage/emulated/0/Music/track.mp3")
+            )
+        )
+        assertTrue(
+            MiniPlayerRouting.shouldUseDockedAudioBar(
+                audioOnlyMode = false,
+                isAudioOnlyUri = isLikelyAudioOnlyUri("file:///storage/emulated/0/Music/track.opus")
+            )
+        )
+        assertFalse(
+            MiniPlayerRouting.shouldUseDockedAudioBar(
+                audioOnlyMode = false,
+                isAudioOnlyUri = isLikelyAudioOnlyUri("file:///storage/emulated/0/Movies/clip.mp4")
+            )
+        )
     }
 }
