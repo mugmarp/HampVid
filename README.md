@@ -101,3 +101,9 @@ Verifies owner-only isolation, schema validation, immutable audit fields, and un
 ```bash
 firebase emulators:exec --only firestore "node --test firestore.test.js"
 ```
+
+## Documentation
+
+- [Audit Log, Architecture Decisions & Roadmap](docs/ROADMAP_AND_DECISIONS.md) — Phase 1 audit fixes, security & sync decision (official OAuth + Firestore retry queue vs. excluded SnapTube patterns), open items, and Phases 2–5 plan.
+- [SnapTube 7.70.1 APK Analysis & User Notes](docs/SNAPTUBE_7_70_1_ANALYSIS.md) — Complete reference archive of the provided SnapTube analysis, watch-history API notes, and screenshot/UX feedback.
+

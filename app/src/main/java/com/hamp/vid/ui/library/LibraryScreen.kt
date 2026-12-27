@@ -414,8 +414,17 @@ fun LibraryScreen(
             val canPullOffline = activePlaylist == null && state.activeTab == LibraryTab.OFFLINE
             val pullRefreshEnabled = canPullSyncYouTube || canPullOffline
             val backendRefreshing = if (canPullOffline) state.isRefreshingOffline else authState.isSyncing
-            androidx.compose.runtime.LaunchedEffect(backendRefreshing) {
-                if (!backendRefreshing) {
+            var sawBackendRefreshing by remember { mutableStateOf(false) }
+            androidx.compose.runtime.LaunchedEffect(userPullPending, backendRefreshing) {
+                if (!userPullPending) {
+                    sawBackendRefreshing = false
+                } else if (backendRefreshing) {
+                    sawBackendRefreshing = true
+                } else if (sawBackendRefreshing) {
+                    userPullPending = false
+                    sawBackendRefreshing = false
+                } else {
+                    kotlinx.coroutines.delay(600L)
                     userPullPending = false
                 }
             }

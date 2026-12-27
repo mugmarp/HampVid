@@ -348,12 +348,6 @@ class LibraryViewModel(
         }
     }
 
-    fun removeLike(videoId: String) {
-        viewModelScope.launch {
-            libraryRepository.toggleLike(videoId, null, currentlyLiked = true)
-        }
-    }
-
     fun removeSave(videoId: String) {
         viewModelScope.launch {
             libraryRepository.toggleSave(videoId, null, currentlySaved = true)

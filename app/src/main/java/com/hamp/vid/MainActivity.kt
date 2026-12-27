@@ -72,6 +72,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -84,6 +85,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -92,6 +94,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -657,6 +660,14 @@ private fun HampVidAppShell(
     val showBottomNav = isTopLevel && !useNavigationRail && !isInPipMode
     val navBarInsetBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
     val statusBarInsetTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+    val density = LocalDensity.current
+    var bottomBarHeightPx by remember { mutableIntStateOf(0) }
+    val measuredBottomBarHeightDp = with(density) { bottomBarHeightPx.toDp() }
+    val bottomClearanceDp = if (showBottomNav) {
+        if (measuredBottomBarHeightDp > 0.dp) measuredBottomBarHeightDp else navBarInsetBottom + 66.dp
+    } else {
+        navBarInsetBottom
+    }
 
     val globalErrorSnackbarController = com.hamp.vid.ui.components.rememberErrorSnackbarController(globalSnackbarHostState)
     LaunchedEffect(saveOfflineFeedback) {
@@ -685,7 +696,8 @@ private fun HampVidAppShell(
             bottomBar = {
                 if (showBottomNav) {
                     com.hamp.vid.ui.components.HampVidBottomBarSurface(
-                        containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.98f)
+                        containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.98f),
+                        modifier = Modifier.onSizeChanged { bottomBarHeightPx = it.height }
                     ) {
                             Row(
                                 modifier = Modifier
@@ -1152,7 +1164,7 @@ private fun HampVidAppShell(
                     positionMs = playbackRuntime.positionMs,
                     durationMs = playbackRuntime.durationMs,
                     topInsetPadding = statusBarInsetTop,
-                    bottomInsetPadding = navBarInsetBottom + if (showBottomNav) 66.dp else 0.dp,
+                    bottomInsetPadding = bottomClearanceDp,
                     onExpand = {
                         navController.navigate(
                             PlayerRoute(
@@ -1242,7 +1254,7 @@ private fun HampVidAppShell(
                 .padding(
                     start = 12.dp,
                     end = 12.dp,
-                    bottom = navBarInsetBottom + (if (showBottomNav) 62.dp else 0.dp) + 8.dp
+                    bottom = bottomClearanceDp + 8.dp
                 )
         )
 

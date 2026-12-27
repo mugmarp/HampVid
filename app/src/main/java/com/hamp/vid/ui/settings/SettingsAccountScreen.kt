@@ -314,7 +314,7 @@ fun SettingsAccountScreen(
                             onCheckedChange = null
                         )
                         Text(
-                            text = "Also remove cached liked videos (${likedIds.size}) from this device",
+                            text = "Also remove all cached liked videos (${likedIds.size}) from this device",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurface
                         )

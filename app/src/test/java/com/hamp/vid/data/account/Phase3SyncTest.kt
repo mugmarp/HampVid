@@ -130,6 +130,9 @@ class Phase3SyncTest {
             assertEquals(1, repo.getPendingMutations().size)
             repo.clearRemoteAccountCache()
             assertEquals(0, repo.getPendingMutations().size)
+            assertTrue(repo.isVideoLiked("v1"))
+            repo.clearRemoteAccountCache(clearSyncedLikes = true)
+            assertFalse(repo.isVideoLiked("v1"))
         } finally {
             db.close()
             context.deleteDatabase(dbName)

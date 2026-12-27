@@ -621,8 +621,9 @@ internal fun PlayerModalSheets(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .navigationBarsPadding()
                     .padding(horizontal = 18.dp, vertical = 8.dp)
-                    .padding(bottom = 24.dp),
+                    .padding(bottom = 16.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 SheetHeader("Save to…", onDismissPlaylistSheet)
@@ -674,65 +675,73 @@ internal fun PlayerModalSheets(
                 }
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                 val editablePlaylists = playlists.filterNot { it.isLikedVideosSystemPlaylist }
-                if (editablePlaylists.isEmpty()) {
-                    Text(
-                        text = "Create a playlist in Library to organize this video further.",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    Button(
-                        onClick = {
-                            onDismissPlaylistSheet()
-                            onOpenPlaylists()
-                        },
-                        colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary)
-                    ) {
-                        Icon(Icons.Filled.Add, contentDescription = null)
-                        Spacer(Modifier.width(6.dp))
-                        Text("Open playlists")
-                    }
-                } else {
-                    editablePlaylists.forEach { playlist ->
-                        val added = state.videoId in playlist.videoIds
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .minimumInteractiveComponentSize()
-                                .clip(RoundedCornerShape(10.dp))
-                                .clickable {
-                                    viewModel.togglePlaylistMembership(playlist.id, playlist.name, added)
-                                }
-                                .padding(vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f, fill = false)
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    if (editablePlaylists.isEmpty()) {
+                        Text(
+                            text = "Create a playlist in Library to organize this video further.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Button(
+                            onClick = {
+                                onDismissPlaylistSheet()
+                                onOpenPlaylists()
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary)
                         ) {
-                            Box(
+                            Icon(Icons.Filled.Add, contentDescription = null)
+                            Spacer(Modifier.width(6.dp))
+                            Text("Open playlists")
+                        }
+                    } else {
+                        editablePlaylists.forEach { playlist ->
+                            val added = state.videoId in playlist.videoIds
+                            Row(
                                 modifier = Modifier
-                                    .size(38.dp)
+                                    .fillMaxWidth()
+                                    .minimumInteractiveComponentSize()
                                     .clip(RoundedCornerShape(10.dp))
-                                    .background(MaterialTheme.colorScheme.background),
-                                contentAlignment = Alignment.Center
+                                    .clickable {
+                                        viewModel.togglePlaylistMembership(playlist.id, playlist.name, added)
+                                    }
+                                    .padding(vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp)
                             ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(38.dp)
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(MaterialTheme.colorScheme.background),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        imageVector = if (playlist.isSyncedWithYouTube) Icons.Filled.CloudDone else Icons.Filled.Lock,
+                                        contentDescription = if (playlist.isSyncedWithYouTube) "Synced with YouTube" else "Local playlist",
+                                        tint = MaterialTheme.colorScheme.primary
+                                    )
+                                }
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(playlist.name, style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onBackground)
+                                    val syncLabel = if (playlist.isSyncedWithYouTube) "Synced with YouTube" else "Private to this device"
+                                    Text(
+                                        "${playlist.videoIds.size} videos · $syncLabel",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = HampVidSemantic.colors.foregroundMuted
+                                    )
+                                }
                                 Icon(
-                                    imageVector = if (playlist.isSyncedWithYouTube) Icons.Filled.CloudDone else Icons.Filled.Lock,
-                                    contentDescription = if (playlist.isSyncedWithYouTube) "Synced with YouTube" else "Local playlist",
-                                    tint = MaterialTheme.colorScheme.primary
+                                    imageVector = if (added) Icons.Filled.CheckCircle else Icons.Outlined.AddCircleOutline,
+                                    contentDescription = if (added) "Remove from playlist" else "Add to playlist",
+                                    tint = if (added) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                             }
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(playlist.name, style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onBackground)
-                                val syncLabel = if (playlist.isSyncedWithYouTube) "Synced with YouTube" else "Private to this device"
-                                Text(
-                                    "${playlist.videoIds.size} videos · $syncLabel",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = HampVidSemantic.colors.foregroundMuted
-                                )
-                            }
-                            Icon(
-                                imageVector = if (added) Icons.Filled.CheckCircle else Icons.Outlined.AddCircleOutline,
-                                contentDescription = if (added) "Remove from playlist" else "Add to playlist",
-                                tint = if (added) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
-                            )
                         }
                     }
                 }

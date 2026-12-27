@@ -9,6 +9,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
@@ -80,6 +81,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -377,10 +379,14 @@ internal fun BoxScope.PlayerControlsLayer(
                         modifier = Modifier
                             .minimumInteractiveComponentSize()
                             .clip(RoundedCornerShape(14.dp))
-                            .clickable(
+                            .semantics {
+                                contentDescription = "Autoplay next"
+                                stateDescription = if (autoplayOn) "On" else "Off"
+                            }
+                            .toggleable(
+                                value = autoplayOn,
                                 role = Role.Switch,
-                                onClickLabel = if (autoplayOn) "Turn autoplay next off" else "Turn autoplay next on",
-                                onClick = props.onToggleAutoplayNext
+                                onValueChange = { props.onToggleAutoplayNext() }
                             )
                             .padding(horizontal = 2.dp, vertical = 4.dp)
                             .testTag("player_autoplay_button"),
@@ -412,7 +418,7 @@ internal fun BoxScope.PlayerControlsLayer(
                             ) {
                                 Icon(
                                     imageVector = if (autoplayOn) Icons.Filled.PlayArrow else Icons.Filled.Pause,
-                                    contentDescription = if (autoplayOn) "Autoplay next on" else "Autoplay next off",
+                                    contentDescription = null,
                                     tint = Color.Black.copy(alpha = 0.85f),
                                     modifier = Modifier.size(10.dp)
                                 )

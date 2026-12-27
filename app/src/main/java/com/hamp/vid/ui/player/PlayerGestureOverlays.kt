@@ -605,9 +605,13 @@ internal fun BoxScope.PlayerVerticalGaugeOverlay(
                 PlayerDragMode.NONE,
                 PlayerDragMode.SEEK_HORIZONTAL -> Icons.Outlined.BrightnessHigh
             }
+            val fontScale = LocalDensity.current.fontScale.coerceAtLeast(1f)
+            val hudPillWidth = remember(fontScale) {
+                maxOf(52.dp, (36f * fontScale + 16f).dp)
+            }
             Column(
                 modifier = Modifier
-                    .width(52.dp)
+                    .width(hudPillWidth)
                     .clip(RoundedCornerShape(20.dp))
                     .background(Color.Black.copy(alpha = 0.78f))
                     .border(1.dp, Color.White.copy(alpha = 0.2f), RoundedCornerShape(20.dp))
