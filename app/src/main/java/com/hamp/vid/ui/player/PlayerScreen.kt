@@ -1642,7 +1642,6 @@ fun PlayerScreen(
             onDismiss = { optionsVideo = null },
             onAddToQueue = { viewModel.playLastInQueue(it) },
             onPlayNext = { viewModel.playNextInQueue(it) },
-            onPlayLast = { viewModel.playLastInQueue(it) },
             onDownload = onDownloadVideo,
             onToggleSave = { viewModel.toggleSaveVideo(it) },
             onSaveToPlaylist = { playlistTargetVideo = it }

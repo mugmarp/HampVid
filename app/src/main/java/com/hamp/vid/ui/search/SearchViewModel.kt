@@ -120,7 +120,7 @@ class SearchViewModel(
         }
         searchJob = viewModelScope.launch {
             delay(450L)
-            executeSearch(normalized, forceRefresh = false, asPullToRefresh = false)
+            executeSearch(normalized, forceRefresh = false, asPullToRefresh = false, recordInHistory = false)
         }
     }
 
@@ -231,11 +231,18 @@ class SearchViewModel(
         _uiState.update { it.copy(refreshError = null, refreshErrorDetail = null) }
     }
 
-    private suspend fun executeSearch(normalized: String, forceRefresh: Boolean, asPullToRefresh: Boolean) {
+    private suspend fun executeSearch(
+        normalized: String,
+        forceRefresh: Boolean,
+        asPullToRefresh: Boolean,
+        recordInHistory: Boolean = true
+    ) {
         try {
             val res = youTubeRepository.searchYouTube(normalized, forceRefresh = forceRefresh)
             if (_uiState.value.query.trim() != normalized) return
-            playbackPreferences.recordSearchQuery(normalized)
+            if (recordInHistory) {
+                playbackPreferences.recordSearchQuery(normalized)
+            }
             _uiState.update {
                 it.copy(
                     results = res.items,

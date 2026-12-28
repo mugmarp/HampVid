@@ -564,26 +564,42 @@ class PlayerViewModel(
         val queueSnapshot = _uiState.value.queue
         if (name.isBlank() || queueSnapshot.isEmpty()) return
         viewModelScope.launch {
+            var createdId: String? = null
+            var addedCount = 0
             runCatching {
-                val createdId = libraryRepository.createPlaylist(name)
+                val id = libraryRepository.createPlaylist(name)
                     ?: error("Playlist could not be created")
+                createdId = id
                 queueSnapshot.forEach { item ->
                     val meta = com.hamp.vid.data.db.LocalVideoMetadata(
                         title = item.title,
                         channel = item.channel,
                         thumbnail = item.thumbnail
                     )
-                    libraryRepository.addVideoToPlaylist(createdId, item.videoId, meta)
+                    val ok = runCatching {
+                        libraryRepository.addVideoToPlaylist(id, item.videoId, meta)
+                    }.isSuccess
+                    if (ok) addedCount += 1
+                }
+                if (addedCount == 0) {
+                    runCatching { libraryRepository.deletePlaylist(id) }
+                    error("No videos could be added to playlist")
                 }
             }.onSuccess {
+                val total = queueSnapshot.size
+                val message = if (addedCount == total) {
+                    "Saved $addedCount videos to \"$name\""
+                } else {
+                    "Saved $addedCount of $total videos to \"$name\""
+                }
                 _uiState.update {
                     it.copy(
-                        feedbackMessage = "Saved ${queueSnapshot.size} videos to \"$name\"",
+                        feedbackMessage = message,
                         feedbackError = null
                     )
                 }
             }.onFailure { err ->
-                android.util.Log.w("PlayerViewModel", "Failed saving queue as playlist", err)
+                android.util.Log.w("PlayerViewModel", "Failed saving queue as playlist (id=$createdId, added=$addedCount)", err)
                 _uiState.update {
                     it.copy(
                         feedbackMessage = "Could not save queue as playlist",

@@ -163,9 +163,10 @@ class HomeViewModel(
                         val shortsItems = youTubeRepository.fetchShortsFeed(
                             forceRefresh = forceRefresh,
                             feedMode = activeFeedMode,
-                            personalizationProfile = profile
+                            personalizationProfile = profile,
+                            refreshSeed = seed
                         )
-                        val ordered = if (asPullToRefresh && shortsItems.size > 1) {
+                        val ordered = if (asPullToRefresh && !personalizedActive && shortsItems.size > 1) {
                             shortsItems.shuffled(kotlin.random.Random(seed * 37L + System.currentTimeMillis() / 1_000L))
                         } else {
                             shortsItems
@@ -173,7 +174,7 @@ class HomeViewModel(
                         com.hamp.vid.domain.DiscoveryResult(
                             items = emptyList(),
                             provider = "innertube-direct",
-                            isDiscoveryMix = false,
+                            isDiscoveryMix = !personalizedActive,
                             shorts = ordered
                         )
                     }
@@ -191,6 +192,7 @@ class HomeViewModel(
                 if (result.shorts.isNotEmpty()) {
                     shortsMetadataStore?.markShorts(result.shorts.map { it.id })
                 }
+                val isResultPersonalized = personalizedActive && !result.isDiscoveryMix
                 _uiState.update {
                     it.copy(
                         videos = result.items,
@@ -203,7 +205,7 @@ class HomeViewModel(
                         refreshErrorDetail = null,
                         isDiscoveryMix = result.isDiscoveryMix,
                         feedMode = activeFeedMode,
-                        isPersonalized = personalizedActive
+                        isPersonalized = isResultPersonalized
                     )
                 }
                 val tracker = subscriptionBadgeTracker

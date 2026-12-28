@@ -98,10 +98,10 @@ object FeedPersonalizer {
 
         // 2. Watch history with recency decay
         history.forEach { entry ->
+            if (entry.lastWatchedAt < resetEpochMs) return@forEach
             if (entry.progress >= 0.90f) {
                 completedIds.add(entry.videoId)
             }
-            if (entry.lastWatchedAt < resetEpochMs) return@forEach
             if (entry.videoId in dislikedIds) {
                 addChannel(entry.channel, -3.0)
                 return@forEach
@@ -114,10 +114,14 @@ object FeedPersonalizer {
             addKeywordsFromText(entry.title, weight * 0.65)
         }
 
-        // 3. Likes (high intent)
+        // 3. Likes (high intent; skip pre-reset entries because likes table has no timestamp)
         likedIds.forEach { vid ->
             if (vid in dislikedIds) return@forEach
-            val meta = catalog[vid] ?: historyById[vid]?.let {
+            val watchEntry = historyById[vid]
+            if (resetEpochMs > 0L && (watchEntry == null || watchEntry.lastWatchedAt < resetEpochMs)) {
+                return@forEach
+            }
+            val meta = catalog[vid] ?: watchEntry?.let {
                 LocalVideoMetadata(it.title, it.channel, it.thumbnail)
             }
             if (meta != null) {
@@ -126,10 +130,14 @@ object FeedPersonalizer {
             }
         }
 
-        // 4. Saved / Watch later (explicit intent)
+        // 4. Saved / Watch later (explicit intent; skip pre-reset entries because saves table has no timestamp)
         savedIds.forEach { vid ->
             if (vid in dislikedIds) return@forEach
-            val meta = catalog[vid] ?: historyById[vid]?.let {
+            val watchEntry = historyById[vid]
+            if (resetEpochMs > 0L && (watchEntry == null || watchEntry.lastWatchedAt < resetEpochMs)) {
+                return@forEach
+            }
+            val meta = catalog[vid] ?: watchEntry?.let {
                 LocalVideoMetadata(it.title, it.channel, it.thumbnail)
             }
             if (meta != null) {

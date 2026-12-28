@@ -1490,6 +1490,7 @@ fun LibraryScreen(
         val title = meta?.title?.takeIf { it.isNotBlank() } ?: "Video $vid"
         val channel = meta?.channel.orEmpty()
         val thumbnail = meta?.thumbnail.orEmpty()
+        val isShort = isShortEntryFor(vid, meta)
         val liveVideo = LiveVideo(
             id = vid,
             title = title,
@@ -1498,8 +1499,8 @@ fun LibraryScreen(
             channelId = "",
             publishedAt = "",
             thumbnail = thumbnail,
-            watchUrl = "https://www.youtube.com/watch?v=$vid",
-            isShort = isShortEntryFor(vid, meta)
+            watchUrl = if (isShort) "https://www.youtube.com/shorts/$vid" else "https://www.youtube.com/watch?v=$vid",
+            isShort = isShort
         )
         HistoryItemOptionsSheet(
             videoId = vid,

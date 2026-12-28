@@ -67,7 +67,6 @@ fun VideoOptionsSheet(
     onDismiss: () -> Unit,
     onAddToQueue: ((LiveVideo) -> Unit)? = null,
     onPlayNext: ((LiveVideo) -> Unit)? = null,
-    onPlayLast: ((LiveVideo) -> Unit)? = null,
     onDownload: ((LiveVideo) -> Unit)? = null,
     onToggleSave: ((LiveVideo) -> Unit)? = null,
     onSaveToPlaylist: ((LiveVideo) -> Unit)? = null
@@ -161,17 +160,6 @@ fun VideoOptionsSheet(
                     onClick = {
                         onDismiss()
                         onPlayNext(video)
-                    }
-                )
-            }
-            if (onPlayLast != null) {
-                VideoOptionRow(
-                    icon = Icons.AutoMirrored.Outlined.PlaylistPlay,
-                    label = "Play last in queue",
-                    testTag = "video_option_play_last",
-                    onClick = {
-                        onDismiss()
-                        onPlayLast(video)
                     }
                 )
             }

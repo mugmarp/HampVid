@@ -941,7 +941,13 @@ internal fun PlayerModalSheets(
                     modifier = Modifier.heightIn(max = 360.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    itemsIndexed(state.queue, key = { idx, item -> "${idx}_${item.videoId}" }) { index, item ->
+                    itemsIndexed(
+                        state.queue,
+                        key = { idx, item ->
+                            val occurrence = state.queue.subList(0, idx).count { it.videoId == item.videoId }
+                            if (occurrence == 0) item.videoId else "${item.videoId}#$occurrence"
+                        }
+                    ) { index, item ->
                         val isActive = index == state.queueIndex
                         Row(
                             modifier = Modifier

@@ -348,7 +348,6 @@ fun HomeScreen(
                                                 video = video,
                                                 progress = progressById[video.id],
                                                 onClick = { onOpenVideo(video) },
-                                                onSaveOffline = onSaveOfflineVideo?.let { handler -> { handler(video) } },
                                                 onMoreClick = onMoreVideo?.let { handler -> { handler(video) } },
                                                 roundedThumbnail = true,
                                                 modifier = Modifier.weight(1f)
@@ -393,7 +392,6 @@ fun HomeScreen(
                                                 video = video,
                                                 progress = progressById[video.id],
                                                 onClick = { onOpenVideo(video) },
-                                                onSaveOffline = onSaveOfflineVideo?.let { handler -> { handler(video) } },
                                                 onMoreClick = onMoreVideo?.let { handler -> { handler(video) } },
                                                 roundedThumbnail = true,
                                                 modifier = Modifier.weight(1f)
@@ -414,7 +412,6 @@ fun HomeScreen(
                                         video = video,
                                         progress = progressById[video.id],
                                         onClick = { onOpenVideo(video) },
-                                        onSaveOffline = onSaveOfflineVideo?.let { handler -> { handler(video) } },
                                         onMoreClick = onMoreVideo?.let { handler -> { handler(video) } }
                                     )
                                 }
@@ -445,7 +442,6 @@ fun HomeScreen(
                                         video = video,
                                         progress = progressById[video.id],
                                         onClick = { onOpenVideo(video) },
-                                        onSaveOffline = onSaveOfflineVideo?.let { handler -> { handler(video) } },
                                         onMoreClick = onMoreVideo?.let { handler -> { handler(video) } }
                                     )
                                 }

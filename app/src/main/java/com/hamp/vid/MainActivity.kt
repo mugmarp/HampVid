@@ -431,6 +431,9 @@ private fun HampVidAppShell(
         startIndex: Int = 0,
         queueOfflineDownloads: Boolean = false
     ) {
+        if (pendingShortSeek?.first != videoId) {
+            pendingShortSeek = null
+        }
         val existing = playbackHolder.activeViewModel.value
         if (existing != null) {
             existing.openExternalVideo(
@@ -1514,7 +1517,6 @@ private fun HampVidAppShell(
                 onDismiss = { globalOptionsVideo = null },
                 onAddToQueue = { enqueueVideoGlobally(it, playNext = false) },
                 onPlayNext = { enqueueVideoGlobally(it, playNext = true) },
-                onPlayLast = { enqueueVideoGlobally(it, playNext = false) },
                 onDownload = { openDownloadSheetForVideo(it) },
                 onToggleSave = { video ->
                     val currentlySaved = video.id in globalSavedIds
@@ -1530,6 +1532,10 @@ private fun HampVidAppShell(
                                 globalSnackbarHostState.showSnackbar(
                                     if (currentlySaved) "Removed from Watch later" else "Saved to Watch later"
                                 )
+                            }
+                            .onFailure {
+                                globalSnackbarHostState.currentSnackbarData?.dismiss()
+                                globalSnackbarHostState.showSnackbar("Could not update Watch later")
                             }
                     }
                 },
@@ -1552,6 +1558,16 @@ private fun HampVidAppShell(
                     )
                     appUiScope.launch {
                         runCatching { app.libraryRepository.toggleSave(target.id, meta, currentlySaved) }
+                            .onSuccess {
+                                globalSnackbarHostState.currentSnackbarData?.dismiss()
+                                globalSnackbarHostState.showSnackbar(
+                                    if (currentlySaved) "Removed from Watch later" else "Saved to Watch later"
+                                )
+                            }
+                            .onFailure {
+                                globalSnackbarHostState.currentSnackbarData?.dismiss()
+                                globalSnackbarHostState.showSnackbar("Could not update Watch later")
+                            }
                     }
                 },
                 onTogglePlaylist = { playlistId, playlistName, currentlyAdded ->
@@ -1572,6 +1588,9 @@ private fun HampVidAppShell(
                             globalSnackbarHostState.showSnackbar(
                                 if (currentlyAdded) "Removed from $playlistName" else "Added to $playlistName"
                             )
+                        }.onFailure {
+                            globalSnackbarHostState.currentSnackbarData?.dismiss()
+                            globalSnackbarHostState.showSnackbar("Could not update $playlistName")
                         }
                     }
                 },

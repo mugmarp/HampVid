@@ -10,6 +10,8 @@ import com.hamp.vid.data.YouTubeRepository
 import com.hamp.vid.data.db.LibraryRepository
 import com.hamp.vid.data.db.LocalVideoMetadata
 import com.hamp.vid.domain.ErrorContext
+import com.hamp.vid.domain.FeedPersonalizationProfile
+import com.hamp.vid.domain.FeedPersonalizer
 import com.hamp.vid.domain.LiveVideo
 import com.hamp.vid.domain.LiveVideoDetails
 import com.hamp.vid.domain.MediaSelection
@@ -21,6 +23,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -114,6 +117,8 @@ class ShortsPlayerViewModel(
     private var prefetchJob: Job? = null
     private var loadMoreJob: Job? = null
     private var hasAttemptedLoadMore = false
+    private var paginationSeed = 1
+    private var emptyPaginationStreak = 0
     private var activeResolvingVideoId: String? = null
     private val recordedHistoryIds = HashSet<String>()
 
@@ -326,28 +331,63 @@ class ShortsPlayerViewModel(
         }
     }
 
+    private suspend fun buildCurrentProfile(): FeedPersonalizationProfile {
+        val hist = runCatching { libraryRepository.history.first() }.getOrDefault(emptyList())
+        val likes = runCatching { libraryRepository.likedVideoIds.first() }.getOrDefault(emptyList())
+        val saves = runCatching { libraryRepository.savedVideoIds.first() }.getOrDefault(emptyList())
+        val subs = runCatching { libraryRepository.subscriptions.first() }.getOrDefault(emptyList())
+        val dislikes = runCatching { libraryRepository.dislikedVideoIds.first() }.getOrDefault(emptySet())
+        val catalog = runCatching { libraryRepository.videoCatalog.first() }.getOrDefault(emptyMap())
+        return FeedPersonalizer.buildProfile(
+            history = hist,
+            likedIds = likes,
+            savedIds = saves,
+            subscriptions = subs,
+            dislikedIds = dislikes,
+            catalog = catalog,
+            recentSearches = playbackPreferences.recentSearchQueries.value,
+            resetEpochMs = playbackPreferences.feedResetEpochMs.value
+        )
+    }
+
     private fun maybeLoadMoreShorts() {
         if (hasAttemptedLoadMore || loadMoreJob?.isActive == true) return
         if (_uiState.value.shorts.size < 2) return
         hasAttemptedLoadMore = true
+        val seed = paginationSeed++
         _uiState.update { it.copy(isLoadingMore = true) }
         loadMoreJob = viewModelScope.launch {
             try {
-                val more = youTubeRepository.fetchShortsFeed(forceRefresh = true)
+                val activeMode = playbackPreferences.feedMode.value
+                val profile = buildCurrentProfile()
+                val more = youTubeRepository.fetchShortsFeed(
+                    forceRefresh = true,
+                    feedMode = activeMode,
+                    personalizationProfile = profile,
+                    refreshSeed = seed
+                )
                 val existingIds = _uiState.value.shorts.mapTo(HashSet()) { it.id }
                 val fresh = more.filterNot { it.id in existingIds }
                 if (fresh.isNotEmpty()) {
+                    emptyPaginationStreak = 0
                     shortsMetadataStore.markShorts(fresh.map { it.id })
                     _uiState.update { it.copy(shorts = it.shorts + fresh, isLoadingMore = false) }
                     ShortsSessionHolder.setSession(_uiState.value.shorts)
                     hasAttemptedLoadMore = false
                 } else {
+                    emptyPaginationStreak += 1
                     _uiState.update { it.copy(isLoadingMore = false) }
+                    // Allow a few rotating query seeds before giving up on pagination.
+                    if (emptyPaginationStreak < 3) {
+                        hasAttemptedLoadMore = false
+                    }
                 }
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
                 _uiState.update { it.copy(isLoadingMore = false) }
+                // Allow retry on subsequent swipe after a transient failure.
+                hasAttemptedLoadMore = false
             }
         }
     }

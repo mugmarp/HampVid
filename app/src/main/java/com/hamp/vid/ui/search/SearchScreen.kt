@@ -404,7 +404,6 @@ fun SearchScreen(
                                                     video = video,
                                                     progress = progressById[video.id],
                                                     onClick = { onOpenVideo(video) },
-                                                    onSaveOffline = onSaveOfflineVideo?.let { handler -> { handler(video) } },
                                                     onMoreClick = onMoreVideo?.let { handler -> { handler(video) } },
                                                     roundedThumbnail = true,
                                                     modifier = Modifier.weight(1f)
@@ -423,7 +422,6 @@ fun SearchScreen(
                                             video = video,
                                             progress = progressById[video.id],
                                             onClick = { onOpenVideo(video) },
-                                            onSaveOffline = onSaveOfflineVideo?.let { handler -> { handler(video) } },
                                             onMoreClick = onMoreVideo?.let { handler -> { handler(video) } }
                                         )
                                     }

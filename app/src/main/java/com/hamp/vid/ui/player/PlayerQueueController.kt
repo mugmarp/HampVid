@@ -60,12 +60,21 @@ internal class PlayerQueueController(
                 ?: hydrated.indexOfFirst { it.videoId == initialId }.takeIf { it >= 0 }
                 ?: 0
         }
+        val hydratedIds = hydrated.mapTo(HashSet()) { it.videoId }
         uiState.update { stateNow ->
+            val preservedExtras = stateNow.queue.filterNot { it.videoId in hydratedIds }
+            val merged = hydrated + preservedExtras
+            val resolvedIndex = when {
+                requestedIndex in merged.indices && merged[requestedIndex].videoId == initialId -> requestedIndex
+                else -> merged.indexOfFirst { it.videoId == stateNow.videoId }.takeIf { it >= 0 }
+                    ?: merged.indexOfFirst { it.videoId == initialId }.takeIf { it >= 0 }
+                    ?: idx
+            }
             stateNow.copy(
                 playlistId = playlist.id,
                 playlistName = playlist.name,
-                queue = hydrated,
-                queueIndex = idx
+                queue = merged,
+                queueIndex = resolvedIndex
             )
         }
     }
@@ -87,18 +96,20 @@ internal class PlayerQueueController(
                 localUri = item.uri
             )
         }
-        val currentId = uiState.value.videoId
+        val hydratedIds = hydrated.mapTo(HashSet()) { it.videoId }
         val activeLocalUri = activeLocalUriProvider()
-        val idx = hydrated.indexOfFirst {
-            it.videoId == currentId && (activeLocalUri == null || it.localUri == activeLocalUri)
-        }.takeIf { it >= 0 }
-            ?: hydrated.indexOfFirst { it.videoId == initialId }.takeIf { it >= 0 }
-            ?: 0
         uiState.update { stateNow ->
+            val preservedExtras = stateNow.queue.filterNot { it.videoId in hydratedIds }
+            val merged = hydrated + preservedExtras
+            val resolvedIndex = merged.indexOfFirst {
+                it.videoId == stateNow.videoId && (activeLocalUri == null || it.localUri == activeLocalUri)
+            }.takeIf { it >= 0 }
+                ?: merged.indexOfFirst { it.videoId == initialId }.takeIf { it >= 0 }
+                ?: 0
             stateNow.copy(
                 playlistName = stateNow.playlistName ?: "Offline Downloads",
-                queue = hydrated,
-                queueIndex = idx
+                queue = merged,
+                queueIndex = resolvedIndex
             )
         }
     }

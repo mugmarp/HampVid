@@ -194,23 +194,26 @@ class YouTubeRepository(
         region: String = InnerTubeConstants.defaultRegion(),
         forceRefresh: Boolean = false,
         feedMode: FeedMode = FeedMode.EXPLORE,
-        personalizationProfile: FeedPersonalizationProfile? = null
+        personalizationProfile: FeedPersonalizationProfile? = null,
+        refreshSeed: Int = 0
     ): List<LiveVideo> {
         val country = region.uppercase()
+        val safeSeed = refreshSeed.coerceAtLeast(0)
         val profile = personalizationProfile
         val hasPersonalization = profile != null && profile.hasSignals && feedMode != FeedMode.EXPLORE
         val cacheSig = if (profile != null && feedMode != FeedMode.EXPLORE) profile.cacheSignature else "none"
-        val key = "shorts_feed:$country:${feedMode.key}:$cacheSig"
+        val key = "shorts_feed:$country:${feedMode.key}:$cacheSig:$safeSeed"
         if (!forceRefresh) {
             cacheMutex.withLock {
                 discoveryCache[key]?.takeIf { it.expiresAt > System.currentTimeMillis() }?.let { return it.result.shorts }
             }
         }
+        val genericQueries = listOf("#shorts", "trending shorts", "viral shorts", "funny shorts", "music shorts")
         val query = if (hasPersonalization && profile != null) {
-            val topInterest = FeedPersonalizer.buildQueries(profile, feedMode, seed = 0, maxQueries = 1).firstOrNull()
-            if (!topInterest.isNullOrBlank()) "$topInterest #shorts" else "#shorts"
+            val interest = FeedPersonalizer.buildQueries(profile, feedMode, seed = safeSeed, maxQueries = 1).firstOrNull()
+            if (!interest.isNullOrBlank()) "$interest #shorts" else genericQueries[safeSeed % genericQueries.size]
         } else {
-            "#shorts"
+            genericQueries[safeSeed % genericQueries.size]
         }
         val primaryItems = withTimeoutOrNull(6000L) {
             BrowseExtractor.extractSearch(innerTube, query, country)

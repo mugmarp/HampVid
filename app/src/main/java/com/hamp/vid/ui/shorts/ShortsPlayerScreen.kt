@@ -56,6 +56,7 @@ import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -77,6 +78,9 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription as semanticsContentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -156,7 +160,7 @@ fun ShortsPlayerScreen(
         )
     }
 
-    LaunchedEffect(trackSelector, effectiveMaxHeight) {
+    LaunchedEffect(trackSelector, effectiveMaxHeight, dataSaverEnabled) {
         trackSelector.parameters = trackSelector.buildUponParameters()
             .setMaxVideoSize(Int.MAX_VALUE, effectiveMaxHeight)
             .setMaxAudioBitrate(if (dataSaverEnabled) 128_000 else 192_000)
@@ -199,16 +203,22 @@ fun ShortsPlayerScreen(
     var isUserScrubbing by remember { mutableStateOf(false) }
     var durationMs by remember { mutableLongStateOf(0L) }
     var showTapIndicator by remember { mutableStateOf(false) }
+    var pausedByUserOrLifecycle by remember { mutableStateOf(false) }
     var showLikeBurst by remember { mutableStateOf(false) }
     var videoAspectRatio by remember { mutableFloatStateOf(9f / 16f) }
+    var hasVideoSize by remember { mutableStateOf(false) }
 
     val activeVideo = state.shorts.getOrNull(state.activeIndex)
     val latestActiveVideo by rememberUpdatedState(activeVideo)
+    val latestShorts by rememberUpdatedState(state.shorts)
 
     DisposableEffect(exoPlayer, lifecycleOwner) {
         val listener = object : Player.Listener {
             override fun onIsPlayingChanged(playing: Boolean) {
                 isPlaying = playing
+                if (playing) {
+                    pausedByUserOrLifecycle = false
+                }
             }
 
             override fun onPlaybackStateChanged(playbackState: Int) {
@@ -223,6 +233,7 @@ fun ShortsPlayerScreen(
                     val ratio = (videoSize.width.toFloat() * videoSize.pixelWidthHeightRatio) / videoSize.height.toFloat()
                     if (ratio.isFinite() && ratio > 0f) {
                         videoAspectRatio = ratio
+                        hasVideoSize = true
                     }
                 }
             }
@@ -243,6 +254,7 @@ fun ShortsPlayerScreen(
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
                 Lifecycle.Event.ON_PAUSE, Lifecycle.Event.ON_STOP -> {
+                    pausedByUserOrLifecycle = true
                     exoPlayer.pause()
                 }
                 else -> Unit
@@ -266,11 +278,11 @@ fun ShortsPlayerScreen(
         pageCount = { state.shorts.size }
     )
 
-    LaunchedEffect(pagerState, state.shorts.size) {
+    LaunchedEffect(pagerState) {
         snapshotFlow { pagerState.settledPage }
             .distinctUntilChanged()
             .collect { page ->
-                if (page in state.shorts.indices) {
+                if (page in latestShorts.indices) {
                     viewModel.onPageSelected(page)
                 }
             }
@@ -287,6 +299,8 @@ fun ShortsPlayerScreen(
             progressFraction = 0f
             durationMs = 0L
             videoAspectRatio = 9f / 16f
+            hasVideoSize = false
+            pausedByUserOrLifecycle = false
             isBuffering = activeMediaState is ShortMediaState.Loading || activeMediaState == null
             return@LaunchedEffect
         }
@@ -298,6 +312,8 @@ fun ShortsPlayerScreen(
         progressFraction = 0f
         durationMs = 0L
         videoAspectRatio = 9f / 16f
+        hasVideoSize = false
+        pausedByUserOrLifecycle = false
         isBuffering = true
 
         val hostState = PlaybackHostState(
@@ -342,16 +358,16 @@ fun ShortsPlayerScreen(
         }
     }
 
-    // Buffering watchdog so a stuck stream falls back or surfaces Retry instead of spinning forever
-    LaunchedEffect(activeVideo?.id, activeMediaState, renderedFirstFrameForId, isBuffering) {
+    // Buffering watchdog covers both initial-frame stalls and mid-stream freezes.
+    LaunchedEffect(activeVideo?.id, activeMediaState, isBuffering, pausedByUserOrLifecycle) {
         val video = activeVideo ?: return@LaunchedEffect
         if (activeMediaState is ShortMediaState.Ready &&
-            renderedFirstFrameForId != video.id &&
-            isBuffering
+            isBuffering &&
+            !pausedByUserOrLifecycle
         ) {
             delay(12_000L)
             if (latestActiveVideo?.id == video.id &&
-                renderedFirstFrameForId != video.id &&
+                !pausedByUserOrLifecycle &&
                 exoPlayer.playbackState == Player.STATE_BUFFERING
             ) {
                 viewModel.onPlaybackError(video.id, "Stream took too long to buffer. Tap Retry.")
@@ -425,8 +441,8 @@ fun ShortsPlayerScreen(
                 val isDisliked = short.id in dislikedIds
                 val isSaved = short.id in savedIds
                 val displayTitle = remember(short.title) { ShortsPlayerViewModel.cleanDisplayTitle(short.title) }
-                // Use Fit when a Short is wider than ~2:3 portrait so burned-in text is never cropped off-screen.
-                val useZoom = isCurrentPage && videoAspectRatio in 0.42f..0.68f
+                // Wait for real video dimensions before zooming so square/landscape Shorts never flash cropped.
+                val useZoom = isCurrentPage && hasVideoSize && videoAspectRatio in 0.42f..0.68f
 
                 Box(
                     modifier = Modifier
@@ -437,9 +453,11 @@ fun ShortsPlayerScreen(
                                 onTap = {
                                     if (isCurrentPage) {
                                         if (exoPlayer.isPlaying) {
+                                            pausedByUserOrLifecycle = true
                                             exoPlayer.pause()
                                             isPlaying = false
                                         } else {
+                                            pausedByUserOrLifecycle = false
                                             exoPlayer.play()
                                             isPlaying = true
                                         }
@@ -527,7 +545,7 @@ fun ShortsPlayerScreen(
                     )
 
                     if (isCurrentPage && (pageMedia is ShortMediaState.Loading ||
-                            (pageMedia is ShortMediaState.Ready && isBuffering && renderedFirstFrameForId != short.id))
+                            (pageMedia is ShortMediaState.Ready && isBuffering && !pausedByUserOrLifecycle))
                     ) {
                         Surface(
                             color = HampVidColors.Background.copy(alpha = 0.52f),
@@ -584,8 +602,13 @@ fun ShortsPlayerScreen(
                         }
                     }
 
+                    val showPersistentPaused = isCurrentPage &&
+                        !isPlaying &&
+                        pausedByUserOrLifecycle &&
+                        pageMedia is ShortMediaState.Ready &&
+                        renderedFirstFrameForId == short.id
                     AnimatedVisibility(
-                        visible = isCurrentPage && showTapIndicator && !showLikeBurst,
+                        visible = (isCurrentPage && showTapIndicator || showPersistentPaused) && !showLikeBurst,
                         enter = fadeIn(tween(120)),
                         exit = fadeOut(tween(180)),
                         modifier = Modifier.align(Alignment.Center)
@@ -598,8 +621,8 @@ fun ShortsPlayerScreen(
                             contentAlignment = Alignment.Center
                         ) {
                             Icon(
-                                imageVector = if (isPlaying) Icons.Filled.PlayArrow else Icons.Filled.Pause,
-                                contentDescription = if (isPlaying) "Playing" else "Paused",
+                                imageVector = if (showPersistentPaused || isPlaying) Icons.Filled.PlayArrow else Icons.Filled.Pause,
+                                contentDescription = if (showPersistentPaused) "Paused, tap to play" else if (isPlaying) "Playing" else "Paused",
                                 tint = HampVidColors.PlayerOverlayForeground,
                                 modifier = Modifier.size(34.dp)
                             )
@@ -758,6 +781,7 @@ fun ShortsPlayerScreen(
                                 .navigationBarsPadding()
                                 .fillMaxWidth()
                                 .padding(horizontal = 8.dp)
+                                .minimumInteractiveComponentSize()
                                 .height(26.dp)
                                 .testTag("shorts_seek_slider")
                         )
@@ -843,7 +867,10 @@ private fun ShortActionRailButton(
         horizontalAlignment = Alignment.CenterHorizontally,
         modifier = Modifier
             .clip(RoundedCornerShape(12.dp))
-            .clickable(onClick = onClick)
+            .semantics(mergeDescendants = true) {
+                semanticsContentDescription = contentDescription
+            }
+            .clickable(role = Role.Button, onClick = onClick)
             .padding(horizontal = 4.dp, vertical = 2.dp)
             .testTag(testTag)
     ) {
@@ -856,7 +883,7 @@ private fun ShortActionRailButton(
         ) {
             Icon(
                 imageVector = icon,
-                contentDescription = contentDescription,
+                contentDescription = null,
                 tint = tint,
                 modifier = Modifier.size(23.dp)
             )
