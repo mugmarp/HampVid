@@ -15,10 +15,16 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.DownloadDone
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.outlined.BrokenImage
 import androidx.compose.material.icons.outlined.Download
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -70,31 +76,38 @@ private val loadedAvatarUrls: MutableSet<String> = java.util.Collections.synchro
 fun VideoCard(
     video: LiveVideo,
     progress: Float? = null,
+    isDownloaded: Boolean = false,
     onClick: () -> Unit,
     onSaveOffline: (() -> Unit)? = null,
     onMoreClick: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
-    roundedThumbnail: Boolean = false
+    roundedThumbnail: Boolean = false,
+    horizontalInset: Dp = 0.dp
 ) {
     val channelInitials = video.channel.trim().take(2).uppercase().ifEmpty { "YT" }
     val avatarFallbackBg = remember(video.channel) { mutedAvatarColor(video.channel) }
-    val statsText = listOfNotNull(
-        MediaSelection.formatViewCount(video.views),
-        video.publishedAt.takeIf { it.isNotBlank() }
-    ).joinToString(" · ").ifEmpty { "YouTube video" }
+    val isCompleted = progress != null && progress >= 0.90f
+    val metadataLine = remember(video.channel, video.views, video.publishedAt) {
+        listOfNotNull(
+            video.channel.takeIf { it.isNotBlank() },
+            MediaSelection.formatViewCount(video.views),
+            video.publishedAt.takeIf { it.isNotBlank() }
+        ).joinToString(" · ")
+    }
 
     Column(
         modifier = modifier
             .fillMaxWidth()
             .clickable(role = Role.Button, onClick = onClick)
-            .padding(bottom = 24.dp)
+            .padding(bottom = 18.dp)
             .testTag("video_card_${video.id}")
     ) {
         Box(
             modifier = Modifier
                 .fillMaxWidth()
+                .padding(horizontal = horizontalInset)
                 .aspectRatio(16f / 9f)
-                .then(if (roundedThumbnail) Modifier.clip(MaterialTheme.shapes.medium) else Modifier)
+                .then(if (roundedThumbnail) Modifier.clip(RoundedCornerShape(14.dp)) else Modifier)
                 .background(
                     if (video.isShort) MaterialTheme.colorScheme.surfaceVariant else MaterialTheme.colorScheme.surface
                 )
@@ -116,11 +129,40 @@ fun VideoCard(
                 }
             }
 
+            if (isDownloaded || isCompleted) {
+                Surface(
+                    color = HampVidColors.PlayerBadgeScrim,
+                    shape = RoundedCornerShape(6.dp),
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .padding(8.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(3.dp)
+                    ) {
+                        Icon(
+                            imageVector = if (isDownloaded) Icons.Filled.DownloadDone else Icons.Filled.CheckCircle,
+                            contentDescription = if (isDownloaded) "Downloaded" else "Watched",
+                            tint = if (isDownloaded) HampVidSemantic.colors.success else HampVidColors.PlayerOverlayForeground,
+                            modifier = Modifier.size(12.dp)
+                        )
+                        Text(
+                            text = if (isDownloaded) "Offline" else "Watched",
+                            color = HampVidColors.PlayerOverlayForeground,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                }
+            }
+
             val badgeLabel = if (video.isShort) "SHORT" else video.duration?.takeIf { it.isNotBlank() }
             if (badgeLabel != null) {
                 Surface(
                     color = HampVidColors.PlayerBadgeScrim,
-                    shape = RoundedCornerShape(4.dp),
+                    shape = RoundedCornerShape(6.dp),
                     modifier = Modifier
                         .align(Alignment.BottomEnd)
                         .padding(8.dp)
@@ -128,7 +170,7 @@ fun VideoCard(
                     Text(
                         text = badgeLabel,
                         color = HampVidColors.PlayerOverlayForeground,
-                        style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
+                        style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
                         fontWeight = FontWeight.SemiBold,
                         modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
                     )
@@ -212,22 +254,16 @@ fun VideoCard(
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
-                Spacer(modifier = Modifier.height(3.dp))
-                Text(
-                    text = video.channel,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    style = MaterialTheme.typography.bodySmall,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Spacer(modifier = Modifier.height(1.dp))
-                Text(
-                    text = statsText,
-                    color = HampVidSemantic.colors.foregroundMuted,
-                    style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
+                if (metadataLine.isNotEmpty()) {
+                    Spacer(modifier = Modifier.height(3.dp))
+                    Text(
+                        text = metadataLine,
+                        color = HampVidSemantic.colors.foregroundMuted,
+                        style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
             }
 
             if (onMoreClick != null) {
@@ -266,28 +302,40 @@ fun HampVidCategoryChip(
     onClick: () -> Unit,
     testTag: String
 ) {
-    val bg = if (selected) MaterialTheme.colorScheme.onBackground else MaterialTheme.colorScheme.surfaceVariant
-    val textColor = if (selected) MaterialTheme.colorScheme.background else MaterialTheme.colorScheme.onSurfaceVariant
+    val bg by animateColorAsState(
+        targetValue = if (selected) MaterialTheme.colorScheme.onBackground else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.72f),
+        animationSpec = tween(180),
+        label = "chip_bg"
+    )
+    val textColor by animateColorAsState(
+        targetValue = if (selected) MaterialTheme.colorScheme.background else MaterialTheme.colorScheme.onSurfaceVariant,
+        animationSpec = tween(180),
+        label = "chip_text"
+    )
+    val borderColor by animateColorAsState(
+        targetValue = if (selected) Color.Transparent else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f),
+        animationSpec = tween(180),
+        label = "chip_border"
+    )
 
     Box(
         modifier = Modifier
             .minimumInteractiveComponentSize()
-            .clip(RoundedCornerShape(10.dp))
+            .clip(RoundedCornerShape(50))
             .clickable(role = Role.Tab, onClick = onClick)
             .testTag(testTag),
         contentAlignment = Alignment.Center
     ) {
-        Box(
-            modifier = Modifier
-                .clip(RoundedCornerShape(10.dp))
-                .background(bg)
-                .padding(horizontal = 14.dp, vertical = 8.dp),
-            contentAlignment = Alignment.Center
+        Surface(
+            color = bg,
+            shape = RoundedCornerShape(50),
+            border = BorderStroke(0.75.dp, borderColor)
         ) {
             Text(
                 text = label,
                 color = textColor,
-                style = MaterialTheme.typography.labelLarge
+                style = MaterialTheme.typography.labelLarge,
+                modifier = Modifier.padding(horizontal = 15.dp, vertical = 8.dp)
             )
         }
     }
@@ -296,95 +344,48 @@ fun HampVidCategoryChip(
 val HampVidBarCornerRadius: Dp = 24.dp
 
 /**
- * Top screen bar surface with rounded bottom corners and a curved bottom-edge
- * hairline stroke (no stray line along the top status-bar edge).
+ * Top screen bar surface with a clean translucent ground and subtle bottom hairline
+ * so media breathes edge-to-edge without heavy boxed borders.
  */
 @Composable
 fun HampVidTopBarSurface(
     modifier: Modifier = Modifier,
     cornerRadius: Dp = HampVidBarCornerRadius,
-    containerColor: Color = MaterialTheme.colorScheme.surface,
-    borderColor: Color = MaterialTheme.colorScheme.outline.copy(alpha = 0.6f),
+    containerColor: Color = MaterialTheme.colorScheme.background.copy(alpha = 0.94f),
+    borderColor: Color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f),
     content: @Composable () -> Unit
 ) {
-    val shape = remember(cornerRadius) {
-        RoundedCornerShape(bottomStart = cornerRadius, bottomEnd = cornerRadius)
-    }
     Surface(
         color = containerColor,
-        shape = shape,
-        tonalElevation = 2.dp,
-        modifier = modifier
-            .fillMaxWidth()
-            .drawWithContent {
-                drawContent()
-                val r = cornerRadius.toPx().coerceAtMost(minOf(size.width / 2f, size.height))
-                val strokeWidth = 1.dp.toPx()
-                val inset = strokeWidth / 2f
-                val path = Path().apply {
-                    arcTo(
-                        rect = Rect(inset, size.height - 2f * r + inset, 2f * r - inset, size.height - inset),
-                        startAngleDegrees = 180f,
-                        sweepAngleDegrees = -90f,
-                        forceMoveTo = true
-                    )
-                    lineTo(size.width - r, size.height - inset)
-                    arcTo(
-                        rect = Rect(size.width - 2f * r + inset, size.height - 2f * r + inset, size.width - inset, size.height - inset),
-                        startAngleDegrees = 90f,
-                        sweepAngleDegrees = -90f,
-                        forceMoveTo = false
-                    )
-                }
-                drawPath(path = path, color = borderColor, style = Stroke(width = strokeWidth))
-            },
-        content = content
-    )
+        tonalElevation = 0.dp,
+        modifier = modifier.fillMaxWidth()
+    ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            content()
+            HorizontalDivider(color = borderColor, thickness = 0.5.dp)
+        }
+    }
 }
 
 /**
- * Bottom navigation bar surface with rounded top corners and a curved top-edge
- * hairline stroke (no stray seam along the bottom or vertical screen edges).
+ * Bottom navigation bar surface with a crisp translucent ground and subtle top hairline.
  */
 @Composable
 fun HampVidBottomBarSurface(
     modifier: Modifier = Modifier,
     cornerRadius: Dp = HampVidBarCornerRadius,
-    containerColor: Color = MaterialTheme.colorScheme.surface,
-    borderColor: Color = MaterialTheme.colorScheme.outline.copy(alpha = 0.6f),
+    containerColor: Color = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f),
+    borderColor: Color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.75f),
     content: @Composable () -> Unit
 ) {
-    val shape = remember(cornerRadius) {
-        RoundedCornerShape(topStart = cornerRadius, topEnd = cornerRadius)
-    }
     Surface(
         color = containerColor,
-        shape = shape,
         tonalElevation = 2.dp,
-        modifier = modifier
-            .fillMaxWidth()
-            .drawWithContent {
-                drawContent()
-                val r = cornerRadius.toPx().coerceAtMost(minOf(size.width / 2f, size.height))
-                val strokeWidth = 1.dp.toPx()
-                val inset = strokeWidth / 2f
-                val path = Path().apply {
-                    arcTo(
-                        rect = Rect(inset, inset, 2f * r - inset, 2f * r - inset),
-                        startAngleDegrees = 180f,
-                        sweepAngleDegrees = 90f,
-                        forceMoveTo = true
-                    )
-                    lineTo(size.width - r, inset)
-                    arcTo(
-                        rect = Rect(size.width - 2f * r + inset, inset, size.width - inset, 2f * r - inset),
-                        startAngleDegrees = 270f,
-                        sweepAngleDegrees = 90f,
-                        forceMoveTo = false
-                    )
-                }
-                drawPath(path = path, color = borderColor, style = Stroke(width = strokeWidth))
-            },
-        content = content
-    )
+        modifier = modifier.fillMaxWidth()
+    ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            HorizontalDivider(color = borderColor, thickness = 0.5.dp)
+            content()
+        }
+    }
 }

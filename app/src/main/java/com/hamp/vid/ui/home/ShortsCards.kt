@@ -5,6 +5,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
@@ -13,6 +14,10 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
@@ -110,6 +115,7 @@ internal fun ShortCard(
     video: LiveVideo,
     onClick: () -> Unit,
     onMoreClick: (() -> Unit)? = null,
+    showShortBadge: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     val viewsLabel = MediaSelection.formatViewCount(video.views)
@@ -163,15 +169,14 @@ internal fun ShortCard(
             IconButton(
                 onClick = onMoreClick,
                 modifier = Modifier
-                    .align(Alignment.TopStart)
-                    .padding(2.dp)
+                    .align(Alignment.TopEnd)
                     .testTag("short_card_more_${video.id}")
             ) {
                 Box(
                     modifier = Modifier
                         .size(28.dp)
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(HampVidColors.PlayerBadgeScrim.copy(alpha = 0.72f)),
+                        .clip(CircleShape)
+                        .background(HampVidColors.PlayerBadgeScrim.copy(alpha = 0.62f)),
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(
@@ -184,30 +189,32 @@ internal fun ShortCard(
             }
         }
 
-        Surface(
-            color = HampVidColors.PlayerBadgeScrim,
-            shape = RoundedCornerShape(6.dp),
-            modifier = Modifier
-                .align(Alignment.TopEnd)
-                .padding(8.dp)
-        ) {
-            Row(
-                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(2.dp)
+        if (showShortBadge) {
+            Surface(
+                color = HampVidColors.PlayerBadgeScrim,
+                shape = RoundedCornerShape(6.dp),
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .padding(8.dp)
             ) {
-                Icon(
-                    imageVector = Icons.Filled.PlayArrow,
-                    contentDescription = null,
-                    tint = HampVidColors.PlayerOverlayForeground,
-                    modifier = Modifier.size(12.dp)
-                )
-                Text(
-                    text = "SHORT",
-                    color = HampVidColors.PlayerOverlayForeground,
-                    style = MaterialTheme.typography.labelSmall,
-                    fontWeight = FontWeight.Bold
-                )
+                Row(
+                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.PlayArrow,
+                        contentDescription = null,
+                        tint = HampVidColors.PlayerOverlayForeground,
+                        modifier = Modifier.size(12.dp)
+                    )
+                    Text(
+                        text = "SHORT",
+                        color = HampVidColors.PlayerOverlayForeground,
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
             }
         }
 
@@ -240,6 +247,32 @@ internal fun ShortCard(
 }
 
 @Composable
+internal fun ShortsPeekRow(
+    shorts: List<LiveVideo>,
+    onOpenShort: (index: Int) -> Unit,
+    onMoreShort: ((LiveVideo) -> Unit)? = null,
+    modifier: Modifier = Modifier
+) {
+    LazyRow(
+        modifier = modifier
+            .fillMaxWidth()
+            .testTag("home_shorts_peek_row"),
+        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 4.dp),
+        horizontalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        itemsIndexed(shorts, key = { _, item -> item.id }) { index, shortVideo ->
+            ShortCard(
+                video = shortVideo,
+                onClick = { onOpenShort(index) },
+                onMoreClick = onMoreShort?.let { handler -> { handler(shortVideo) } },
+                showShortBadge = false,
+                modifier = Modifier.width(154.dp)
+            )
+        }
+    }
+}
+
+@Composable
 internal fun ShortsGridRow(
     shortsRow: List<Pair<Int, LiveVideo>>,
     columnCount: Int,
@@ -258,6 +291,7 @@ internal fun ShortsGridRow(
                 video = shortVideo,
                 onClick = { onOpenShort(index) },
                 onMoreClick = onMoreShort?.let { handler -> { handler(shortVideo) } },
+                showShortBadge = false,
                 modifier = Modifier.weight(1f)
             )
         }

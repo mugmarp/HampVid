@@ -6,6 +6,7 @@ import com.hamp.vid.data.SubscriptionBadgeTracker
 import com.hamp.vid.data.YouTubeRepository
 import com.hamp.vid.data.db.HistoryEntity
 import com.hamp.vid.data.db.LibraryRepository
+import com.hamp.vid.data.download.DownloadRepository
 import com.hamp.vid.data.AppErrorMapper
 import com.hamp.vid.data.FeedMode
 import com.hamp.vid.data.InMemoryPlaybackPreferences
@@ -24,6 +25,8 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -48,13 +51,20 @@ class HomeViewModel(
     private val libraryRepository: LibraryRepository,
     private val subscriptionBadgeTracker: SubscriptionBadgeTracker? = null,
     private val shortsMetadataStore: com.hamp.vid.data.ShortsMetadataStore? = null,
-    private val playbackPreferences: PlaybackPreferences = InMemoryPlaybackPreferences()
+    private val playbackPreferences: PlaybackPreferences = InMemoryPlaybackPreferences(),
+    private val downloadRepository: DownloadRepository? = null
 ) : ViewModel() {
 
     val categories = listOf("All", "Shorts", "Music", "Gaming", "Technology", "Science", "Sports", "News")
 
     val history: StateFlow<List<HistoryEntity>> = libraryRepository.history
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val downloadedVideoIds: StateFlow<Set<String>> = (downloadRepository?.downloads
+        ?.map { items ->
+            items.filter { it.status == "completed" }.mapTo(HashSet()) { it.videoId }
+        } ?: flowOf(emptySet<String>()))
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptySet())
 
     val feedMode: StateFlow<FeedMode> = playbackPreferences.feedMode
 
@@ -103,6 +113,11 @@ class HomeViewModel(
 
     fun clearRefreshError() {
         _uiState.update { it.copy(refreshError = null, refreshErrorDetail = null) }
+    }
+
+    fun setFeedMode(mode: FeedMode) {
+        if (playbackPreferences.feedMode.value == mode) return
+        playbackPreferences.setFeedMode(mode)
     }
 
     private suspend fun buildCurrentProfile(): FeedPersonalizationProfile {

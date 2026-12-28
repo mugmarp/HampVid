@@ -13,20 +13,19 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.CloudOff
+import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.VideocamOff
 import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -45,16 +44,21 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.hamp.vid.R
+import com.hamp.vid.data.AppErrorMapper
+import com.hamp.vid.domain.ErrorContext
 import com.hamp.vid.domain.LiveVideo
+import com.hamp.vid.ui.components.ErrorDetailsSheetHost
+import com.hamp.vid.ui.components.FriendlyErrorCard
 import com.hamp.vid.ui.components.HampVidCategoryChip
+import com.hamp.vid.ui.components.HampVidTopBarSurface
 import com.hamp.vid.ui.components.VideoCard
+import com.hamp.vid.ui.components.rememberErrorSnackbarController
 import com.hamp.vid.ui.theme.HampVidSemantic
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -68,18 +72,30 @@ fun HomeScreen(
     onSaveOfflineVideo: ((LiveVideo) -> Unit)? = null,
     onMoreVideo: ((LiveVideo) -> Unit)? = null,
     onOpenSearch: () -> Unit,
+    externalSnackbarHostState: SnackbarHostState? = null,
     reselectToken: Long = 0L,
     modifier: Modifier = Modifier
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val history by viewModel.history.collectAsStateWithLifecycle()
+    val downloadedIds by viewModel.downloadedVideoIds.collectAsStateWithLifecycle()
     val progressById = remember(history) { history.associate { it.videoId to it.progress } }
+    val continueWatchingItems = remember(history) {
+        history
+            .filter { it.progress in 0.05f..0.89f && it.videoId.isNotBlank() }
+            .distinctBy { it.videoId }
+            .take(8)
+    }
+
     val displayVideos = state.videos
     val displayShorts = state.shorts
     val isShortsCategory = state.selectedCategory == "Shorts"
+    val showFeedModePill = state.selectedCategory == "All" || isShortsCategory
     val pullToRefreshState = rememberPullToRefreshState()
     val listState = rememberLazyListState()
-    val snackbarHostState = remember { SnackbarHostState() }
+    val localSnackbarHostState = remember { SnackbarHostState() }
+    val activeSnackbarHostState = externalSnackbarHostState ?: localSnackbarHostState
+    var showFeedModeSheet by remember { mutableStateOf(false) }
     var wasRefreshing by remember { mutableStateOf(false) }
     var lastScrolledCategory by rememberSaveable { mutableStateOf(state.selectedCategory) }
 
@@ -100,154 +116,169 @@ fun HomeScreen(
         }
         wasRefreshing = state.isRefreshing
     }
-    val errorSnackbarController = com.hamp.vid.ui.components.rememberErrorSnackbarController(snackbarHostState)
+
+    val errorSnackbarController = rememberErrorSnackbarController(activeSnackbarHostState)
     LaunchedEffect(state.refreshError, state.refreshErrorDetail) {
         val detail = state.refreshErrorDetail
         val msg = state.refreshError
         if (detail != null || msg != null) {
-            val mapped = detail ?: com.hamp.vid.data.AppErrorMapper.fromMessage(
+            val mapped = detail ?: AppErrorMapper.fromMessage(
                 rawMessage = msg,
-                context = com.hamp.vid.domain.ErrorContext.HOME_FEED
+                context = ErrorContext.HOME_FEED
             )
             viewModel.clearRefreshError()
             errorSnackbarController.show(mapped)
         }
     }
-    com.hamp.vid.ui.components.ErrorDetailsSheetHost(errorSnackbarController)
-
-    var topBarHeightPx by remember { mutableStateOf(0) }
-    val density = androidx.compose.ui.platform.LocalDensity.current
-    val topBarHeightDp = with(density) { topBarHeightPx.toDp() }
+    ErrorDetailsSheetHost(errorSnackbarController)
 
     Box(
         modifier = modifier
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background)
     ) {
-        PullToRefreshBox(
-            isRefreshing = state.isRefreshing,
-            onRefresh = { viewModel.refresh() },
-            state = pullToRefreshState,
-            indicator = {
-                PullToRefreshDefaults.Indicator(
-                    state = pullToRefreshState,
-                    isRefreshing = state.isRefreshing,
-                    containerColor = MaterialTheme.colorScheme.surfaceVariant,
-                    color = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier
-                        .align(Alignment.TopCenter)
-                        .padding(top = topBarHeightDp)
-                )
-            },
-            modifier = Modifier
-                .fillMaxSize()
-                .testTag("home_pull_to_refresh")
-        ) {
-            BoxWithConstraints(
-                modifier = Modifier.fillMaxSize(),
-                contentAlignment = Alignment.TopCenter
+        Column(modifier = Modifier.fillMaxSize()) {
+            // Pinned top header with brand mark, interactive feed-mode pill, and search.
+            HampVidTopBarSurface(
+                borderColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f)
             ) {
-                val columnCount = when {
-                    maxWidth >= 1200.dp -> 3
-                    maxWidth >= 840.dp -> 2
-                    else -> 1
-                }
-                val shortsColumnCount = when {
-                    maxWidth >= 1200.dp -> 4
-                    maxWidth >= 840.dp -> 3
-                    else -> 2
-                }
-                val videoRows = remember(displayVideos, columnCount) {
-                    if (columnCount > 1) displayVideos.chunked(columnCount) else emptyList()
-                }
-                val shelfShorts = remember(displayShorts, shortsColumnCount) {
-                    displayShorts.take(shortsColumnCount * 2).mapIndexed { idx, v -> idx to v }
-                }
-                val shelfShortRows = remember(shelfShorts, shortsColumnCount) {
-                    shelfShorts.chunked(shortsColumnCount)
-                }
-                val allShortRows = remember(displayShorts, shortsColumnCount) {
-                    displayShorts.mapIndexed { idx, v -> idx to v }.chunked(shortsColumnCount)
-                }
-
-                LazyColumn(
-                    state = listState,
+                Column(
                     modifier = Modifier
-                        .fillMaxSize()
-                        .widthIn(max = if (columnCount > 1) 1280.dp else 720.dp),
-                    contentPadding = PaddingValues(top = topBarHeightDp, bottom = 24.dp)
+                        .fillMaxWidth()
+                        .statusBarsPadding()
                 ) {
-                        item(key = "category_chips") {
-                            LazyRow(
-                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
-                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 14.dp, end = 4.dp, top = 6.dp, bottom = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.testTag("home_logo")
+                        ) {
+                            HampBrandMark(size = 26)
+                            Text(
+                                text = stringResource(R.string.app_name),
+                                style = MaterialTheme.typography.headlineSmall,
+                                color = MaterialTheme.colorScheme.onBackground
+                            )
+                        }
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            if (showFeedModePill) {
+                                FeedModePill(
+                                    feedMode = state.feedMode,
+                                    isPersonalized = state.isPersonalized,
+                                    onClick = { showFeedModeSheet = true }
+                                )
+                            }
+                            IconButton(
+                                onClick = onOpenSearch,
+                                modifier = Modifier.testTag("home_search_button")
                             ) {
-                                items(viewModel.categories, key = { it }) { category ->
-                                    HampVidCategoryChip(
-                                        label = category,
-                                        selected = state.selectedCategory == category,
-                                        onClick = { viewModel.selectCategory(category) },
-                                        testTag = "home_category_${category.lowercase()}"
-                                    )
-                                }
+                                Icon(
+                                    imageVector = Icons.Outlined.Search,
+                                    contentDescription = stringResource(R.string.cd_search_videos),
+                                    tint = MaterialTheme.colorScheme.onBackground
+                                )
                             }
                         }
+                    }
 
-                        if (state.selectedCategory == "All" && !state.isLoading && state.error == null) {
-                            item(key = "discovery_mix_banner") {
-                                val bannerText = when {
-                                    state.isPersonalized && state.feedMode == com.hamp.vid.data.FeedMode.FOR_YOU ->
-                                        "For You · Based on your watching, likes & subscriptions"
-                                    state.isPersonalized && state.feedMode == com.hamp.vid.data.FeedMode.BALANCED ->
-                                        "Balanced · Your interests mixed with fresh topics"
-                                    state.feedMode == com.hamp.vid.data.FeedMode.EXPLORE ->
-                                        "Explore · Broad discovery mix"
-                                    state.isDiscoveryMix -> stringResource(R.string.home_discovery_banner)
-                                    else -> null
-                                }
-                                if (bannerText != null) {
-                                    Text(
-                                        text = bannerText,
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .padding(horizontal = 14.dp, vertical = 4.dp)
-                                            .testTag("home_feed_mode_banner")
-                                    )
-                                }
-                            }
+                    // Sticky pill category rail stays accessible while scrolling.
+                    LazyRow(
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        items(viewModel.categories, key = { it }) { category ->
+                            HampVidCategoryChip(
+                                label = category,
+                                selected = state.selectedCategory == category,
+                                onClick = { viewModel.selectCategory(category) },
+                                testTag = "home_category_${category.lowercase()}"
+                            )
                         }
+                    }
+                }
+            }
 
+            PullToRefreshBox(
+                isRefreshing = state.isRefreshing,
+                onRefresh = { viewModel.refresh() },
+                state = pullToRefreshState,
+                indicator = {
+                    PullToRefreshDefaults.Indicator(
+                        state = pullToRefreshState,
+                        isRefreshing = state.isRefreshing,
+                        containerColor = MaterialTheme.colorScheme.surfaceVariant,
+                        color = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.align(Alignment.TopCenter)
+                    )
+                },
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .testTag("home_pull_to_refresh")
+            ) {
+                BoxWithConstraints(
+                    modifier = Modifier.fillMaxSize(),
+                    contentAlignment = Alignment.TopCenter
+                ) {
+                    val columnCount = when {
+                        maxWidth >= 1200.dp -> 3
+                        maxWidth >= 840.dp -> 2
+                        else -> 1
+                    }
+                    val shortsColumnCount = when {
+                        maxWidth >= 1200.dp -> 4
+                        maxWidth >= 840.dp -> 3
+                        else -> 2
+                    }
+                    val isAllCategory = state.selectedCategory == "All"
+                    val heroVideo = if (isAllCategory && columnCount == 1) displayVideos.firstOrNull() else null
+                    val feedVideos = if (heroVideo != null) displayVideos.drop(1) else displayVideos
+                    val videoRows = remember(feedVideos, columnCount) {
+                        if (columnCount > 1) feedVideos.chunked(columnCount) else emptyList()
+                    }
+                    val shelfShorts = remember(displayShorts, shortsColumnCount) {
+                        displayShorts.take(shortsColumnCount * 2).mapIndexed { idx, v -> idx to v }
+                    }
+                    val shelfShortRows = remember(shelfShorts, shortsColumnCount) {
+                        shelfShorts.chunked(shortsColumnCount)
+                    }
+                    val allShortRows = remember(displayShorts, shortsColumnCount) {
+                        displayShorts.mapIndexed { idx, v -> idx to v }.chunked(shortsColumnCount)
+                    }
+
+                    LazyColumn(
+                        state = listState,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .widthIn(max = if (columnCount > 1) 1280.dp else 720.dp),
+                        contentPadding = PaddingValues(top = 8.dp, bottom = 28.dp)
+                    ) {
                         when {
                             state.isLoading -> {
-                                item(key = "loading_state") {
-                                    Column(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .padding(horizontal = 28.dp, vertical = 48.dp),
-                                        horizontalAlignment = Alignment.CenterHorizontally,
-                                        verticalArrangement = Arrangement.spacedBy(10.dp)
-                                    ) {
-                                        CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
-                                        Text(
-                                            text = stringResource(R.string.home_loading_videos),
-                                            style = MaterialTheme.typography.bodyMedium,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
-                                    }
+                                item(key = "loading_skeleton") {
+                                    HomeFeedSkeleton(isShortsTab = isShortsCategory)
                                 }
                             }
 
                             state.error != null || state.errorDetail != null -> {
                                 item(key = "error_state") {
                                     val mappedError = remember(state.error, state.errorDetail) {
-                                        state.errorDetail ?: com.hamp.vid.data.AppErrorMapper.fromMessage(
+                                        state.errorDetail ?: AppErrorMapper.fromMessage(
                                             rawMessage = state.error,
-                                            context = com.hamp.vid.domain.ErrorContext.HOME_FEED
+                                            context = ErrorContext.HOME_FEED
                                         )
                                     }
-                                    com.hamp.vid.ui.components.FriendlyErrorCard(
+                                    FriendlyErrorCard(
                                         error = mappedError,
                                         onRetry = { viewModel.retry() },
                                         testTagPrefix = "home_error",
@@ -261,15 +292,15 @@ fun HomeScreen(
                                     Column(
                                         modifier = Modifier
                                             .fillMaxWidth()
-                                            .padding(horizontal = 28.dp, vertical = 44.dp),
+                                            .padding(horizontal = 28.dp, vertical = 48.dp),
                                         horizontalAlignment = Alignment.CenterHorizontally,
-                                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                                        verticalArrangement = Arrangement.spacedBy(10.dp)
                                     ) {
                                         Icon(
                                             imageVector = Icons.Outlined.VideocamOff,
                                             contentDescription = null,
                                             tint = HampVidSemantic.colors.foregroundMuted,
-                                            modifier = Modifier.size(36.dp)
+                                            modifier = Modifier.size(40.dp)
                                         )
                                         Text(
                                             text = "No Shorts right now",
@@ -277,19 +308,28 @@ fun HomeScreen(
                                             color = MaterialTheme.colorScheme.onBackground
                                         )
                                         Text(
-                                            text = "Pull to refresh to check for new short videos.",
+                                            text = "Try refreshing or switch feed mode to explore more clips.",
                                             style = MaterialTheme.typography.bodyMedium,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                                             textAlign = TextAlign.Center
                                         )
+                                        Button(
+                                            onClick = { viewModel.refresh() },
+                                            modifier = Modifier.testTag("home_shorts_retry_button")
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Outlined.Refresh,
+                                                contentDescription = null,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                            Spacer(modifier = Modifier.width(6.dp))
+                                            Text("Refresh")
+                                        }
                                     }
                                 }
                             }
 
                             isShortsCategory -> {
-                                item(key = "shorts_tab_header") {
-                                    ShortsSectionHeader(title = "Shorts")
-                                }
                                 items(
                                     items = allShortRows,
                                     key = { row -> "shorts_all_" + row.joinToString("_") { it.second.id } }
@@ -308,15 +348,15 @@ fun HomeScreen(
                                     Column(
                                         modifier = Modifier
                                             .fillMaxWidth()
-                                            .padding(horizontal = 28.dp, vertical = 44.dp),
+                                            .padding(horizontal = 28.dp, vertical = 48.dp),
                                         horizontalAlignment = Alignment.CenterHorizontally,
-                                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                                        verticalArrangement = Arrangement.spacedBy(10.dp)
                                     ) {
                                         Icon(
                                             imageVector = Icons.Outlined.VideocamOff,
                                             contentDescription = null,
                                             tint = HampVidSemantic.colors.foregroundMuted,
-                                            modifier = Modifier.size(36.dp)
+                                            modifier = Modifier.size(40.dp)
                                         )
                                         Text(
                                             text = stringResource(R.string.home_empty_title),
@@ -329,24 +369,46 @@ fun HomeScreen(
                                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                                             textAlign = TextAlign.Center
                                         )
+                                        Button(
+                                            onClick = { viewModel.refresh() },
+                                            modifier = Modifier.testTag("home_empty_retry_button")
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Outlined.Refresh,
+                                                contentDescription = null,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                            Spacer(modifier = Modifier.width(6.dp))
+                                            Text("Refresh")
+                                        }
                                     }
                                 }
                             }
 
                             columnCount > 1 -> {
+                                if (isAllCategory && continueWatchingItems.isNotEmpty()) {
+                                    item(key = "home_continue_watching") {
+                                        ContinueWatchingShelf(
+                                            items = continueWatchingItems,
+                                            onOpenItem = onOpenVideo,
+                                            onMoreItem = onMoreVideo
+                                        )
+                                    }
+                                }
                                 val headRows = videoRows.take(1)
                                 val tailRows = videoRows.drop(1)
                                 items(headRows, key = { row -> row.joinToString("_") { it.id } }) { row ->
                                     Row(
                                         modifier = Modifier
                                             .fillMaxWidth()
-                                            .padding(horizontal = 14.dp),
+                                            .padding(horizontal = 14.dp, vertical = 4.dp),
                                         horizontalArrangement = Arrangement.spacedBy(14.dp)
                                     ) {
                                         row.forEach { video ->
                                             VideoCard(
                                                 video = video,
                                                 progress = progressById[video.id],
+                                                isDownloaded = video.id in downloadedIds,
                                                 onClick = { onOpenVideo(video) },
                                                 onMoreClick = onMoreVideo?.let { handler -> { handler(video) } },
                                                 roundedThumbnail = true,
@@ -358,7 +420,7 @@ fun HomeScreen(
                                         }
                                     }
                                 }
-                                if (state.selectedCategory == "All" && shelfShortRows.isNotEmpty()) {
+                                if (isAllCategory && shelfShortRows.isNotEmpty()) {
                                     item(key = "home_shorts_shelf_header") {
                                         ShortsSectionHeader(
                                             title = "Shorts",
@@ -377,7 +439,7 @@ fun HomeScreen(
                                         )
                                     }
                                     item(key = "home_shorts_shelf_spacer") {
-                                        Spacer(modifier = Modifier.padding(bottom = 14.dp))
+                                        Spacer(modifier = Modifier.padding(bottom = 12.dp))
                                     }
                                 }
                                 items(tailRows, key = { row -> row.joinToString("_") { it.id } }) { row ->
@@ -391,6 +453,7 @@ fun HomeScreen(
                                             VideoCard(
                                                 video = video,
                                                 progress = progressById[video.id],
+                                                isDownloaded = video.id in downloadedIds,
                                                 onClick = { onOpenVideo(video) },
                                                 onMoreClick = onMoreVideo?.let { handler -> { handler(video) } },
                                                 roundedThumbnail = true,
@@ -405,44 +468,57 @@ fun HomeScreen(
                             }
 
                             else -> {
-                                val headVideos = displayVideos.take(1)
-                                val tailVideos = displayVideos.drop(1)
-                                items(headVideos, key = { it.id }) { video ->
-                                    VideoCard(
-                                        video = video,
-                                        progress = progressById[video.id],
-                                        onClick = { onOpenVideo(video) },
-                                        onMoreClick = onMoreVideo?.let { handler -> { handler(video) } }
-                                    )
+                                if (heroVideo != null) {
+                                    item(key = "hero_${heroVideo.id}") {
+                                        HomeHeroCard(
+                                            video = heroVideo,
+                                            progress = progressById[heroVideo.id],
+                                            isDownloaded = heroVideo.id in downloadedIds,
+                                            onClick = { onOpenVideo(heroVideo) },
+                                            onMoreClick = onMoreVideo?.let { handler -> { handler(heroVideo) } }
+                                        )
+                                    }
                                 }
-                                if (state.selectedCategory == "All" && shelfShortRows.isNotEmpty()) {
+                                if (isAllCategory && continueWatchingItems.isNotEmpty()) {
+                                    item(key = "home_continue_watching") {
+                                        ContinueWatchingShelf(
+                                            items = continueWatchingItems,
+                                            onOpenItem = onOpenVideo,
+                                            onMoreItem = onMoreVideo
+                                        )
+                                    }
+                                }
+                                if (isAllCategory && displayShorts.isNotEmpty()) {
                                     item(key = "home_shorts_shelf_header") {
                                         ShortsSectionHeader(
                                             title = "Shorts",
                                             onSeeAll = { viewModel.selectCategory("Shorts") }
                                         )
                                     }
-                                    items(
-                                        items = shelfShortRows,
-                                        key = { row -> "shorts_shelf_" + row.joinToString("_") { it.second.id } }
-                                    ) { row ->
-                                        ShortsGridRow(
-                                            shortsRow = row,
-                                            columnCount = shortsColumnCount,
+                                    item(key = "home_shorts_peek_carousel") {
+                                        ShortsPeekRow(
+                                            shorts = displayShorts.take(10),
                                             onOpenShort = { idx -> onOpenShort(displayShorts, idx) },
                                             onMoreShort = onMoreVideo
                                         )
                                     }
-                                    item(key = "home_shorts_shelf_spacer") {
-                                        Spacer(modifier = Modifier.padding(bottom = 14.dp))
+                                    item(key = "home_shorts_shelf_divider") {
+                                        HorizontalDivider(
+                                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f),
+                                            thickness = 0.5.dp,
+                                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp)
+                                        )
                                     }
                                 }
-                                items(tailVideos, key = { it.id }) { video ->
+                                items(feedVideos, key = { it.id }) { video ->
                                     VideoCard(
                                         video = video,
                                         progress = progressById[video.id],
+                                        isDownloaded = video.id in downloadedIds,
                                         onClick = { onOpenVideo(video) },
-                                        onMoreClick = onMoreVideo?.let { handler -> { handler(video) } }
+                                        onMoreClick = onMoreVideo?.let { handler -> { handler(video) } },
+                                        roundedThumbnail = true,
+                                        horizontalInset = 14.dp
                                     )
                                 }
                             }
@@ -450,45 +526,23 @@ fun HomeScreen(
                     }
                 }
             }
-        com.hamp.vid.ui.components.HampVidTopBarSurface(
-            modifier = Modifier
-                .align(Alignment.TopCenter)
-                .onGloballyPositioned { coords ->
-                    val h = coords.size.height
-                    if (h > 0 && h != topBarHeightPx) topBarHeightPx = h
-                }
-        ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .statusBarsPadding()
-                    .padding(start = 16.dp, end = 6.dp, top = 8.dp, bottom = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Text(
-                    text = stringResource(R.string.app_name),
-                    style = MaterialTheme.typography.headlineMedium,
-                    color = MaterialTheme.colorScheme.onBackground,
-                    modifier = Modifier.testTag("home_logo")
-                )
-                IconButton(
-                    onClick = onOpenSearch,
-                    modifier = Modifier.testTag("home_search_button")
-                ) {
-                    Icon(
-                        imageVector = Icons.Outlined.Search,
-                        contentDescription = stringResource(R.string.cd_search_videos),
-                        tint = MaterialTheme.colorScheme.onBackground
-                    )
-                }
-            }
         }
-        SnackbarHost(
-            hostState = snackbarHostState,
-            modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .padding(bottom = 8.dp)
+
+        if (externalSnackbarHostState == null) {
+            SnackbarHost(
+                hostState = localSnackbarHostState,
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(bottom = 8.dp)
+            )
+        }
+    }
+
+    if (showFeedModeSheet) {
+        FeedModePickerSheet(
+            currentMode = state.feedMode,
+            onSelectMode = { mode -> viewModel.setFeedMode(mode) },
+            onDismiss = { showFeedModeSheet = false }
         )
     }
 }

@@ -866,34 +866,38 @@ private fun HampVidAppShell(
                                             .testTag(tab.testTag),
                                         contentAlignment = Alignment.Center
                                     ) {
-                                        Row(
+                                        Column(
                                             modifier = Modifier
-                                                .clip(RoundedCornerShape(14.dp))
-                                                .background(
-                                                    if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
-                                                    else Color.Transparent
-                                                )
-                                                .padding(horizontal = 14.dp, vertical = 7.dp),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                                .padding(horizontal = 6.dp, vertical = 2.dp),
+                                            horizontalAlignment = Alignment.CenterHorizontally,
+                                            verticalArrangement = Arrangement.spacedBy(2.dp)
                                         ) {
-                                            Icon(
-                                                imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
-                                                contentDescription = label,
-                                                tint = contentTint,
-                                                modifier = Modifier.size(22.dp)
-                                            )
-                                            if (selected) {
-                                                Text(
-                                                    text = label,
-                                                    color = contentTint,
-                                                    style = MaterialTheme.typography.labelMedium,
-                                                    fontWeight = FontWeight.SemiBold,
-                                                    maxLines = 1,
-                                                    softWrap = false,
-                                                    overflow = TextOverflow.Ellipsis
+                                            Box(
+                                                modifier = Modifier
+                                                    .clip(RoundedCornerShape(14.dp))
+                                                    .background(
+                                                        if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)
+                                                        else Color.Transparent
+                                                    )
+                                                    .padding(horizontal = 16.dp, vertical = 4.dp),
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                Icon(
+                                                    imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
+                                                    contentDescription = label,
+                                                    tint = contentTint,
+                                                    modifier = Modifier.size(22.dp)
                                                 )
                                             }
+                                            Text(
+                                                text = label,
+                                                color = contentTint,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                                                maxLines = 1,
+                                                softWrap = false,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
                                         }
                                     }
                                 }
@@ -910,7 +914,13 @@ private fun HampVidAppShell(
         ) {
             if (useNavigationRail) {
                 NavigationRail(
-                    containerColor = MaterialTheme.colorScheme.background
+                    containerColor = MaterialTheme.colorScheme.background,
+                    header = {
+                        com.hamp.vid.ui.home.HampBrandMark(
+                            size = 30,
+                            modifier = Modifier.padding(top = 10.dp, bottom = 12.dp)
+                        )
+                    }
                 ) {
                     topLevelTabs.forEach { tab ->
                         val selected = when (tab.route) {
@@ -929,10 +939,13 @@ private fun HampVidAppShell(
                                     contentDescription = label
                                 )
                             },
-                            alwaysShowLabel = false,
+                            label = { Text(label, maxLines = 1) },
+                            alwaysShowLabel = true,
                             colors = NavigationRailItemDefaults.colors(
                                 selectedIconColor = MaterialTheme.colorScheme.primary,
+                                selectedTextColor = MaterialTheme.colorScheme.primary,
                                 unselectedIconColor = HampVidSemantic.colors.foregroundMuted,
+                                unselectedTextColor = HampVidSemantic.colors.foregroundMuted,
                                 indicatorColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
                             ),
                             modifier = Modifier.testTag("${tab.testTag}_rail")
@@ -1026,7 +1039,8 @@ private fun HampVidAppShell(
                                     libraryRepository = appInstance.libraryRepository,
                                     subscriptionBadgeTracker = appInstance.subscriptionBadgeTracker,
                                     shortsMetadataStore = appInstance.shortsMetadataStore,
-                                    playbackPreferences = appInstance.playbackPreferences
+                                    playbackPreferences = appInstance.playbackPreferences,
+                                    downloadRepository = appInstance.downloadRepository
                                 )
                             }
                         )
@@ -1060,6 +1074,7 @@ private fun HampVidAppShell(
                                     launchSingleTop = true
                                 }
                             },
+                            externalSnackbarHostState = globalSnackbarHostState,
                             reselectToken = homeReselectToken
                         )
                     }
