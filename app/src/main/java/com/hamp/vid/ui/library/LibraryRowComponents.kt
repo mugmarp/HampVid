@@ -107,6 +107,7 @@ internal fun HistoryHorizontalStrip(
     catalog: Map<String, LocalVideoMetadata>,
     onViewAll: () -> Unit,
     onOpenVideo: (HistoryEntity, LocalVideoMetadata?) -> Unit,
+    knownShortIds: Set<String> = emptySet(),
     modifier: Modifier = Modifier
 ) {
     if (items.isEmpty()) return
@@ -157,6 +158,11 @@ internal fun HistoryHorizontalStrip(
                 val channel = meta?.channel?.takeIf { it.isNotBlank() } ?: entry.channel
                 val thumb = meta?.thumbnail?.takeIf { it.isNotBlank() } ?: entry.thumbnail
                 val progress = entry.progress.takeIf { it > 0f }?.coerceIn(0f, 1f)
+                val entryIsShort = com.hamp.vid.data.ShortsSupport.isShortEntry(
+                    videoId = entry.videoId,
+                    title = title,
+                    knownShortIds = knownShortIds
+                )
                 Column(
                     modifier = Modifier
                         .width(146.dp)
@@ -169,14 +175,17 @@ internal fun HistoryHorizontalStrip(
                             .fillMaxWidth()
                             .aspectRatio(16f / 9f)
                             .clip(RoundedCornerShape(8.dp))
-                            .background(MaterialTheme.colorScheme.surface),
+                            .background(
+                                if (entryIsShort) MaterialTheme.colorScheme.surfaceVariant
+                                else MaterialTheme.colorScheme.surface
+                            ),
                         contentAlignment = Alignment.Center
                     ) {
                         if (thumb.isNotBlank()) {
                             AsyncImage(
                                 model = thumb,
                                 contentDescription = title,
-                                contentScale = ContentScale.Crop,
+                                contentScale = if (entryIsShort) ContentScale.Fit else ContentScale.Crop,
                                 modifier = Modifier.fillMaxSize()
                             )
                         } else {
@@ -184,6 +193,13 @@ internal fun HistoryHorizontalStrip(
                                 imageVector = Icons.Outlined.Movie,
                                 contentDescription = null,
                                 tint = HampVidSemantic.colors.foregroundMuted
+                            )
+                        }
+                        if (entryIsShort) {
+                            ShortBadgePill(
+                                modifier = Modifier
+                                    .align(Alignment.TopStart)
+                                    .padding(4.dp)
                             )
                         }
                         if (progress != null) {
@@ -233,6 +249,7 @@ internal fun LocalVideoRow(
     metadata: LocalVideoMetadata?,
     progress: Float? = null,
     lastWatchedAt: Long? = null,
+    isShort: Boolean = false,
     onOpen: () -> Unit,
     onRemove: (() -> Unit)?,
     onMoreClick: (() -> Unit)? = null
@@ -267,14 +284,17 @@ internal fun LocalVideoRow(
                 .width(112.dp)
                 .height(63.dp)
                 .clip(RoundedCornerShape(8.dp))
-                .background(MaterialTheme.colorScheme.surface),
+                .background(
+                    if (isShort) MaterialTheme.colorScheme.surfaceVariant
+                    else MaterialTheme.colorScheme.surface
+                ),
             contentAlignment = Alignment.Center
         ) {
             if (!metadata?.thumbnail.isNullOrBlank()) {
                 AsyncImage(
                     model = metadata.thumbnail,
                     contentDescription = metadata.title.ifBlank { "Video thumbnail" },
-                    contentScale = ContentScale.Crop,
+                    contentScale = if (isShort) ContentScale.Fit else ContentScale.Crop,
                     modifier = Modifier.fillMaxSize()
                 )
             } else {
@@ -282,6 +302,13 @@ internal fun LocalVideoRow(
                     imageVector = Icons.Outlined.Movie,
                     contentDescription = null,
                     tint = HampVidSemantic.colors.foregroundMuted
+                )
+            }
+            if (isShort) {
+                ShortBadgePill(
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .padding(4.dp)
                 )
             }
             if (badgeLabel != null) {
@@ -738,3 +765,94 @@ internal fun LibraryEmptyState(
         }
     }
 }
+
+@Composable
+internal fun ShortBadgePill(modifier: Modifier = Modifier) {
+    Surface(
+        color = HampVidColors.PlayerBadgeScrim,
+        shape = RoundedCornerShape(4.dp),
+        modifier = modifier.testTag("library_short_badge")
+    ) {
+        Text(
+            text = "SHORT",
+            color = HampVidColors.PlayerOverlayForeground,
+            style = MaterialTheme.typography.labelSmall,
+            fontWeight = FontWeight.Bold,
+            modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp)
+        )
+    }
+}
+
+@Composable
+internal fun SavedShortsCoverCard(
+    count: Int,
+    coverThumbnail: String?,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val countLabel = if (count == 1) "1 Short" else "$count Shorts"
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(vertical = 8.dp)
+            .clip(RoundedCornerShape(14.dp))
+            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f))
+            .border(0.5.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(14.dp))
+            .clickable(role = Role.Button, onClick = onClick)
+            .padding(12.dp)
+            .testTag("saved_shorts_cover_card"),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(14.dp)
+    ) {
+        Box(
+            modifier = Modifier
+                .width(64.dp)
+                .height(92.dp)
+                .clip(RoundedCornerShape(10.dp))
+                .background(MaterialTheme.colorScheme.surface),
+            contentAlignment = Alignment.Center
+        ) {
+            if (!coverThumbnail.isNullOrBlank()) {
+                AsyncImage(
+                    model = coverThumbnail,
+                    contentDescription = "Saved Shorts cover",
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize()
+                )
+            } else {
+                Icon(
+                    imageVector = Icons.Filled.PlayArrow,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(28.dp)
+                )
+            }
+            ShortBadgePill(
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .padding(4.dp)
+            )
+        }
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text(
+                text = "Saved Shorts",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.onBackground
+            )
+            Text(
+                text = "$countLabel · Tap to watch in vertical player",
+                style = MaterialTheme.typography.bodySmall,
+                color = HampVidSemantic.colors.foregroundMuted,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+        Icon(
+            imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+            contentDescription = "Open Saved Shorts",
+            tint = MaterialTheme.colorScheme.primary
+        )
+    }
+}
+

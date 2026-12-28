@@ -1,5 +1,6 @@
 package com.hamp.vid.ui.library
 
+import com.hamp.vid.data.ShortsSupport
 import com.hamp.vid.data.db.HistoryEntity
 import com.hamp.vid.data.db.LocalVideoMetadata
 import com.hamp.vid.data.download.OfflineDownloadItem
@@ -10,6 +11,7 @@ import java.util.Locale
 
 enum class HistoryFilterChip(val key: String, val label: String) {
     ALL("all", "All"),
+    SHORTS("shorts", "Shorts"),
     IN_PROGRESS("in_progress", "In progress"),
     WATCHED("watched", "Watched")
 }
@@ -34,21 +36,27 @@ object LibraryFilterHelpers {
         history: List<HistoryEntity>,
         catalog: Map<String, LocalVideoMetadata>,
         query: String,
-        filter: HistoryFilterChip
+        filter: HistoryFilterChip,
+        knownShortIds: Set<String> = emptySet()
     ): List<HistoryEntity> {
         val needle = query.trim().lowercase(Locale.US)
         return history.filter { item ->
+            val meta = catalog[item.videoId]
+            val title = meta?.title?.takeIf { it.isNotBlank() } ?: item.title
+            val channel = meta?.channel?.takeIf { it.isNotBlank() } ?: item.channel
             val progress = item.progress.coerceIn(0f, 1f)
             val matchesFilter = when (filter) {
                 HistoryFilterChip.ALL -> true
+                HistoryFilterChip.SHORTS -> ShortsSupport.isShortEntry(
+                    videoId = item.videoId,
+                    title = title,
+                    knownShortIds = knownShortIds
+                )
                 HistoryFilterChip.IN_PROGRESS -> progress >= 0.05f && progress < 0.90f
                 HistoryFilterChip.WATCHED -> progress >= 0.90f
             }
             if (!matchesFilter) return@filter false
             if (needle.isEmpty()) return@filter true
-            val meta = catalog[item.videoId]
-            val title = meta?.title?.takeIf { it.isNotBlank() } ?: item.title
-            val channel = meta?.channel?.takeIf { it.isNotBlank() } ?: item.channel
             title.lowercase(Locale.US).contains(needle) ||
                 channel.lowercase(Locale.US).contains(needle)
         }

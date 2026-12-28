@@ -102,6 +102,7 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
 import androidx.compose.material3.Surface
+import com.hamp.vid.data.ShortsSupport
 import com.hamp.vid.data.db.LocalVideoMetadata
 import com.hamp.vid.data.db.PlaylistModel
 import com.hamp.vid.data.download.OfflineDownloadItem
@@ -132,6 +133,11 @@ fun LibraryScreen(
         startIndex: Int,
         queueOfflineDownloads: Boolean
     ) -> Unit,
+    onOpenShort: (shorts: List<LiveVideo>, startIndex: Int) -> Unit = { shorts, startIndex ->
+        shorts.getOrNull(startIndex)?.let { short ->
+            onOpenVideo(short.id, short.title, short.channel, short.thumbnail, null, null, 0, false)
+        }
+    },
     reselectToken: Long = 0L,
     modifier: Modifier = Modifier
 ) {
@@ -142,6 +148,7 @@ fun LibraryScreen(
     val savedIds by viewModel.savedVideoIds.collectAsStateWithLifecycle()
     val playlists by viewModel.playlists.collectAsStateWithLifecycle()
     val catalog by viewModel.videoCatalog.collectAsStateWithLifecycle()
+    val knownShortIds by viewModel.knownShortIds.collectAsStateWithLifecycle()
     val downloads by viewModel.downloads.collectAsStateWithLifecycle()
     val storageUsedMB by viewModel.storageUsedMB.collectAsStateWithLifecycle()
     val selectedPlaylist by viewModel.selectedPlaylist.collectAsStateWithLifecycle()
@@ -333,12 +340,13 @@ fun LibraryScreen(
             onDelete = { downloadToDeleteId = item.id }
         )
     }
-    val filteredHistory = remember(history, catalog, state.historySearchQuery, state.historyFilter) {
+    val filteredHistory = remember(history, catalog, state.historySearchQuery, state.historyFilter, knownShortIds) {
         LibraryFilterHelpers.filterHistory(
             history = history,
             catalog = catalog,
             query = state.historySearchQuery,
-            filter = state.historyFilter
+            filter = state.historyFilter,
+            knownShortIds = knownShortIds
         )
     }
     val historyDateSections = remember(filteredHistory) {
@@ -350,6 +358,33 @@ fun LibraryScreen(
     val savedIdSet = remember(savedIds) { savedIds.toSet() }
     val recentIds = remember(history, savedIds, likedIds) {
         (history.map { it.videoId } + savedIds + likedIds).distinct().take(24)
+    }
+    val isShortEntryFor: (String, LocalVideoMetadata?) -> Boolean = { vid, meta ->
+        ShortsSupport.isShortEntry(
+            videoId = vid,
+            title = meta?.title.orEmpty(),
+            knownShortIds = knownShortIds
+        )
+    }
+    val toLiveShort: (String, LocalVideoMetadata?) -> LiveVideo = { vid, meta ->
+        LiveVideo(
+            id = vid,
+            title = meta?.title.orEmpty().ifBlank { "Short" },
+            description = "",
+            thumbnail = meta?.thumbnail.orEmpty(),
+            channel = meta?.channel.orEmpty(),
+            channelId = "",
+            publishedAt = "",
+            watchUrl = ShortsSupport.shortsUrl(vid),
+            isShort = true
+        )
+    }
+    val openLibraryEntry: (String, LocalVideoMetadata?) -> Unit = { vid, meta ->
+        if (isShortEntryFor(vid, meta)) {
+            onOpenShort(listOf(toLiveShort(vid, meta)), 0)
+        } else {
+            onOpenVideo(vid, meta?.title, meta?.channel, meta?.thumbnail, null, null, 0, false)
+        }
     }
 
     Scaffold(
@@ -780,18 +815,11 @@ fun LibraryScreen(
                                         HistoryHorizontalStrip(
                                             items = history,
                                             catalog = catalog,
+                                            knownShortIds = knownShortIds,
                                             onViewAll = { viewModel.selectTab(LibraryTab.HISTORY) },
                                             onOpenVideo = { entry, meta ->
-                                                onOpenVideo(
-                                                    entry.videoId,
-                                                    meta?.title ?: entry.title,
-                                                    meta?.channel ?: entry.channel,
-                                                    meta?.thumbnail ?: entry.thumbnail,
-                                                    null,
-                                                    null,
-                                                    0,
-                                                    false
-                                                )
+                                                val resolvedMeta = meta ?: LocalVideoMetadata(entry.title, entry.channel, entry.thumbnail)
+                                                openLibraryEntry(entry.videoId, resolvedMeta)
                                             }
                                         )
                                     }
@@ -833,18 +861,8 @@ fun LibraryScreen(
                                                 metadata = meta,
                                                 progress = historyEntityById[vid]?.progress,
                                                 lastWatchedAt = historyEntityById[vid]?.lastWatchedAt,
-                                                onOpen = {
-                                                    onOpenVideo(
-                                                        vid,
-                                                        meta?.title,
-                                                        meta?.channel,
-                                                        meta?.thumbnail,
-                                                        null,
-                                                        null,
-                                                        0,
-                                                        false
-                                                    )
-                                                },
+                                                isShort = isShortEntryFor(vid, meta),
+                                                onOpen = { openLibraryEntry(vid, meta) },
                                                 onRemove = null,
                                                 onMoreClick = { historyOptionsVideoId = vid }
                                             )
@@ -1034,18 +1052,8 @@ fun LibraryScreen(
                                                                     metadata = meta,
                                                                     progress = entry.progress,
                                                                     lastWatchedAt = entry.lastWatchedAt,
-                                                                    onOpen = {
-                                                                        onOpenVideo(
-                                                                            entry.videoId,
-                                                                            meta?.title,
-                                                                            meta?.channel,
-                                                                            meta?.thumbnail,
-                                                                            null,
-                                                                            null,
-                                                                            0,
-                                                                            false
-                                                                        )
-                                                                    },
+                                                                    isShort = isShortEntryFor(entry.videoId, meta),
+                                                                    onOpen = { openLibraryEntry(entry.videoId, meta) },
                                                                     onRemove = null,
                                                                     onMoreClick = { historyOptionsVideoId = entry.videoId }
                                                                 )
@@ -1062,18 +1070,8 @@ fun LibraryScreen(
                                                         metadata = meta,
                                                         progress = entry.progress,
                                                         lastWatchedAt = entry.lastWatchedAt,
-                                                        onOpen = {
-                                                            onOpenVideo(
-                                                                entry.videoId,
-                                                                meta?.title,
-                                                                meta?.channel,
-                                                                meta?.thumbnail,
-                                                                null,
-                                                                null,
-                                                                0,
-                                                                false
-                                                            )
-                                                        },
+                                                        isShort = isShortEntryFor(entry.videoId, meta),
+                                                        onOpen = { openLibraryEntry(entry.videoId, meta) },
                                                         onRemove = null,
                                                         onMoreClick = { historyOptionsVideoId = entry.videoId }
                                                     )
@@ -1085,16 +1083,37 @@ fun LibraryScreen(
                             }
 
                             LibraryTab.SAVED, LibraryTab.LIKED -> {
-                                val ids = if (state.activeTab == LibraryTab.LIKED) likedIds else savedIds
-                                if (ids.isEmpty()) {
+                                val isLikedTab = state.activeTab == LibraryTab.LIKED
+                                val rawIds = if (isLikedTab) likedIds else savedIds
+                                val (savedShortIds, regularIds) = if (isLikedTab) {
+                                    emptyList<String>() to rawIds
+                                } else {
+                                    rawIds.partition { vid -> isShortEntryFor(vid, catalog[vid] ?: historyById[vid]) }
+                                }
+                                if (!isLikedTab && savedShortIds.isNotEmpty()) {
+                                    item(key = "saved_shorts_cover") {
+                                        val savedShortModels = savedShortIds.map { vid ->
+                                            toLiveShort(vid, catalog[vid] ?: historyById[vid])
+                                        }
+                                        val coverThumb = savedShortModels.firstNotNullOfOrNull {
+                                            it.thumbnail.takeIf { th -> th.isNotBlank() }
+                                        }
+                                        SavedShortsCoverCard(
+                                            count = savedShortIds.size,
+                                            coverThumbnail = coverThumb,
+                                            onClick = { onOpenShort(savedShortModels, 0) }
+                                        )
+                                    }
+                                }
+                                if (rawIds.isEmpty()) {
                                     item(key = "list_empty") {
                                         LibraryEmptyState(
-                                            icon = if (state.activeTab == LibraryTab.LIKED) {
+                                            icon = if (isLikedTab) {
                                                 Icons.Outlined.FavoriteBorder
                                             } else {
                                                 Icons.Outlined.BookmarkBorder
                                             },
-                                            title = if (state.activeTab == LibraryTab.LIKED) {
+                                            title = if (isLikedTab) {
                                                 "No liked videos yet"
                                             } else {
                                                 "No saved videos yet"
@@ -1103,7 +1122,7 @@ fun LibraryScreen(
                                         )
                                     }
                                 } else if (isTwoColumn) {
-                                    val videoRows = ids.chunked(2)
+                                    val videoRows = regularIds.chunked(2)
                                     items(videoRows, key = { it.first() }) { pair ->
                                         Row(
                                             modifier = Modifier.fillMaxWidth(),
@@ -1117,19 +1136,9 @@ fun LibraryScreen(
                                                         metadata = meta,
                                                         progress = historyEntityById[vid]?.progress,
                                                         lastWatchedAt = historyEntityById[vid]?.lastWatchedAt,
-                                                        onOpen = {
-                                                            onOpenVideo(
-                                                                vid,
-                                                                meta?.title,
-                                                                meta?.channel,
-                                                                meta?.thumbnail,
-                                                                null,
-                                                                null,
-                                                                0,
-                                                                false
-                                                            )
-                                                        },
-                                                        onRemove = if (state.activeTab == LibraryTab.LIKED) {
+                                                        isShort = isShortEntryFor(vid, meta),
+                                                        onOpen = { openLibraryEntry(vid, meta) },
+                                                        onRemove = if (isLikedTab) {
                                                             null
                                                         } else {
                                                             ({ viewModel.removeSave(vid) })
@@ -1141,26 +1150,16 @@ fun LibraryScreen(
                                         }
                                     }
                                 } else {
-                                    items(ids, key = { it }) { vid ->
+                                    items(regularIds, key = { it }) { vid ->
                                         val meta = catalog[vid] ?: historyById[vid]
                                         LocalVideoRow(
                                             videoId = vid,
                                             metadata = meta,
                                             progress = historyEntityById[vid]?.progress,
                                             lastWatchedAt = historyEntityById[vid]?.lastWatchedAt,
-                                            onOpen = {
-                                                onOpenVideo(
-                                                    vid,
-                                                    meta?.title,
-                                                    meta?.channel,
-                                                    meta?.thumbnail,
-                                                    null,
-                                                    null,
-                                                    0,
-                                                    false
-                                                )
-                                            },
-                                            onRemove = if (state.activeTab == LibraryTab.LIKED) {
+                                            isShort = isShortEntryFor(vid, meta),
+                                            onOpen = { openLibraryEntry(vid, meta) },
+                                            onRemove = if (isLikedTab) {
                                                 null
                                             } else {
                                                 ({ viewModel.removeSave(vid) })

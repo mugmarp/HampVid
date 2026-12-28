@@ -102,12 +102,13 @@ class YouTubeRepository(
         }
 
         var firstError: Throwable? = null
+        var homeShorts: List<LiveVideo> = emptyList()
         // On initial load (seed == 0), try YouTube Home first; on explicit refresh rotate topic pools so upfront videos visibly change.
         if (safeSeed == 0) {
-            val homeItems = try {
+            val rawHomeItems = try {
                 withTimeoutOrNull(6500L) {
                     BrowseExtractor.extractBrowse(innerTube, "FEwhat_to_watch", null, country)
-                }?.filterNot { it.isShort }
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -115,8 +116,19 @@ class YouTubeRepository(
                 null
             }
 
+            val homeItems = rawHomeItems?.filterNot { it.isShort }
+            homeShorts = rawHomeItems?.filter { it.isShort }.orEmpty()
             if (!homeItems.isNullOrEmpty()) {
-                val result = DiscoveryResult(homeItems, "innertube-direct", isDiscoveryMix = false)
+                val shorts = homeShorts.ifEmpty {
+                    try {
+                        fetchShortsFeed(region = country, forceRefresh = forceRefresh)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Exception) {
+                        emptyList()
+                    }
+                }
+                val result = DiscoveryResult(homeItems, "innertube-direct", isDiscoveryMix = false, shorts = shorts)
                 cacheResult(key, result)
                 return result
             }
@@ -126,7 +138,8 @@ class YouTubeRepository(
             queries = HOME_TOPIC_POOLS[poolIdx],
             country = country,
             shuffleSeed = safeSeed * 31L + (System.currentTimeMillis() / 1_000L),
-            fallbackError = firstError
+            fallbackError = firstError,
+            seedShorts = homeShorts
         )
         if (mixResult.items.isNotEmpty() && shouldCacheMix(okCount, HOME_TOPIC_POOLS[poolIdx].size)) {
             cacheResult(key, mixResult)
@@ -134,11 +147,41 @@ class YouTubeRepository(
         return mixResult
     }
 
+    suspend fun fetchShortsFeed(
+        region: String = InnerTubeConstants.defaultRegion(),
+        forceRefresh: Boolean = false
+    ): List<LiveVideo> {
+        val country = region.uppercase()
+        val key = "shorts_feed:$country"
+        if (!forceRefresh) {
+            cacheMutex.withLock {
+                discoveryCache[key]?.takeIf { it.expiresAt > System.currentTimeMillis() }?.let { return it.result.shorts }
+            }
+        }
+        val items = withTimeoutOrNull(6000L) {
+            BrowseExtractor.extractSearch(innerTube, "#shorts", country)
+        }.orEmpty()
+        val onlyShorts = items.filter { it.isShort }
+        val shortsList = if (onlyShorts.size >= 4) {
+            onlyShorts
+        } else {
+            val extra = items.filterNot { it.isShort }.map {
+                it.copy(isShort = true, watchUrl = "https://www.youtube.com/shorts/${it.id}")
+            }
+            (onlyShorts + extra).distinctBy { it.id }.take(20)
+        }
+        if (shortsList.isNotEmpty()) {
+            cacheResult(key, DiscoveryResult(emptyList(), "innertube-direct", isDiscoveryMix = false, shorts = shortsList))
+        }
+        return shortsList
+    }
+
     private suspend fun fetchTopicMix(
         queries: List<String>,
         country: String,
         shuffleSeed: Long?,
-        fallbackError: Throwable?
+        fallbackError: Throwable?,
+        seedShorts: List<LiveVideo> = emptyList()
     ): Pair<DiscoveryResult, Int> = coroutineScope {
         val jobs = queries.map { q ->
             async {
@@ -156,14 +199,24 @@ class YouTubeRepository(
         }
         val settled = jobs.map { it.await() }
         val nonEmptyLists = settled.mapNotNull { it.getOrNull()?.takeIf { list -> list.isNotEmpty() } }
+        val collectedShorts = (seedShorts + nonEmptyLists.flatten().filter { it.isShort }).distinctBy { it.id }
         val mixed = mixDiscoveryResults(nonEmptyLists, excludeShorts = true, shuffleSeed = shuffleSeed)
             .ifEmpty { mixDiscoveryResults(nonEmptyLists, excludeShorts = false, shuffleSeed = shuffleSeed) }
+        val shortsFinal = collectedShorts.ifEmpty {
+            try {
+                fetchShortsFeed(region = country, forceRefresh = false)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                emptyList()
+            }
+        }
         if (mixed.isNotEmpty()) {
-            DiscoveryResult(mixed, "innertube-direct", isDiscoveryMix = true) to nonEmptyLists.size
+            DiscoveryResult(mixed, "innertube-direct", isDiscoveryMix = true, shorts = shortsFinal) to nonEmptyLists.size
         } else {
             val failure = settled.firstNotNullOfOrNull { it.exceptionOrNull() } ?: fallbackError
             if (failure != null) throw failure
-            DiscoveryResult(emptyList(), "innertube-direct", isDiscoveryMix = true) to 0
+            DiscoveryResult(emptyList(), "innertube-direct", isDiscoveryMix = true, shorts = shortsFinal) to 0
         }
     }
 

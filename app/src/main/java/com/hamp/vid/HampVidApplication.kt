@@ -129,4 +129,7 @@ class HampVidApplication : Application(), ImageLoaderFactory {
     val networkMonitor: com.hamp.vid.data.network.NetworkMonitor by lazy {
         com.hamp.vid.data.network.NetworkMonitor(this, applicationScope)
     }
+    val shortsMetadataStore: com.hamp.vid.data.ShortsMetadataStore by lazy {
+        com.hamp.vid.data.SharedPrefsShortsMetadataStore.create(this)
+    }
 }

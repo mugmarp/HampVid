@@ -52,7 +52,9 @@ object BrowseExtractor {
             "itemSectionRenderer" to "contents",
             "gridRenderer" to "items",
             "expandedShelfContentsRenderer" to "items",
-            "horizontalListRenderer" to "items"
+            "horizontalListRenderer" to "items",
+            "reelShelfRenderer" to "items",
+            "richShelfRenderer" to "contents"
         )
 
         while (pending.isNotEmpty()) {
@@ -81,6 +83,18 @@ object BrowseExtractor {
                         arr.optJSONObject(i)?.let { pending.add(it) }
                     }
                 }
+            }
+
+            entry.optJSONObject("reelItemRenderer")?.let { reel ->
+                recognized = true
+                parseReelItem(reel)?.let { videos[it.id] = it }
+                continue
+            }
+
+            entry.optJSONObject("shortsLockupViewModel")?.let { shortVm ->
+                recognized = true
+                parseShortsLockup(shortVm)?.let { videos[it.id] = it }
+                continue
             }
 
             val video = entry.optJSONObject("videoRenderer")
@@ -266,7 +280,11 @@ object BrowseExtractor {
                 channelId = channelId,
                 publishedAt = publishedAt,
                 thumbnail = thumbnailUrl,
-                watchUrl = "https://www.youtube.com/watch?v=$id",
+                watchUrl = if (isShort) {
+                    "https://www.youtube.com/shorts/$id"
+                } else {
+                    "https://www.youtube.com/watch?v=$id"
+                },
                 views = views.takeIf { it.isNotBlank() },
                 duration = duration,
                 isShort = isShort,
@@ -278,6 +296,121 @@ object BrowseExtractor {
             throw IllegalStateException("The browse response format could not be read.")
         }
         return videos.values.toList()
+    }
+
+    private fun parseReelItem(reel: JSONObject): LiveVideo? {
+        val id = reel.optString("videoId").takeIf { it.isNotBlank() }
+            ?: reel.optJSONObject("navigationEndpoint")
+                ?.optJSONObject("reelWatchEndpoint")
+                ?.optString("videoId")
+                ?.takeIf { it.isNotBlank() }
+            ?: return null
+
+        val title = extractText(reel.opt("headline"))
+            .ifBlank { extractText(reel.opt("title")) }
+            .ifBlank { reel.optJSONObject("accessibility")?.optJSONObject("accessibilityData")?.optString("label").orEmpty() }
+            .trim()
+        if (title.isBlank()) return null
+
+        val views = extractText(reel.opt("viewCountText"))
+        val channelName = extractText(
+            reel.opt("shortBylineText")
+                ?: reel.opt("ownerText")
+                ?: reel.opt("longBylineText")
+        )
+        val thumbCandidates = mutableListOf<Triple<String, Int, Int>>()
+        val thumbArr = reel.optJSONObject("thumbnail")?.optJSONArray("thumbnails")
+        if (thumbArr != null) {
+            for (i in 0 until thumbArr.length()) {
+                val obj = thumbArr.optJSONObject(i) ?: continue
+                val url = obj.optString("url")
+                if (url.isNotBlank()) {
+                    thumbCandidates.add(Triple(url, obj.optInt("width", 0), obj.optInt("height", 0)))
+                }
+            }
+        }
+        val bestThumb = com.hamp.vid.domain.MediaSelection.pickBestThumbnailCandidate(thumbCandidates)?.first
+            ?: "https://i.ytimg.com/vi/$id/hqdefault.jpg"
+
+        return LiveVideo(
+            id = id,
+            title = title,
+            description = "",
+            channel = channelName,
+            channelId = "",
+            publishedAt = "",
+            thumbnail = bestThumb,
+            watchUrl = "https://www.youtube.com/shorts/$id",
+            views = views.takeIf { it.isNotBlank() },
+            duration = null,
+            isShort = true,
+            channelAvatar = ""
+        )
+    }
+
+    private fun parseShortsLockup(shortVm: JSONObject): LiveVideo? {
+        val onTapReel = shortVm.optJSONObject("onTap")
+            ?.optJSONObject("innertubeCommand")
+            ?.optJSONObject("reelWatchEndpoint")
+        val inlineReel = shortVm.optJSONObject("inlinePlayerData")
+            ?.optJSONObject("onVisible")
+            ?.optJSONObject("innertubeCommand")
+            ?.optJSONObject("reelWatchEndpoint")
+        val entityIdRaw = shortVm.optString("entityId").trim()
+        val idFromEntity = entityIdRaw
+            .removePrefix("shorts-shelf-item-")
+            .takeIf { entityIdRaw.startsWith("shorts-shelf-item-") && it.isNotBlank() }
+
+        val id = onTapReel?.optString("videoId")?.takeIf { it.isNotBlank() }
+            ?: inlineReel?.optString("videoId")?.takeIf { it.isNotBlank() }
+            ?: idFromEntity
+            ?: return null
+
+        val overlayMeta = shortVm.optJSONObject("overlayMetadata")
+        val primaryText = extractText(overlayMeta?.opt("primaryText"))
+        val secondaryText = extractText(overlayMeta?.opt("secondaryText"))
+        val accessibilityText = shortVm.optString("accessibilityText")
+        val title = primaryText.ifBlank {
+            accessibilityText.substringBefore(",").trim()
+        }
+        if (title.isBlank()) return null
+
+        val thumbCandidates = mutableListOf<Triple<String, Int, Int>>()
+        val directSources = shortVm.optJSONObject("thumbnail")?.optJSONArray("sources")
+        val vmSources = shortVm.optJSONObject("thumbnailViewModel")
+            ?.optJSONObject("thumbnailViewModel")
+            ?.optJSONObject("image")
+            ?.optJSONArray("sources")
+            ?: shortVm.optJSONObject("thumbnailViewModel")
+                ?.optJSONObject("image")
+                ?.optJSONArray("sources")
+        val reelThumbs = onTapReel?.optJSONObject("thumbnail")?.optJSONArray("thumbnails")
+        for (arr in listOfNotNull(directSources, vmSources, reelThumbs)) {
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                val url = obj.optString("url")
+                if (url.isNotBlank()) {
+                    thumbCandidates.add(Triple(url, obj.optInt("width", 0), obj.optInt("height", 0)))
+                }
+            }
+        }
+        val bestThumb = com.hamp.vid.domain.MediaSelection.pickBestThumbnailCandidate(thumbCandidates)?.first
+            ?: "https://i.ytimg.com/vi/$id/hqdefault.jpg"
+
+        return LiveVideo(
+            id = id,
+            title = title,
+            description = "",
+            channel = "",
+            channelId = "",
+            publishedAt = "",
+            thumbnail = bestThumb,
+            watchUrl = "https://www.youtube.com/shorts/$id",
+            views = secondaryText.takeIf { it.isNotBlank() },
+            duration = null,
+            isShort = true,
+            channelAvatar = ""
+        )
     }
 
     suspend fun extractBrowse(

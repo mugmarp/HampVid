@@ -271,7 +271,8 @@ data class LiveCommentsResponse(
 data class DiscoveryResult(
     val items: List<LiveVideo>,
     val provider: String = "innertube-direct",
-    val isDiscoveryMix: Boolean = false
+    val isDiscoveryMix: Boolean = false,
+    val shorts: List<LiveVideo> = emptyList()
 )
 
 data class DownloadSourceSelection(

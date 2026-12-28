@@ -55,3 +55,9 @@ data class PlayerRoute(
     val startIndex: Int = 0,
     val queueOfflineDownloads: Boolean = false
 )
+
+@Serializable
+data class ShortsRoute(
+    val startVideoId: String,
+    val startIndex: Int = 0
+)

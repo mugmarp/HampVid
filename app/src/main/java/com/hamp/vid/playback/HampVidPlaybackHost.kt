@@ -264,6 +264,11 @@ object HampVidPlaybackHost {
         }
     }
 
+    fun pauseForExternalPlayer() {
+        shouldAutoPlay = false
+        exoPlayer?.pause()
+    }
+
     fun retryPlayback(viewModel: PlaybackSessionController) {
         shouldAutoPlay = true
         exoPlayer?.playWhenReady = true

@@ -24,6 +24,7 @@ import kotlinx.coroutines.launch
 data class HomeUiState(
     val selectedCategory: String = "All",
     val videos: List<LiveVideo> = emptyList(),
+    val shorts: List<LiveVideo> = emptyList(),
     val isLoading: Boolean = true,
     val isRefreshing: Boolean = false,
     val error: String? = null,
@@ -36,10 +37,11 @@ data class HomeUiState(
 class HomeViewModel(
     private val youTubeRepository: YouTubeRepository,
     private val libraryRepository: LibraryRepository,
-    private val subscriptionBadgeTracker: SubscriptionBadgeTracker? = null
+    private val subscriptionBadgeTracker: SubscriptionBadgeTracker? = null,
+    private val shortsMetadataStore: com.hamp.vid.data.ShortsMetadataStore? = null
 ) : ViewModel() {
 
-    val categories = listOf("All", "Music", "Gaming", "Technology", "Science", "Sports", "News")
+    val categories = listOf("All", "Shorts", "Music", "Gaming", "Technology", "Science", "Sports", "News")
 
     val history: StateFlow<List<HistoryEntity>> = libraryRepository.history
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
@@ -97,21 +99,40 @@ class HomeViewModel(
         }
         fetchJob = viewModelScope.launch {
             try {
-                val result = if (category == "All") {
-                    youTubeRepository.fetchLiveFeed(forceRefresh = forceRefresh, refreshSeed = seed)
-                } else {
-                    val res = youTubeRepository.searchYouTube(query = category, forceRefresh = forceRefresh)
-                    val cleaned = res.items.filterNot { it.isShort }.ifEmpty { res.items }
-                    val ordered = if (asPullToRefresh && cleaned.size > 1) {
-                        cleaned.shuffled(kotlin.random.Random(seed * 37L + System.currentTimeMillis() / 1_000L))
-                    } else {
-                        cleaned
+                val result = when (category) {
+                    "All" -> youTubeRepository.fetchLiveFeed(forceRefresh = forceRefresh, refreshSeed = seed)
+                    "Shorts" -> {
+                        val shortsItems = youTubeRepository.fetchShortsFeed(forceRefresh = forceRefresh)
+                        val ordered = if (asPullToRefresh && shortsItems.size > 1) {
+                            shortsItems.shuffled(kotlin.random.Random(seed * 37L + System.currentTimeMillis() / 1_000L))
+                        } else {
+                            shortsItems
+                        }
+                        com.hamp.vid.domain.DiscoveryResult(
+                            items = emptyList(),
+                            provider = "innertube-direct",
+                            isDiscoveryMix = false,
+                            shorts = ordered
+                        )
                     }
-                    res.copy(items = ordered)
+                    else -> {
+                        val res = youTubeRepository.searchYouTube(query = category, forceRefresh = forceRefresh)
+                        val cleaned = res.items.filterNot { it.isShort }.ifEmpty { res.items }
+                        val ordered = if (asPullToRefresh && cleaned.size > 1) {
+                            cleaned.shuffled(kotlin.random.Random(seed * 37L + System.currentTimeMillis() / 1_000L))
+                        } else {
+                            cleaned
+                        }
+                        res.copy(items = ordered, shorts = res.items.filter { it.isShort })
+                    }
+                }
+                if (result.shorts.isNotEmpty()) {
+                    shortsMetadataStore?.markShorts(result.shorts.map { it.id })
                 }
                 _uiState.update {
                     it.copy(
                         videos = result.items,
+                        shorts = result.shorts,
                         isLoading = false,
                         isRefreshing = false,
                         error = null,
@@ -142,9 +163,10 @@ class HomeViewModel(
                 val mapped = AppErrorMapper.from(err, context = ErrorContext.HOME_FEED)
                 val msg = mapped.message
                 _uiState.update { current ->
-                    val keepItems = asPullToRefresh && current.videos.isNotEmpty()
+                    val keepItems = asPullToRefresh && (current.videos.isNotEmpty() || current.shorts.isNotEmpty())
                     current.copy(
                         videos = if (keepItems) current.videos else emptyList(),
+                        shorts = if (keepItems) current.shorts else emptyList(),
                         isLoading = false,
                         isRefreshing = false,
                         error = if (keepItems) null else msg,

@@ -62,6 +62,9 @@ import com.hamp.vid.ui.theme.HampVidSemantic
 fun HomeScreen(
     viewModel: HomeViewModel,
     onOpenVideo: (LiveVideo) -> Unit,
+    onOpenShort: (shorts: List<LiveVideo>, index: Int) -> Unit = { shorts, index ->
+        shorts.getOrNull(index)?.let(onOpenVideo)
+    },
     onSaveOfflineVideo: ((LiveVideo) -> Unit)? = null,
     onOpenSearch: () -> Unit,
     reselectToken: Long = 0L,
@@ -71,6 +74,8 @@ fun HomeScreen(
     val history by viewModel.history.collectAsStateWithLifecycle()
     val progressById = remember(history) { history.associate { it.videoId to it.progress } }
     val displayVideos = state.videos
+    val displayShorts = state.shorts
+    val isShortsCategory = state.selectedCategory == "Shorts"
     val pullToRefreshState = rememberPullToRefreshState()
     val listState = rememberLazyListState()
     val snackbarHostState = remember { SnackbarHostState() }
@@ -146,8 +151,22 @@ fun HomeScreen(
                     maxWidth >= 840.dp -> 2
                     else -> 1
                 }
+                val shortsColumnCount = when {
+                    maxWidth >= 1200.dp -> 4
+                    maxWidth >= 840.dp -> 3
+                    else -> 2
+                }
                 val videoRows = remember(displayVideos, columnCount) {
                     if (columnCount > 1) displayVideos.chunked(columnCount) else emptyList()
+                }
+                val shelfShorts = remember(displayShorts, shortsColumnCount) {
+                    displayShorts.take(shortsColumnCount * 2).mapIndexed { idx, v -> idx to v }
+                }
+                val shelfShortRows = remember(shelfShorts, shortsColumnCount) {
+                    shelfShorts.chunked(shortsColumnCount)
+                }
+                val allShortRows = remember(displayShorts, shortsColumnCount) {
+                    displayShorts.mapIndexed { idx, v -> idx to v }.chunked(shortsColumnCount)
                 }
 
                 LazyColumn(
@@ -223,7 +242,53 @@ fun HomeScreen(
                                 }
                             }
 
-                            displayVideos.isEmpty() -> {
+                            isShortsCategory && displayShorts.isEmpty() -> {
+                                item(key = "shorts_empty_state") {
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 28.dp, vertical = 44.dp),
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Outlined.VideocamOff,
+                                            contentDescription = null,
+                                            tint = HampVidSemantic.colors.foregroundMuted,
+                                            modifier = Modifier.size(36.dp)
+                                        )
+                                        Text(
+                                            text = "No Shorts right now",
+                                            style = MaterialTheme.typography.titleMedium,
+                                            color = MaterialTheme.colorScheme.onBackground
+                                        )
+                                        Text(
+                                            text = "Pull to refresh to check for new short videos.",
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            textAlign = TextAlign.Center
+                                        )
+                                    }
+                                }
+                            }
+
+                            isShortsCategory -> {
+                                item(key = "shorts_tab_header") {
+                                    ShortsSectionHeader(title = "Shorts")
+                                }
+                                items(
+                                    items = allShortRows,
+                                    key = { row -> "shorts_all_" + row.joinToString("_") { it.second.id } }
+                                ) { row ->
+                                    ShortsGridRow(
+                                        shortsRow = row,
+                                        columnCount = shortsColumnCount,
+                                        onOpenShort = { idx -> onOpenShort(displayShorts, idx) }
+                                    )
+                                }
+                            }
+
+                            displayVideos.isEmpty() && displayShorts.isEmpty() -> {
                                 item(key = "empty_state") {
                                     Column(
                                         modifier = Modifier
@@ -254,7 +319,52 @@ fun HomeScreen(
                             }
 
                             columnCount > 1 -> {
-                                items(videoRows, key = { row -> row.joinToString("_") { it.id } }) { row ->
+                                val headRows = videoRows.take(1)
+                                val tailRows = videoRows.drop(1)
+                                items(headRows, key = { row -> row.joinToString("_") { it.id } }) { row ->
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 14.dp),
+                                        horizontalArrangement = Arrangement.spacedBy(14.dp)
+                                    ) {
+                                        row.forEach { video ->
+                                            VideoCard(
+                                                video = video,
+                                                progress = progressById[video.id],
+                                                onClick = { onOpenVideo(video) },
+                                                onSaveOffline = onSaveOfflineVideo?.let { handler -> { handler(video) } },
+                                                roundedThumbnail = true,
+                                                modifier = Modifier.weight(1f)
+                                            )
+                                        }
+                                        repeat(columnCount - row.size) {
+                                            Spacer(modifier = Modifier.weight(1f))
+                                        }
+                                    }
+                                }
+                                if (state.selectedCategory == "All" && shelfShortRows.isNotEmpty()) {
+                                    item(key = "home_shorts_shelf_header") {
+                                        ShortsSectionHeader(
+                                            title = "Shorts",
+                                            onSeeAll = { viewModel.selectCategory("Shorts") }
+                                        )
+                                    }
+                                    items(
+                                        items = shelfShortRows,
+                                        key = { row -> "shorts_shelf_" + row.joinToString("_") { it.second.id } }
+                                    ) { row ->
+                                        ShortsGridRow(
+                                            shortsRow = row,
+                                            columnCount = shortsColumnCount,
+                                            onOpenShort = { idx -> onOpenShort(displayShorts, idx) }
+                                        )
+                                    }
+                                    item(key = "home_shorts_shelf_spacer") {
+                                        Spacer(modifier = Modifier.padding(bottom = 14.dp))
+                                    }
+                                }
+                                items(tailRows, key = { row -> row.joinToString("_") { it.id } }) { row ->
                                     Row(
                                         modifier = Modifier
                                             .fillMaxWidth()
@@ -279,7 +389,38 @@ fun HomeScreen(
                             }
 
                             else -> {
-                                items(displayVideos, key = { it.id }) { video ->
+                                val headVideos = displayVideos.take(1)
+                                val tailVideos = displayVideos.drop(1)
+                                items(headVideos, key = { it.id }) { video ->
+                                    VideoCard(
+                                        video = video,
+                                        progress = progressById[video.id],
+                                        onClick = { onOpenVideo(video) },
+                                        onSaveOffline = onSaveOfflineVideo?.let { handler -> { handler(video) } }
+                                    )
+                                }
+                                if (state.selectedCategory == "All" && shelfShortRows.isNotEmpty()) {
+                                    item(key = "home_shorts_shelf_header") {
+                                        ShortsSectionHeader(
+                                            title = "Shorts",
+                                            onSeeAll = { viewModel.selectCategory("Shorts") }
+                                        )
+                                    }
+                                    items(
+                                        items = shelfShortRows,
+                                        key = { row -> "shorts_shelf_" + row.joinToString("_") { it.second.id } }
+                                    ) { row ->
+                                        ShortsGridRow(
+                                            shortsRow = row,
+                                            columnCount = shortsColumnCount,
+                                            onOpenShort = { idx -> onOpenShort(displayShorts, idx) }
+                                        )
+                                    }
+                                    item(key = "home_shorts_shelf_spacer") {
+                                        Spacer(modifier = Modifier.padding(bottom = 14.dp))
+                                    }
+                                }
+                                items(tailVideos, key = { it.id }) { video ->
                                     VideoCard(
                                         video = video,
                                         progress = progressById[video.id],

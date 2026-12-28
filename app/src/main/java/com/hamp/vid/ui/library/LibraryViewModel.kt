@@ -13,6 +13,7 @@ import com.hamp.vid.data.db.PlaylistModel
 import com.hamp.vid.data.download.DownloadRepository
 import com.hamp.vid.data.download.OfflineDownloadItem
 import com.hamp.vid.data.AppErrorMapper
+import com.hamp.vid.data.ShortsMetadataStore
 import com.hamp.vid.domain.DownloadHubFilter
 import com.hamp.vid.domain.DownloadHubSort
 import com.hamp.vid.domain.ErrorCategory
@@ -67,7 +68,8 @@ class LibraryViewModel(
     private val libraryRepository: LibraryRepository,
     private val downloadRepository: DownloadRepository,
     private val youTubeSyncRepository: YouTubeSyncRepository,
-    initialTab: String?
+    initialTab: String?,
+    private val shortsMetadataStore: ShortsMetadataStore? = null
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(LibraryUiState(activeTab = LibraryTab.fromKey(initialTab)))
@@ -89,6 +91,9 @@ class LibraryViewModel(
 
     val videoCatalog: StateFlow<Map<String, LocalVideoMetadata>> = libraryRepository.videoCatalog
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyMap())
+
+    val knownShortIds: StateFlow<Set<String>> = shortsMetadataStore?.knownShortIds
+        ?: MutableStateFlow(emptySet())
 
     val downloads: StateFlow<List<OfflineDownloadItem>> = downloadRepository.downloads
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())

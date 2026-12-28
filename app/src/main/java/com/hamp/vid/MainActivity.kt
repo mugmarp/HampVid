@@ -149,7 +149,9 @@ import com.hamp.vid.ui.navigation.SettingsRoute
 import com.hamp.vid.ui.navigation.SettingsSponsorBlockRoute
 import com.hamp.vid.ui.navigation.SettingsStorageRoute
 import com.hamp.vid.ui.navigation.SettingsSubscriptionsRoute
+import com.hamp.vid.ui.navigation.ShortsRoute
 import com.hamp.vid.domain.LiveState
+import com.hamp.vid.domain.LiveVideo
 import com.hamp.vid.playback.isLikelyAudioOnlyUri
 import com.hamp.vid.ui.player.FloatingMiniPlayer
 import com.hamp.vid.ui.player.GlobalSaveOfflineSheetHost
@@ -158,6 +160,9 @@ import com.hamp.vid.ui.player.PlayerPipMath
 import com.hamp.vid.ui.player.PlayerScreen
 import com.hamp.vid.ui.player.PlayerViewModel
 import com.hamp.vid.ui.player.SaveOfflineSheetViewModel
+import com.hamp.vid.ui.shorts.ShortsPlayerScreen
+import com.hamp.vid.ui.shorts.ShortsPlayerViewModel
+import com.hamp.vid.ui.shorts.ShortsSessionHolder
 import com.hamp.vid.ui.player.buildPipParams
 import com.hamp.vid.ui.player.isPipSupported
 import com.hamp.vid.ui.player.rememberPipModeState
@@ -457,6 +462,23 @@ private fun HampVidAppShell(
         }
     }
 
+    fun openShortsSession(shorts: List<LiveVideo>, startIndex: Int) {
+        if (shorts.isEmpty()) return
+        val safeIdx = startIndex.coerceIn(0, shorts.lastIndex)
+        val startVideo = shorts[safeIdx]
+        app.shortsMetadataStore.markShorts(shorts.map { it.id })
+        HampVidPlaybackHost.pauseForExternalPlayer()
+        ShortsSessionHolder.setSession(shorts)
+        navController.navigate(
+            ShortsRoute(
+                startVideoId = startVideo.id,
+                startIndex = safeIdx
+            )
+        ) {
+            launchSingleTop = true
+        }
+    }
+
     fun closeMiniPlayer() {
         HampVidPlaybackHost.closeSession(playbackHolder.activeViewModel.value) {
             runCatching {
@@ -675,7 +697,8 @@ private fun HampVidAppShell(
     }
 
     val isOnPlayerRoute = currentDest?.hasRoute<PlayerRoute>() == true
-    val isMinimizedInApp = activePlayerVm != null && !isOnPlayerRoute && !isInPipMode
+    val isOnShortsRoute = currentDest?.hasRoute<ShortsRoute>() == true
+    val isMinimizedInApp = activePlayerVm != null && !isOnPlayerRoute && !isOnShortsRoute && !isInPipMode
     val isAudioOnlyMinimized = activeMiniState != null &&
         com.hamp.vid.ui.player.MiniPlayerRouting.shouldUseDockedAudioBar(
             audioOnlyMode = activeMiniState.audioOnlyMode,
@@ -843,7 +866,8 @@ private fun HampVidAppShell(
             }
 
             val showOfflineBanner = (networkProfile.isOffline || networkProfile.isCaptivePortal) &&
-                currentDest?.hasRoute<PlayerRoute>() != true
+                currentDest?.hasRoute<PlayerRoute>() != true &&
+                currentDest?.hasRoute<ShortsRoute>() != true
             Column(modifier = Modifier.weight(1f).fillMaxSize()) {
                 AnimatedVisibility(
                     visible = showOfflineBanner,
@@ -924,7 +948,8 @@ private fun HampVidAppShell(
                                 HomeViewModel(
                                     youTubeRepository = appInstance.youTubeRepository,
                                     libraryRepository = appInstance.libraryRepository,
-                                    subscriptionBadgeTracker = appInstance.subscriptionBadgeTracker
+                                    subscriptionBadgeTracker = appInstance.subscriptionBadgeTracker,
+                                    shortsMetadataStore = appInstance.shortsMetadataStore
                                 )
                             }
                         )
@@ -937,12 +962,19 @@ private fun HampVidAppShell(
                         HomeScreen(
                             viewModel = vm,
                             onOpenVideo = { video ->
-                                openPlayerSession(
-                                    videoId = video.id,
-                                    title = video.title,
-                                    channel = video.channel,
-                                    thumbnail = video.thumbnail
-                                )
+                                if (video.isShort) {
+                                    openShortsSession(listOf(video), 0)
+                                } else {
+                                    openPlayerSession(
+                                        videoId = video.id,
+                                        title = video.title,
+                                        channel = video.channel,
+                                        thumbnail = video.thumbnail
+                                    )
+                                }
+                            },
+                            onOpenShort = { shorts, index ->
+                                openShortsSession(shorts, index)
                             },
                             onSaveOfflineVideo = { video ->
                                 val activeState = activePlayerVm?.uiState?.value
@@ -978,12 +1010,16 @@ private fun HampVidAppShell(
                         SearchScreen(
                             viewModel = vm,
                             onOpenVideo = { video ->
-                                openPlayerSession(
-                                    videoId = video.id,
-                                    title = video.title,
-                                    channel = video.channel,
-                                    thumbnail = video.thumbnail
-                                )
+                                if (video.isShort) {
+                                    openShortsSession(listOf(video), 0)
+                                } else {
+                                    openPlayerSession(
+                                        videoId = video.id,
+                                        title = video.title,
+                                        channel = video.channel,
+                                        thumbnail = video.thumbnail
+                                    )
+                                }
                             },
                             onSaveOfflineVideo = { video ->
                                 val activeState = activePlayerVm?.uiState?.value
@@ -1009,7 +1045,8 @@ private fun HampVidAppShell(
                                     libraryRepository = appInstance.libraryRepository,
                                     downloadRepository = appInstance.downloadRepository,
                                     youTubeSyncRepository = appInstance.youTubeSyncRepository,
-                                    initialTab = pendingLibraryTabKey ?: args.initialTab
+                                    initialTab = pendingLibraryTabKey ?: args.initialTab,
+                                    shortsMetadataStore = appInstance.shortsMetadataStore
                                 )
                             }
                         )
@@ -1037,6 +1074,9 @@ private fun HampVidAppShell(
                                     startIndex = startIndex,
                                     queueOfflineDownloads = queueOffline
                                 )
+                            },
+                            onOpenShort = { shorts, index ->
+                                openShortsSession(shorts, index)
                             },
                             reselectToken = libraryReselectToken
                         )
@@ -1177,6 +1217,40 @@ private fun HampVidAppShell(
                                 }
                             )
                         }
+                    }
+
+                    composable<ShortsRoute> { entry ->
+                        val args = entry.toRoute<ShortsRoute>()
+                        val initialShorts = remember(args.startVideoId) {
+                            ShortsSessionHolder.resolveForRoute(args.startVideoId)
+                        }
+                        val vm: ShortsPlayerViewModel = viewModel(
+                            factory = hampVidViewModelFactory { appInstance ->
+                                ShortsPlayerViewModel(
+                                    initialShorts = initialShorts,
+                                    initialIndex = args.startIndex,
+                                    youTubeRepository = appInstance.youTubeRepository,
+                                    libraryRepository = appInstance.libraryRepository,
+                                    shortsMetadataStore = appInstance.shortsMetadataStore
+                                )
+                            }
+                        )
+                        ShortsPlayerScreen(
+                            viewModel = vm,
+                            onBack = {
+                                if (navController.previousBackStackEntry != null) {
+                                    navController.popBackStack()
+                                }
+                            },
+                            onOpenInFullPlayer = { short ->
+                                openPlayerSession(
+                                    videoId = short.id,
+                                    title = short.title,
+                                    channel = short.channel,
+                                    thumbnail = short.thumbnail
+                                )
+                            }
+                        )
                     }
                 }
             }
