@@ -225,6 +225,8 @@ class PlayerViewModel(
     private var relatedJob: Job? = null
     private var commentsJob: Job? = null
     private var commentsLoadMoreJob: Job? = null
+    private val commentReplyJobs = mutableMapOf<String, Job>()
+    private var commentSortGeneration: Long = 0L
     private var watchNextJob: Job? = null
     private var captionJob: Job? = null
     private val prefetchedVideoIds = HashSet<String>()
@@ -488,6 +490,9 @@ class PlayerViewModel(
         relatedJob?.cancel()
         commentsJob?.cancel()
         commentsLoadMoreJob?.cancel()
+        commentReplyJobs.values.forEach { it.cancel() }
+        commentReplyJobs.clear()
+        commentSortGeneration++
         watchNextJob?.cancel()
         captionJob?.cancel()
         socialCoordinator.cancelDownloadSourcesRefresh()
@@ -1439,12 +1444,21 @@ class PlayerViewModel(
         _uiState.update { cur ->
             if (cur.videoId != targetVideoId) cur else cur.copy(commentsLoading = true, commentsError = null, commentsErrorDetail = null)
         }
+        val targetSortGeneration = commentSortGeneration
         commentsJob = viewModelScope.launch {
             runCatching { youTubeRepository.fetchYouTubeComments(targetVideoId) }
                 .onSuccess { resp ->
-                    if (targetVideoId != activeVideoId) return@onSuccess
-                    _uiState.update {
-                        it.copy(
+                    if (targetVideoId != activeVideoId || targetSortGeneration != commentSortGeneration) return@onSuccess
+                    var pendingSortResync: com.hamp.vid.domain.CommentSort? = null
+                    _uiState.update { cur ->
+                        val mergedTokens = resp.sortOptions.ifEmpty { cur.commentSortTokens }
+                        if (cur.commentSort != com.hamp.vid.domain.CommentSort.TOP &&
+                            !cur.commentSortTokens.containsKey(cur.commentSort) &&
+                            mergedTokens.containsKey(cur.commentSort)
+                        ) {
+                            pendingSortResync = cur.commentSort
+                        }
+                        cur.copy(
                             comments = resp.items,
                             commentCount = resp.commentCount,
                             commentsNextPage = resp.nextPage,
@@ -1452,9 +1466,10 @@ class PlayerViewModel(
                             commentsLoading = false,
                             commentsError = null,
                             commentsErrorDetail = null,
-                            commentSortTokens = resp.sortOptions.ifEmpty { it.commentSortTokens }
+                            commentSortTokens = mergedTokens
                         )
                     }
+                    pendingSortResync?.let { selectCommentSort(it, force = true) }
                 }
                 .onFailure { err ->
                     if (targetVideoId != activeVideoId) return@onFailure
@@ -1479,11 +1494,12 @@ class PlayerViewModel(
         if (state.offlineOnly || state.commentsLoadingMore) return
         val targetId = state.videoId
         commentsLoadMoreJob?.cancel()
+        val targetSortGeneration = commentSortGeneration
         commentsLoadMoreJob = viewModelScope.launch {
             _uiState.update { it.copy(commentsLoadingMore = true, commentsPageError = null, commentsPageErrorDetail = null) }
             runCatching { youTubeRepository.fetchYouTubeComments(targetId, next) }
                 .onSuccess { resp ->
-                    if (targetId != activeVideoId) return@onSuccess
+                    if (targetId != activeVideoId || targetSortGeneration != commentSortGeneration) return@onSuccess
                     _uiState.update { cur ->
                         val merged = (cur.comments + resp.items).distinctBy { it.id }
                         cur.copy(
@@ -1496,7 +1512,7 @@ class PlayerViewModel(
                     }
                 }
                 .onFailure { err ->
-                    if (targetId != activeVideoId) return@onFailure
+                    if (targetId != activeVideoId || targetSortGeneration != commentSortGeneration) return@onFailure
                     val mapped = com.hamp.vid.data.AppErrorMapper.from(
                         err,
                         context = com.hamp.vid.domain.ErrorContext.COMMENTS
@@ -1512,9 +1528,9 @@ class PlayerViewModel(
         }
     }
 
-    fun selectCommentSort(sort: com.hamp.vid.domain.CommentSort) {
+    fun selectCommentSort(sort: com.hamp.vid.domain.CommentSort, force: Boolean = false) {
         val state = _uiState.value
-        if (state.commentSort == sort || state.offlineOnly) return
+        if ((!force && state.commentSort == sort) || state.offlineOnly) return
         val sortToken = state.commentSortTokens[sort]
         if (sortToken.isNullOrBlank()) {
             _uiState.update { it.copy(commentSort = sort) }
@@ -1523,10 +1539,16 @@ class PlayerViewModel(
         val targetId = state.videoId
         commentsJob?.cancel()
         commentsLoadMoreJob?.cancel()
+        commentReplyJobs.values.forEach { it.cancel() }
+        commentReplyJobs.clear()
+        val targetSortGeneration = ++commentSortGeneration
         _uiState.update {
             it.copy(
                 commentSort = sort,
+                comments = emptyList(),
+                commentsNextPage = null,
                 commentsLoading = true,
+                commentsLoadingMore = false,
                 commentsError = null,
                 commentsErrorDetail = null,
                 commentsPageError = null,
@@ -1541,7 +1563,7 @@ class PlayerViewModel(
         commentsJob = viewModelScope.launch {
             runCatching { youTubeRepository.fetchYouTubeComments(targetId, sortToken) }
                 .onSuccess { resp ->
-                    if (targetId != activeVideoId) return@onSuccess
+                    if (targetId != activeVideoId || targetSortGeneration != commentSortGeneration) return@onSuccess
                     _uiState.update { cur ->
                         cur.copy(
                             comments = resp.items,
@@ -1556,7 +1578,7 @@ class PlayerViewModel(
                     }
                 }
                 .onFailure { err ->
-                    if (targetId != activeVideoId) return@onFailure
+                    if (targetId != activeVideoId || targetSortGeneration != commentSortGeneration) return@onFailure
                     val mapped = com.hamp.vid.data.AppErrorMapper.from(
                         err,
                         context = com.hamp.vid.domain.ErrorContext.COMMENTS
@@ -1591,25 +1613,30 @@ class PlayerViewModel(
     fun loadMoreCommentReplies(commentId: String) {
         val state = _uiState.value
         if (state.offlineOnly || commentId in state.loadingRepliesCommentIds) return
-        val nextToken = state.commentRepliesNextPage[commentId]
-            ?: state.comments.firstOrNull { it.id == commentId }?.repliesContinuation
-            ?: return
+        val nextToken = if (state.commentRepliesNextPage.containsKey(commentId)) {
+            state.commentRepliesNextPage[commentId]
+        } else {
+            state.comments.firstOrNull { it.id == commentId }?.repliesContinuation
+        } ?: return
         val hasExisting = !state.commentRepliesByParentId[commentId].isNullOrEmpty()
         fetchRepliesForComment(commentId, nextToken, append = hasExisting)
     }
 
     private fun fetchRepliesForComment(commentId: String, token: String, append: Boolean) {
         val targetVideoId = activeVideoId
+        val targetSortGeneration = commentSortGeneration
+        commentReplyJobs[commentId]?.cancel()
         _uiState.update {
             it.copy(
                 loadingRepliesCommentIds = it.loadingRepliesCommentIds + commentId,
                 commentRepliesErrors = it.commentRepliesErrors - commentId
             )
         }
-        viewModelScope.launch {
+        commentReplyJobs[commentId] = viewModelScope.launch {
             runCatching { youTubeRepository.fetchYouTubeCommentReplies(token) }
                 .onSuccess { resp ->
-                    if (targetVideoId != activeVideoId) return@onSuccess
+                    if (targetVideoId != activeVideoId || targetSortGeneration != commentSortGeneration) return@onSuccess
+                    commentReplyJobs.remove(commentId)
                     _uiState.update { cur ->
                         val existing = if (append) cur.commentRepliesByParentId[commentId].orEmpty() else emptyList()
                         val merged = (existing + resp.items).distinctBy { it.id }
@@ -1622,7 +1649,8 @@ class PlayerViewModel(
                     }
                 }
                 .onFailure { err ->
-                    if (targetVideoId != activeVideoId) return@onFailure
+                    if (targetVideoId != activeVideoId || targetSortGeneration != commentSortGeneration) return@onFailure
+                    commentReplyJobs.remove(commentId)
                     val mapped = com.hamp.vid.data.AppErrorMapper.from(
                         err,
                         context = com.hamp.vid.domain.ErrorContext.COMMENTS

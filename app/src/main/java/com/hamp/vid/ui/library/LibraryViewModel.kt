@@ -372,8 +372,10 @@ class LibraryViewModel(
     fun removeHistoryItem(videoId: String) {
         viewModelScope.launch {
             runCatching { libraryRepository.removeHistoryItem(videoId) }
-                .onSuccess {
-                    _uiState.update { it.copy(snackbarMessage = "Removed from history", snackbarError = null) }
+                .onSuccess { removed ->
+                    if (removed) {
+                        _uiState.update { it.copy(snackbarMessage = "Removed from history", snackbarError = null) }
+                    }
                 }
                 .onFailure { err ->
                     val mapped = AppErrorMapper.from(err, context = ErrorContext.PLAYLIST)
@@ -396,8 +398,9 @@ class LibraryViewModel(
                 }
                 .onFailure { err ->
                     android.util.Log.w("LibraryViewModel", "Failed toggling Watch later", err)
+                    val mapped = AppErrorMapper.from(err, context = ErrorContext.PLAYLIST)
                     _uiState.update {
-                        it.copy(snackbarMessage = "Could not update saved list", snackbarError = null)
+                        it.copy(snackbarMessage = mapped.message, snackbarError = mapped)
                     }
                 }
         }

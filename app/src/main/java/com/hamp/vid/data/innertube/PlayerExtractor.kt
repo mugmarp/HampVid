@@ -832,6 +832,14 @@ object PlayerExtractor {
         return kotlin.math.round(num * mult).toLong()
     }
 
+    internal fun parseReplyCountText(viewText: String): Long {
+        val token = Regex("""(\d+(?:,\d+)*(?:\.\d+)?\s*[KMB]?)""", RegexOption.IGNORE_CASE)
+            .find(viewText)
+            ?.groupValues?.get(1)
+            ?: return 0L
+        return parseCount(token) ?: 0L
+    }
+
     private fun continuationToken(item: JSONObject): String? {
         val renderer = item.optJSONObject("continuationItemRenderer") ?: return null
         val token = renderer.optJSONObject("continuationEndpoint")
@@ -955,8 +963,7 @@ object PlayerExtractor {
             val viewText = BrowseExtractor.extractText(
                 repliesRenderer.optJSONObject("viewReplies")?.optJSONObject("buttonRenderer")?.opt("text")
             )
-            val parsedCount = Regex("""\d+(?:,\d+)*""").find(viewText)
-                ?.value?.replace(",", "")?.toLongOrNull() ?: 0L
+            val parsedCount = parseReplyCountText(viewText)
             return cont to parsedCount
         }
 
@@ -1054,7 +1061,8 @@ object PlayerExtractor {
                 val replyCount = (parseCount(toolbar?.opt("replyCount")) ?: 0L).coerceAtLeast(repliesFromBtn)
                 val isCreator = author.optBoolean("isCreator", false)
                 val isPinned = viewModel.optString("pinnedText").isNotBlank() ||
-                    properties.optJSONObject("authorBadge") != null
+                    properties.optString("pinnedText").isNotBlank() ||
+                    entity.optJSONObject("pinnedCommentBadge") != null
                 items[id] = LiveComment(
                     id = id,
                     author = BrowseExtractor.extractText(author.opt("displayName")),

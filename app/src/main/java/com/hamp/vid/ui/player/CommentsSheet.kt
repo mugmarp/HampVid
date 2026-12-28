@@ -6,6 +6,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -75,7 +76,9 @@ internal fun CommentsPreviewCard(
     modifier: Modifier = Modifier
 ) {
     val countLabel = state.commentCount?.let { formatCompactCount(it) }
-    val preview = state.comments.firstOrNull()
+    val preview = remember(state.comments, state.commentSort, state.commentSortTokens) {
+        sortCommentsForDisplay(state.comments, state.commentSort, state.commentSortTokens).firstOrNull()
+    }
     val interactive = !state.commentsDisabled && (preview != null || state.comments.isNotEmpty() || (!state.offlineOnly && state.commentsError == null))
 
     Column(
@@ -228,19 +231,7 @@ internal fun CommentsBottomSheet(
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val displayedComments = remember(state.comments, state.commentSort, state.commentSortTokens) {
-        if (state.commentSortTokens.containsKey(state.commentSort) || state.comments.isEmpty()) {
-            state.comments
-        } else {
-            when (state.commentSort) {
-                CommentSort.TOP -> state.comments.sortedWith(
-                    compareByDescending<LiveComment> { it.isPinned }
-                        .thenByDescending { it.likes }
-                )
-                CommentSort.NEWEST -> state.comments.sortedWith(
-                    compareBy { estimatePublishedMinutesAgo(it.published) }
-                )
-            }
-        }
+        sortCommentsForDisplay(state.comments, state.commentSort, state.commentSortTokens)
     }
 
     ModalBottomSheet(
@@ -293,8 +284,8 @@ internal fun CommentsBottomSheet(
                 }
             }
 
-            // Sort chips row (Top / Newest)
-            if (!state.commentsDisabled) {
+            // Sort chips row (Top / Newest) — hidden in offline-only mode where sorting is unavailable
+            if (!state.commentsDisabled && (!state.offlineOnly || state.comments.isNotEmpty())) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -302,39 +293,40 @@ internal fun CommentsBottomSheet(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    CommentSort.entries.forEach { sort ->
-                        val selected = state.commentSort == sort
-                        Box(
-                            modifier = Modifier
-                                .minimumInteractiveComponentSize()
-                                .clip(RoundedCornerShape(18.dp))
-                                .background(
-                                    if (selected) MaterialTheme.colorScheme.primary
-                                    else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f)
+                    if (!state.offlineOnly) {
+                        CommentSort.entries.forEach { sort ->
+                            val selected = state.commentSort == sort
+                            Box(
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .clip(RoundedCornerShape(18.dp))
+                                    .background(
+                                        if (selected) MaterialTheme.colorScheme.primary
+                                        else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f)
+                                    )
+                                    .clickable(role = Role.Tab) { onSelectSort(sort) }
+                                    .padding(horizontal = 14.dp, vertical = 7.dp)
+                                    .testTag("comments_sort_${sort.key}"),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = sort.label,
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+                                    color = if (selected) {
+                                        MaterialTheme.colorScheme.onPrimary
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurface
+                                    }
                                 )
-                                .clickable(role = Role.Tab) { onSelectSort(sort) }
-                                .padding(horizontal = 14.dp, vertical = 7.dp)
-                                .testTag("comments_sort_${sort.key}"),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text(
-                                text = sort.label,
-                                style = MaterialTheme.typography.labelLarge,
-                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                                color = if (selected) {
-                                    MaterialTheme.colorScheme.onPrimary
-                                } else {
-                                    MaterialTheme.colorScheme.onSurface
-                                }
-                            )
+                            }
                         }
-                    }
-                    if (state.offlineOnly && state.comments.isNotEmpty()) {
-                        Spacer(modifier = Modifier.weight(1f))
+                    } else {
                         Text(
                             text = "Saved offline",
                             style = MaterialTheme.typography.labelSmall,
-                            color = HampVidSemantic.colors.foregroundMuted
+                            color = HampVidSemantic.colors.foregroundMuted,
+                            modifier = Modifier.padding(vertical = 4.dp)
                         )
                     }
                 }
@@ -537,17 +529,14 @@ private fun CommentThreadItem(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .height(IntrinsicSize.Min)
                     .padding(start = 16.dp, top = 4.dp)
             ) {
                 Box(
                     modifier = Modifier
                         .width(2.dp)
-                        .height(
-                            when {
-                                loadedReplies.isNotEmpty() -> 24.dp
-                                else -> 28.dp
-                            }
-                        )
+                        .fillMaxHeight()
+                        .padding(vertical = 2.dp)
                         .clip(RoundedCornerShape(1.dp))
                         .background(MaterialTheme.colorScheme.outlineVariant)
                 )
@@ -650,33 +639,36 @@ private fun CommentContentRow(
                 }
             }
             Row(
+                modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                if (comment.isCreator) {
-                    Surface(
-                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.88f),
-                        shape = RoundedCornerShape(10.dp)
-                    ) {
+                Box(modifier = Modifier.weight(1f, fill = false)) {
+                    if (comment.isCreator) {
+                        Surface(
+                            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.88f),
+                            shape = RoundedCornerShape(10.dp)
+                        ) {
+                            Text(
+                                text = comment.author,
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.surface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)
+                            )
+                        }
+                    } else {
                         Text(
                             text = comment.author,
-                            style = MaterialTheme.typography.labelMedium,
+                            style = MaterialTheme.typography.labelLarge,
                             fontWeight = FontWeight.SemiBold,
-                            color = MaterialTheme.colorScheme.surface,
+                            color = MaterialTheme.colorScheme.onSurface,
                             maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
-                } else {
-                    Text(
-                        text = comment.author,
-                        style = MaterialTheme.typography.labelLarge,
-                        fontWeight = FontWeight.SemiBold,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
                 }
                 if (comment.published.isNotBlank()) {
                     Text(
@@ -770,9 +762,26 @@ private fun CommentAvatar(
     }
 }
 
+internal fun sortCommentsForDisplay(
+    comments: List<LiveComment>,
+    sort: CommentSort,
+    sortTokens: Map<CommentSort, String>
+): List<LiveComment> {
+    if (sortTokens.containsKey(sort) || comments.isEmpty()) return comments
+    return when (sort) {
+        CommentSort.TOP -> comments.sortedWith(
+            compareByDescending<LiveComment> { it.isPinned }
+                .thenByDescending { it.likes }
+        )
+        CommentSort.NEWEST -> comments.sortedWith(
+            compareBy { estimatePublishedMinutesAgo(it.published) }
+        )
+    }
+}
+
 internal fun formatCompactCount(count: Long): String = when {
-    count >= 1_000_000_000L -> String.format(java.util.Locale.US, "%.1fB", count / 1_000_000_000.0).replace(".0B", "B")
-    count >= 1_000_000L -> String.format(java.util.Locale.US, "%.1fM", count / 1_000_000.0).replace(".0M", "M")
+    count >= 999_500_000L -> String.format(java.util.Locale.US, "%.1fB", count / 1_000_000_000.0).replace(".0B", "B")
+    count >= 999_500L -> String.format(java.util.Locale.US, "%.1fM", count / 1_000_000.0).replace(".0M", "M")
     count >= 1_000L -> String.format(java.util.Locale.US, "%.1fK", count / 1_000.0).replace(".0K", "K")
     else -> count.toString()
 }

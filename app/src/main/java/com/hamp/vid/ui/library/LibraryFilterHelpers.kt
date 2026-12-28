@@ -41,7 +41,7 @@ object LibraryFilterHelpers {
             val progress = item.progress.coerceIn(0f, 1f)
             val matchesFilter = when (filter) {
                 HistoryFilterChip.ALL -> true
-                HistoryFilterChip.IN_PROGRESS -> progress in 0.05f..0.899f
+                HistoryFilterChip.IN_PROGRESS -> progress >= 0.05f && progress < 0.90f
                 HistoryFilterChip.WATCHED -> progress >= 0.90f
             }
             if (!matchesFilter) return@filter false
@@ -68,8 +68,8 @@ object LibraryFilterHelpers {
             set(Calendar.MILLISECOND, 0)
         }
         val startOfToday = cal.timeInMillis
-        val startOfYesterday = startOfToday - 86_400_000L
-        val startOfWeek = startOfToday - 6L * 86_400_000L
+        val startOfYesterday = (cal.clone() as Calendar).apply { add(Calendar.DAY_OF_YEAR, -1) }.timeInMillis
+        val startOfWeek = (cal.clone() as Calendar).apply { add(Calendar.DAY_OF_YEAR, -6) }.timeInMillis
 
         val buckets = linkedMapOf<String, Pair<String, MutableList<T>>>(
             "today" to ("Today" to mutableListOf()),
@@ -96,6 +96,26 @@ object LibraryFilterHelpers {
                     items = pair.second
                 )
             }
+    }
+
+    /**
+     * Groups offline downloads so active/queued/paused/failed items appear first under "In progress"
+     * instead of sinking into "Earlier" when their downloadedAt timestamp is 0.
+     */
+    fun groupOfflineDownloadsByDate(
+        items: List<OfflineDownloadItem>,
+        nowMs: Long = System.currentTimeMillis()
+    ): List<DateGroupedSection<OfflineDownloadItem>> {
+        if (items.isEmpty()) return emptyList()
+        val (inProgress, completed) = items.partition { it.status != "completed" }
+        val result = mutableListOf<DateGroupedSection<OfflineDownloadItem>>()
+        if (inProgress.isNotEmpty()) {
+            result.add(DateGroupedSection(key = "in_progress", label = "In progress", items = inProgress))
+        }
+        if (completed.isNotEmpty()) {
+            result.addAll(groupByDateBucket(completed, timestampSelector = { it.downloadedAt }, nowMs = nowMs))
+        }
+        return result
     }
 
     fun parseDurationToSeconds(duration: String?): Long {

@@ -291,13 +291,47 @@ fun LibraryScreen(
     }
     val offlineDateSections = remember(filteredDownloads, state.downloadsSort) {
         if (state.downloadsSort == DownloadHubSort.NEWEST) {
-            LibraryFilterHelpers.groupByDateBucket(
-                items = filteredDownloads,
-                timestampSelector = { it.downloadedAt }
-            )
+            LibraryFilterHelpers.groupOfflineDownloadsByDate(items = filteredDownloads)
         } else {
             emptyList()
         }
+    }
+    val renderDownloadCard: @Composable (OfflineDownloadItem) -> Unit = { item ->
+        DownloadHubCard(
+            item = item,
+            onOpenOffline = {
+                if (item.status == "completed" && item.uri != null) {
+                    onOpenVideo(
+                        item.videoId,
+                        item.effectiveTitle,
+                        item.channel,
+                        item.thumbnail,
+                        item.uri,
+                        null,
+                        0,
+                        true
+                    )
+                }
+            },
+            onOpenSourceOnline = {
+                onOpenVideo(
+                    item.videoId,
+                    item.effectiveTitle,
+                    item.channel,
+                    item.thumbnail,
+                    null,
+                    null,
+                    0,
+                    false
+                )
+            },
+            onPause = { viewModel.pauseDownload(item) },
+            onResumeOrRetry = { resumeDownloadWithNotificationCheck(item) },
+            onRename = { downloadToRenameId = item.id },
+            onSaveToDevice = { launchSaveToDevice(item) },
+            onExport = { viewModel.exportDownload(context, item) },
+            onDelete = { downloadToDeleteId = item.id }
+        )
     }
     val filteredHistory = remember(history, catalog, state.historySearchQuery, state.historyFilter) {
         LibraryFilterHelpers.filterHistory(
@@ -705,41 +739,7 @@ fun LibraryScreen(
                                                     ) {
                                                         pair.forEach { item ->
                                                             Box(modifier = Modifier.weight(1f)) {
-                                                                DownloadHubCard(
-                                                                    item = item,
-                                                                    onOpenOffline = {
-                                                                        if (item.status == "completed" && item.uri != null) {
-                                                                            onOpenVideo(
-                                                                                item.videoId,
-                                                                                item.effectiveTitle,
-                                                                                item.channel,
-                                                                                item.thumbnail,
-                                                                                item.uri,
-                                                                                null,
-                                                                                0,
-                                                                                true
-                                                                            )
-                                                                        }
-                                                                    },
-                                                                    onOpenSourceOnline = {
-                                                                        onOpenVideo(
-                                                                            item.videoId,
-                                                                            item.effectiveTitle,
-                                                                            item.channel,
-                                                                            item.thumbnail,
-                                                                            null,
-                                                                            null,
-                                                                            0,
-                                                                            false
-                                                                        )
-                                                                    },
-                                                                    onPause = { viewModel.pauseDownload(item) },
-                                                                    onResumeOrRetry = { resumeDownloadWithNotificationCheck(item) },
-                                                                    onRename = { downloadToRenameId = item.id },
-                                                                    onSaveToDevice = { launchSaveToDevice(item) },
-                                                                    onExport = { viewModel.exportDownload(context, item) },
-                                                                    onDelete = { downloadToDeleteId = item.id }
-                                                                )
+                                                                renderDownloadCard(item)
                                                             }
                                                         }
                                                         if (pair.size == 1) Spacer(modifier = Modifier.weight(1f))
@@ -747,41 +747,7 @@ fun LibraryScreen(
                                                 }
                                             } else {
                                                 items(section.items, key = { "od_${section.key}_${it.fileName}" }) { item ->
-                                                    DownloadHubCard(
-                                                        item = item,
-                                                        onOpenOffline = {
-                                                            if (item.status == "completed" && item.uri != null) {
-                                                                onOpenVideo(
-                                                                    item.videoId,
-                                                                    item.effectiveTitle,
-                                                                    item.channel,
-                                                                    item.thumbnail,
-                                                                    item.uri,
-                                                                    null,
-                                                                    0,
-                                                                    true
-                                                                )
-                                                            }
-                                                        },
-                                                        onOpenSourceOnline = {
-                                                            onOpenVideo(
-                                                                item.videoId,
-                                                                item.effectiveTitle,
-                                                                item.channel,
-                                                                item.thumbnail,
-                                                                null,
-                                                                null,
-                                                                0,
-                                                                false
-                                                            )
-                                                        },
-                                                        onPause = { viewModel.pauseDownload(item) },
-                                                        onResumeOrRetry = { resumeDownloadWithNotificationCheck(item) },
-                                                        onRename = { downloadToRenameId = item.id },
-                                                        onSaveToDevice = { launchSaveToDevice(item) },
-                                                        onExport = { viewModel.exportDownload(context, item) },
-                                                        onDelete = { downloadToDeleteId = item.id }
-                                                    )
+                                                    renderDownloadCard(item)
                                                 }
                                             }
                                         }
@@ -794,41 +760,7 @@ fun LibraryScreen(
                                             ) {
                                                 pair.forEach { item ->
                                                     Box(modifier = Modifier.weight(1f)) {
-                                                        DownloadHubCard(
-                                                            item = item,
-                                                            onOpenOffline = {
-                                                                if (item.status == "completed" && item.uri != null) {
-                                                                    onOpenVideo(
-                                                                        item.videoId,
-                                                                        item.effectiveTitle,
-                                                                        item.channel,
-                                                                        item.thumbnail,
-                                                                        item.uri,
-                                                                        null,
-                                                                        0,
-                                                                        true
-                                                                    )
-                                                                }
-                                                            },
-                                                            onOpenSourceOnline = {
-                                                                onOpenVideo(
-                                                                    item.videoId,
-                                                                    item.effectiveTitle,
-                                                                    item.channel,
-                                                                    item.thumbnail,
-                                                                    null,
-                                                                    null,
-                                                                    0,
-                                                                    false
-                                                                )
-                                                            },
-                                                            onPause = { viewModel.pauseDownload(item) },
-                                                            onResumeOrRetry = { resumeDownloadWithNotificationCheck(item) },
-                                                            onRename = { downloadToRenameId = item.id },
-                                                            onSaveToDevice = { launchSaveToDevice(item) },
-                                                            onExport = { viewModel.exportDownload(context, item) },
-                                                            onDelete = { downloadToDeleteId = item.id }
-                                                        )
+                                                        renderDownloadCard(item)
                                                     }
                                                 }
                                                 if (pair.size == 1) Spacer(modifier = Modifier.weight(1f))
@@ -836,41 +768,7 @@ fun LibraryScreen(
                                         }
                                     } else {
                                         items(filteredDownloads, key = { it.fileName }) { item ->
-                                            DownloadHubCard(
-                                                item = item,
-                                                onOpenOffline = {
-                                                    if (item.status == "completed" && item.uri != null) {
-                                                        onOpenVideo(
-                                                            item.videoId,
-                                                            item.effectiveTitle,
-                                                            item.channel,
-                                                            item.thumbnail,
-                                                            item.uri,
-                                                            null,
-                                                            0,
-                                                            true
-                                                        )
-                                                    }
-                                                },
-                                                onOpenSourceOnline = {
-                                                    onOpenVideo(
-                                                        item.videoId,
-                                                        item.effectiveTitle,
-                                                        item.channel,
-                                                        item.thumbnail,
-                                                        null,
-                                                        null,
-                                                        0,
-                                                        false
-                                                    )
-                                                },
-                                                onPause = { viewModel.pauseDownload(item) },
-                                                onResumeOrRetry = { resumeDownloadWithNotificationCheck(item) },
-                                                onRename = { downloadToRenameId = item.id },
-                                                onSaveToDevice = { launchSaveToDevice(item) },
-                                                onExport = { viewModel.exportDownload(context, item) },
-                                                onDelete = { downloadToDeleteId = item.id }
-                                            )
+                                            renderDownloadCard(item)
                                         }
                                     }
                                 }
@@ -957,8 +855,12 @@ fun LibraryScreen(
                                         item(key = "playlists_empty") {
                                             LibraryEmptyState(
                                                 icon = Icons.AutoMirrored.Outlined.List,
-                                                title = "No local playlists yet",
-                                                detail = "Create a HampVid playlist to organize videos on this device."
+                                                title = if (authState.hasYouTubeScope) "No playlists yet" else "No local playlists yet",
+                                                detail = if (authState.hasYouTubeScope) {
+                                                    "Create a playlist or sync your YouTube playlists from Account."
+                                                } else {
+                                                    "Create a HampVid playlist to organize videos on this device."
+                                                }
                                             )
                                         }
                                     } else if (isTwoColumn) {
@@ -1592,6 +1494,7 @@ fun LibraryScreen(
             channel = channel,
             thumbnail = thumbnail,
             isSaved = vid in savedIdSet,
+            isInHistory = vid in historyEntityById,
             onDismiss = { historyOptionsVideoId = null },
             onPlayNow = {
                 onOpenVideo(vid, title, channel, thumbnail, null, null, 0, false)

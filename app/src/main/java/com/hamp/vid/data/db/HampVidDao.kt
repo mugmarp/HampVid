@@ -25,7 +25,7 @@ interface HampVidDao {
     suspend fun pruneHistory(keepLimit: Int = 100)
 
     @Query("DELETE FROM history WHERE videoId = :videoId")
-    suspend fun deleteHistoryItem(videoId: String)
+    suspend fun deleteHistoryItem(videoId: String): Int
 
     @Query("DELETE FROM history")
     suspend fun clearHistory()

@@ -146,10 +146,80 @@ class Phase3CommentsAndLibraryTest {
         assertEquals("42", formatCompactCount(42L))
         assertEquals("1K", formatCompactCount(1_000L))
         assertEquals("1.5K", formatCompactCount(1_500L))
+        assertEquals("999.5K", formatCompactCount(999_499L))
+        assertEquals("1M", formatCompactCount(999_500L))
+        assertEquals("1M", formatCompactCount(999_999L))
         assertEquals("2M", formatCompactCount(2_000_000L))
+        assertEquals("1B", formatCompactCount(999_999_999L))
         assertEquals("1B", formatCompactCount(1_000_000_000L))
         assertEquals("1B", formatCompactCount(1_020_000_000L))
         assertTrue(estimatePublishedMinutesAgo("30 minutes ago") < estimatePublishedMinutesAgo("2 hours ago"))
         assertTrue(estimatePublishedMinutesAgo("3 days ago") < estimatePublishedMinutesAgo("2 weeks ago"))
+    }
+
+    @Test
+    fun `filterHistory has no gap between 0_899 and 0_90`() {
+        val now = 1_700_000_000_000L
+        val history = listOf(
+            HistoryEntity("edge", "Edge Video", "Ch", "", progress = 0.8995f, lastWatchedAt = now)
+        )
+        assertEquals(
+            listOf("edge"),
+            LibraryFilterHelpers.filterHistory(history, emptyMap(), "", HistoryFilterChip.IN_PROGRESS).map { it.videoId }
+        )
+        assertTrue(
+            LibraryFilterHelpers.filterHistory(history, emptyMap(), "", HistoryFilterChip.WATCHED).isEmpty()
+        )
+    }
+
+    @Test
+    fun `groupOfflineDownloadsByDate keeps active transfers ahead of dated completed items`() {
+        val cal = Calendar.getInstance().apply {
+            set(2026, Calendar.DECEMBER, 27, 15, 0, 0)
+            set(Calendar.MILLISECOND, 0)
+        }
+        val now = cal.timeInMillis
+        val queued = OfflineDownloadItem(
+            id = 1, fileName = "q.mp4", videoId = "q", title = "Queued", channel = "Ch", thumbnail = "",
+            duration = "1:00", format = "mp4", mimeType = "video/mp4", status = "queued",
+            progress = 0f, bytes = 0L, total = 100L, sizeBytes = 100L, uri = null, error = null,
+            nextRetryAt = 0L, processing = false, downloadedAt = 0L
+        )
+        val completedToday = OfflineDownloadItem(
+            id = 2, fileName = "t.mp4", videoId = "t", title = "Today", channel = "Ch", thumbnail = "",
+            duration = "2:00", format = "mp4", mimeType = "video/mp4", status = "completed",
+            progress = 1f, bytes = 100L, total = 100L, sizeBytes = 100L, uri = "file:///t.mp4", error = null,
+            nextRetryAt = 0L, processing = false, downloadedAt = now - 60_000L
+        )
+        val sections = LibraryFilterHelpers.groupOfflineDownloadsByDate(listOf(completedToday, queued), nowMs = now)
+        assertEquals(listOf("In progress", "Today"), sections.map { it.label })
+        assertEquals(listOf("q"), sections[0].items.map { it.videoId })
+        assertEquals(listOf("t"), sections[1].items.map { it.videoId })
+    }
+
+    @Test
+    fun `parseReplyCountText handles compact suffixes and commas`() {
+        assertEquals(1L, com.hamp.vid.data.innertube.PlayerExtractor.parseReplyCountText("View 1 reply"))
+        assertEquals(1200L, com.hamp.vid.data.innertube.PlayerExtractor.parseReplyCountText("View 1.2K replies"))
+        assertEquals(1234L, com.hamp.vid.data.innertube.PlayerExtractor.parseReplyCountText("View 1,234 replies"))
+        assertEquals(0L, com.hamp.vid.data.innertube.PlayerExtractor.parseReplyCountText("View replies"))
+    }
+
+    @Test
+    fun `sortCommentsForDisplay matches fallback newest order`() {
+        val oldPopular = LiveComment("c1", "A", "", "Popular old", "3 days ago", 500L, "", isPinned = true)
+        val fresh = LiveComment("c2", "B", "", "Fresh comment", "10 minutes ago", 2L, "")
+        val top = com.hamp.vid.ui.player.sortCommentsForDisplay(
+            listOf(fresh, oldPopular),
+            com.hamp.vid.domain.CommentSort.TOP,
+            emptyMap()
+        )
+        val newest = com.hamp.vid.ui.player.sortCommentsForDisplay(
+            listOf(oldPopular, fresh),
+            com.hamp.vid.domain.CommentSort.NEWEST,
+            emptyMap()
+        )
+        assertEquals(listOf("c1", "c2"), top.map { it.id })
+        assertEquals(listOf("c2", "c1"), newest.map { it.id })
     }
 }

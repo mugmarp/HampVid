@@ -343,9 +343,10 @@ internal fun LocalVideoRow(
                 onClick = onMoreClick,
                 modifier = Modifier.testTag("library_more_video_$videoId")
             ) {
+                val displayTitle = metadata?.title?.takeIf { it.isNotBlank() } ?: "Video $videoId"
                 Icon(
                     imageVector = Icons.Filled.MoreVert,
-                    contentDescription = "More options",
+                    contentDescription = "More options for $displayTitle",
                     tint = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.size(20.dp)
                 )
@@ -428,7 +429,7 @@ internal fun PlaylistListRow(
                     } else {
                         Icon(
                             imageVector = if (playlist.isSyncedWithYouTube) Icons.Filled.CloudDone else Icons.Filled.Lock,
-                            contentDescription = if (playlist.isSyncedWithYouTube) "Synced with YouTube" else "Local playlist",
+                            contentDescription = null,
                             tint = MaterialTheme.colorScheme.primary,
                             modifier = Modifier.size(22.dp)
                         )
@@ -444,7 +445,7 @@ internal fun PlaylistListRow(
                     ) {
                         Icon(
                             imageVector = if (playlist.isSyncedWithYouTube) Icons.Filled.CloudDone else Icons.Filled.Lock,
-                            contentDescription = if (playlist.isSyncedWithYouTube) "Synced with YouTube" else "Local playlist",
+                            contentDescription = null,
                             tint = HampVidColors.PlayerOverlayForeground,
                             modifier = Modifier.size(11.dp)
                         )
@@ -518,6 +519,7 @@ internal fun HistoryItemOptionsSheet(
     channel: String,
     thumbnail: String,
     isSaved: Boolean,
+    isInHistory: Boolean = true,
     onDismiss: () -> Unit,
     onPlayNow: () -> Unit,
     onToggleSave: () -> Unit,
@@ -642,17 +644,19 @@ internal fun HistoryItemOptionsSheet(
                     }
                 }
             )
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant, thickness = 0.5.dp)
-            HistoryOptionRow(
-                icon = Icons.Outlined.DeleteOutline,
-                label = "Remove from watch history",
-                isDestructive = true,
-                testTag = "history_option_remove",
-                onClick = {
-                    onDismiss()
-                    onRemoveFromHistory()
-                }
-            )
+            if (isInHistory) {
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant, thickness = 0.5.dp)
+                HistoryOptionRow(
+                    icon = Icons.Outlined.DeleteOutline,
+                    label = "Remove from watch history",
+                    isDestructive = true,
+                    testTag = "history_option_remove",
+                    onClick = {
+                        onDismiss()
+                        onRemoveFromHistory()
+                    }
+                )
+            }
         }
     }
 }
