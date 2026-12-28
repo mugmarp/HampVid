@@ -112,6 +112,7 @@ fun PlayerScreen(
     onOpenVideo: (LiveVideo) -> Unit,
     onPlayOnline: () -> Unit,
     onOpenPlaylists: () -> Unit,
+    onDownloadVideo: ((LiveVideo) -> Unit)? = null,
     manageLifecycleInternally: Boolean = true,
     externalInPipMode: Boolean? = null,
     onExternalVideoBoundsChanged: ((Rect) -> Unit)? = null,
@@ -1625,6 +1626,9 @@ fun PlayerScreen(
             viewModel.playQueueIndex(index)
         },
         onRemoveQueueIndex = { index -> viewModel.removeFromQueue(index) },
+        onMoveQueueItem = { fromIdx, toIdx -> viewModel.moveQueueItem(fromIdx, toIdx) },
+        onClearUpcomingQueue = { viewModel.clearUpcomingQueue() },
+        onSaveQueueAsPlaylist = { name -> viewModel.saveQueueAsPlaylist(name) },
         onToggleAutoplayNext = { viewModel.toggleAutoplayNext() },
         onToggleLoopQueue = { viewModel.toggleLoopQueue() },
         onOpenPlaylists = onOpenPlaylists,
@@ -1636,8 +1640,10 @@ fun PlayerScreen(
             video = target,
             isSaved = target.id in savedVideoIds,
             onDismiss = { optionsVideo = null },
+            onAddToQueue = { viewModel.playLastInQueue(it) },
             onPlayNext = { viewModel.playNextInQueue(it) },
             onPlayLast = { viewModel.playLastInQueue(it) },
+            onDownload = onDownloadVideo,
             onToggleSave = { viewModel.toggleSaveVideo(it) },
             onSaveToPlaylist = { playlistTargetVideo = it }
         )

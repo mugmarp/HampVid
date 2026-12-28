@@ -27,10 +27,12 @@ import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.outlined.AddCircleOutline
 import androidx.compose.material.icons.outlined.BookmarkBorder
 import androidx.compose.material.icons.outlined.Close
+import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.QueuePlayNext
 import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.outlined.WatchLater
 import androidx.compose.material.icons.automirrored.outlined.PlaylistPlay
+import androidx.compose.material.icons.automirrored.outlined.QueueMusic
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -63,8 +65,10 @@ fun VideoOptionsSheet(
     video: LiveVideo,
     isSaved: Boolean,
     onDismiss: () -> Unit,
+    onAddToQueue: ((LiveVideo) -> Unit)? = null,
     onPlayNext: ((LiveVideo) -> Unit)? = null,
     onPlayLast: ((LiveVideo) -> Unit)? = null,
+    onDownload: ((LiveVideo) -> Unit)? = null,
     onToggleSave: ((LiveVideo) -> Unit)? = null,
     onSaveToPlaylist: ((LiveVideo) -> Unit)? = null
 ) {
@@ -138,6 +142,17 @@ fun VideoOptionsSheet(
 
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant, thickness = 0.5.dp)
 
+            if (onAddToQueue != null) {
+                VideoOptionRow(
+                    icon = Icons.AutoMirrored.Outlined.QueueMusic,
+                    label = "Add to queue",
+                    testTag = "video_option_add_to_queue",
+                    onClick = {
+                        onDismiss()
+                        onAddToQueue(video)
+                    }
+                )
+            }
             if (onPlayNext != null) {
                 VideoOptionRow(
                     icon = Icons.Outlined.QueuePlayNext,
@@ -157,6 +172,17 @@ fun VideoOptionsSheet(
                     onClick = {
                         onDismiss()
                         onPlayLast(video)
+                    }
+                )
+            }
+            if (onDownload != null) {
+                VideoOptionRow(
+                    icon = Icons.Outlined.Download,
+                    label = "Download",
+                    testTag = "video_option_download",
+                    onClick = {
+                        onDismiss()
+                        onDownload(video)
                     }
                 )
             }

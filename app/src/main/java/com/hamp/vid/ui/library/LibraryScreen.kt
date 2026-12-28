@@ -138,6 +138,9 @@ fun LibraryScreen(
             onOpenVideo(short.id, short.title, short.channel, short.thumbnail, null, null, 0, false)
         }
     },
+    onAddToQueue: ((LiveVideo) -> Unit)? = null,
+    onPlayNext: ((LiveVideo) -> Unit)? = null,
+    onDownloadVideo: ((LiveVideo) -> Unit)? = null,
     reselectToken: Long = 0L,
     modifier: Modifier = Modifier
 ) {
@@ -1487,6 +1490,17 @@ fun LibraryScreen(
         val title = meta?.title?.takeIf { it.isNotBlank() } ?: "Video $vid"
         val channel = meta?.channel.orEmpty()
         val thumbnail = meta?.thumbnail.orEmpty()
+        val liveVideo = LiveVideo(
+            id = vid,
+            title = title,
+            description = "",
+            channel = channel,
+            channelId = "",
+            publishedAt = "",
+            thumbnail = thumbnail,
+            watchUrl = "https://www.youtube.com/watch?v=$vid",
+            isShort = isShortEntryFor(vid, meta)
+        )
         HistoryItemOptionsSheet(
             videoId = vid,
             title = title,
@@ -1498,6 +1512,9 @@ fun LibraryScreen(
             onPlayNow = {
                 onOpenVideo(vid, title, channel, thumbnail, null, null, 0, false)
             },
+            onAddToQueue = onAddToQueue?.let { handler -> { handler(liveVideo) } },
+            onPlayNext = onPlayNext?.let { handler -> { handler(liveVideo) } },
+            onDownload = onDownloadVideo?.let { handler -> { handler(liveVideo) } },
             onToggleSave = { viewModel.toggleSaveVideo(vid, meta) },
             onSaveToPlaylist = { playlistPickerVideoId = vid },
             onRemoveFromHistory = { viewModel.removeHistoryItem(vid) }

@@ -329,7 +329,10 @@ object BrowseExtractor {
                 }
             }
         }
-        val bestThumb = com.hamp.vid.domain.MediaSelection.pickBestThumbnailCandidate(thumbCandidates)?.first
+        val bestThumb = com.hamp.vid.domain.MediaSelection.pickBestThumbnailCandidate(
+            thumbCandidates,
+            preferVertical = true
+        )?.first
             ?: "https://i.ytimg.com/vi/$id/hqdefault.jpg"
 
         return LiveVideo(
@@ -394,7 +397,10 @@ object BrowseExtractor {
                 }
             }
         }
-        val bestThumb = com.hamp.vid.domain.MediaSelection.pickBestThumbnailCandidate(thumbCandidates)?.first
+        val bestThumb = com.hamp.vid.domain.MediaSelection.pickBestThumbnailCandidate(
+            thumbCandidates,
+            preferVertical = true
+        )?.first
             ?: "https://i.ytimg.com/vi/$id/hqdefault.jpg"
 
         return LiveVideo(

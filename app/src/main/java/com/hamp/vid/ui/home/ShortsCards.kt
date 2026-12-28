@@ -17,9 +17,11 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Bolt
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.outlined.BrokenImage
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -107,6 +109,7 @@ internal fun ShortsSectionHeader(
 internal fun ShortCard(
     video: LiveVideo,
     onClick: () -> Unit,
+    onMoreClick: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val viewsLabel = MediaSelection.formatViewCount(video.views)
@@ -155,6 +158,31 @@ internal fun ShortCard(
                     )
                 )
         )
+
+        if (onMoreClick != null) {
+            IconButton(
+                onClick = onMoreClick,
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .padding(2.dp)
+                    .testTag("short_card_more_${video.id}")
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(28.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(HampVidColors.PlayerBadgeScrim.copy(alpha = 0.72f)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.MoreVert,
+                        contentDescription = "More options for ${video.title}",
+                        tint = HampVidColors.PlayerOverlayForeground,
+                        modifier = Modifier.size(16.dp)
+                    )
+                }
+            }
+        }
 
         Surface(
             color = HampVidColors.PlayerBadgeScrim,
@@ -216,6 +244,7 @@ internal fun ShortsGridRow(
     shortsRow: List<Pair<Int, LiveVideo>>,
     columnCount: Int,
     onOpenShort: (index: Int) -> Unit,
+    onMoreShort: ((LiveVideo) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     Row(
@@ -228,6 +257,7 @@ internal fun ShortsGridRow(
             ShortCard(
                 video = shortVideo,
                 onClick = { onOpenShort(index) },
+                onMoreClick = onMoreShort?.let { handler -> { handler(shortVideo) } },
                 modifier = Modifier.weight(1f)
             )
         }

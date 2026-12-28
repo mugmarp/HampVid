@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.outlined.BrokenImage
 import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material3.Icon
@@ -71,6 +72,7 @@ fun VideoCard(
     progress: Float? = null,
     onClick: () -> Unit,
     onSaveOffline: (() -> Unit)? = null,
+    onMoreClick: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
     roundedThumbnail: Boolean = false
 ) {
@@ -228,7 +230,19 @@ fun VideoCard(
                 )
             }
 
-            if (onSaveOffline != null) {
+            if (onMoreClick != null) {
+                IconButton(
+                    onClick = onMoreClick,
+                    modifier = Modifier.testTag("video_card_more_${video.id}")
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.MoreVert,
+                        contentDescription = "More options for ${video.title}",
+                        tint = HampVidSemantic.colors.foregroundMuted,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+            } else if (onSaveOffline != null) {
                 IconButton(
                     onClick = onSaveOffline,
                     modifier = Modifier.testTag("video_card_download_${video.id}")

@@ -272,4 +272,76 @@ internal class PlayerQueueController(
         }
         return changed
     }
+
+    fun computeMoveItem(cur: PlayerUiState, fromIndex: Int, toIndex: Int): QueueUpdate? {
+        if (fromIndex !in cur.queue.indices || toIndex !in cur.queue.indices || fromIndex == toIndex) {
+            return null
+        }
+        val mutable = cur.queue.toMutableList()
+        val moved = mutable.removeAt(fromIndex)
+        mutable.add(toIndex, moved)
+        val newActive = when {
+            cur.queueIndex == fromIndex -> toIndex
+            fromIndex < cur.queueIndex && toIndex >= cur.queueIndex -> cur.queueIndex - 1
+            fromIndex > cur.queueIndex && toIndex <= cur.queueIndex -> cur.queueIndex + 1
+            else -> cur.queueIndex
+        }.coerceIn(0, mutable.lastIndex)
+        return QueueUpdate(mutable, newActive)
+    }
+
+    fun moveItem(fromIndex: Int, toIndex: Int): Boolean {
+        var changed = false
+        uiState.update { cur ->
+            val update = computeMoveItem(cur, fromIndex, toIndex) ?: return@update cur
+            changed = true
+            cur.copy(queue = update.nextQueue, queueIndex = update.nextIndex)
+        }
+        return changed
+    }
+
+    fun computeClearUpcoming(cur: PlayerUiState): QueueUpdate? {
+        if (cur.queue.size <= 1) return null
+        val activeIdx = cur.queueIndex.coerceIn(0, cur.queue.lastIndex)
+        val activeItem = cur.queue[activeIdx]
+        return QueueUpdate(listOf(activeItem), 0)
+    }
+
+    fun clearUpcoming(): Boolean {
+        var changed = false
+        uiState.update { cur ->
+            val update = computeClearUpcoming(cur) ?: return@update cur
+            changed = true
+            cur.copy(queue = update.nextQueue, queueIndex = update.nextIndex)
+        }
+        return changed
+    }
+
+    fun appendAll(videos: List<LiveVideo>): Int {
+        if (videos.isEmpty()) return 0
+        var addedCount = 0
+        uiState.update { cur ->
+            val baseQueue = baseQueueFor(cur).toMutableList()
+            val activeId = cur.videoId
+            videos.forEach { video ->
+                if (video.id.isNotBlank() && video.id != activeId && baseQueue.none { it.videoId == video.id }) {
+                    baseQueue.add(
+                        QueuedVideoItem(
+                            videoId = video.id,
+                            title = video.title,
+                            channel = video.channel,
+                            thumbnail = video.thumbnail,
+                            durationLabel = video.duration
+                        )
+                    )
+                    addedCount++
+                }
+            }
+            if (addedCount == 0) cur else cur.copy(
+                queue = baseQueue,
+                queueIndex = cur.queueIndex.coerceIn(0, baseQueue.lastIndex)
+            )
+        }
+        return addedCount
+    }
 }
+

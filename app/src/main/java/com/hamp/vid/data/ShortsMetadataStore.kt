@@ -75,7 +75,8 @@ class SharedPrefsShortsMetadataStore private constructor(
 ) : ShortsMetadataStore {
     private val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
     private val lock = Any()
-    private val _knownShortIds = MutableStateFlow(loadPersisted())
+    private val orderedIds: LinkedHashSet<String> = LinkedHashSet(loadPersisted())
+    private val _knownShortIds = MutableStateFlow(LinkedHashSet(orderedIds) as Set<String>)
     override val knownShortIds: StateFlow<Set<String>> = _knownShortIds.asStateFlow()
 
     override fun markShort(videoId: String) {
@@ -86,22 +87,24 @@ class SharedPrefsShortsMetadataStore private constructor(
         val additions = videoIds.map { it.trim() }.filter { it.isNotEmpty() }
         if (additions.isEmpty()) return
         synchronized(lock) {
-            val ordered = LinkedHashSet<String>(_knownShortIds.value)
-            var changed = false
+            val previousList = orderedIds.toList()
             for (id in additions) {
-                if (id !in ordered) {
-                    changed = true
-                } else {
-                    ordered.remove(id)
-                }
-                ordered.add(id)
+                orderedIds.remove(id)
+                orderedIds.add(id)
             }
-            if (!changed) return
-            val capped = ordered.toList().takeLast(InMemoryShortsMetadataStore.MAX_STORED_IDS)
+            while (orderedIds.size > InMemoryShortsMetadataStore.MAX_STORED_IDS) {
+                val iterator = orderedIds.iterator()
+                if (iterator.hasNext()) {
+                    iterator.next()
+                    iterator.remove()
+                }
+            }
+            val capped = orderedIds.toList()
+            if (capped == previousList) return
             prefs.edit {
                 putString(KEY_SHORT_IDS_CSV, capped.joinToString(","))
             }
-            _knownShortIds.value = capped.toSet()
+            _knownShortIds.value = LinkedHashSet(capped)
         }
     }
 

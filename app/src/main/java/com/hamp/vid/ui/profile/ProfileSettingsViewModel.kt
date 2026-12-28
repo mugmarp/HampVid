@@ -10,6 +10,7 @@ import androidx.lifecycle.viewModelScope
 import com.hamp.vid.BuildConfig
 import com.hamp.vid.data.AppThemeMode
 import com.hamp.vid.data.DefaultScreenOrientation
+import com.hamp.vid.data.FeedMode
 import com.hamp.vid.data.GitHubReleaseApi
 import com.hamp.vid.data.GitHubReleaseClient
 import com.hamp.vid.data.GitHubReleaseFetchResult
@@ -114,6 +115,7 @@ class ProfileSettingsViewModel(
     val autoCheckUpdates: StateFlow<Boolean> = playbackPreferences.autoCheckUpdates
     val lastUpdateCheckAtMs: StateFlow<Long> = playbackPreferences.lastUpdateCheckAtMs
     val lastKnownLatestVersion: StateFlow<String?> = playbackPreferences.lastKnownLatestVersion
+    val feedMode: StateFlow<FeedMode> = playbackPreferences.feedMode
     val currentAppVersion: String get() = currentVersionProvider()
     val subscriptionStatuses: StateFlow<Map<String, SubscriptionChannelStatus>> = subscriptionBadgeTracker.statuses
 
@@ -247,6 +249,14 @@ class ProfileSettingsViewModel(
 
     fun setAutoCheckUpdates(enabled: Boolean) {
         playbackPreferences.setAutoCheckUpdates(enabled)
+    }
+
+    fun setFeedMode(mode: FeedMode) {
+        playbackPreferences.setFeedMode(mode)
+    }
+
+    fun resetFeedRecommendations() {
+        playbackPreferences.resetFeedRecommendations()
     }
 
     fun replayGestureTutorial() {

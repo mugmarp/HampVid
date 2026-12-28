@@ -9,6 +9,8 @@ import com.hamp.vid.data.innertube.PoTokenProvider
 import com.hamp.vid.domain.CaptionCue
 import com.hamp.vid.domain.CaptionTrack
 import com.hamp.vid.domain.DiscoveryResult
+import com.hamp.vid.domain.FeedPersonalizationProfile
+import com.hamp.vid.domain.FeedPersonalizer
 import com.hamp.vid.domain.LiveCommentsResponse
 import com.hamp.vid.domain.LiveVideo
 import com.hamp.vid.domain.LiveVideoDetails
@@ -89,12 +91,17 @@ class YouTubeRepository(
     suspend fun fetchLiveFeed(
         region: String = InnerTubeConstants.defaultRegion(),
         forceRefresh: Boolean = false,
-        refreshSeed: Int = 0
+        refreshSeed: Int = 0,
+        feedMode: FeedMode = FeedMode.EXPLORE,
+        personalizationProfile: FeedPersonalizationProfile? = null
     ): DiscoveryResult {
         val country = region.uppercase()
         val safeSeed = refreshSeed.coerceAtLeast(0)
         val poolIdx = safeSeed % HOME_TOPIC_POOLS.size
-        val key = "home_feed:$country:$poolIdx"
+        val profile = personalizationProfile
+        val hasPersonalization = profile != null && profile.hasSignals && feedMode != FeedMode.EXPLORE
+        val cacheSig = if (profile != null && feedMode != FeedMode.EXPLORE) profile.cacheSignature else "none"
+        val key = "home_feed:$country:${feedMode.key}:$cacheSig:$poolIdx"
         if (!forceRefresh) {
             cacheMutex.withLock {
                 discoveryCache[key]?.takeIf { it.expiresAt > System.currentTimeMillis() }?.let { return it.result }
@@ -103,8 +110,8 @@ class YouTubeRepository(
 
         var firstError: Throwable? = null
         var homeShorts: List<LiveVideo> = emptyList()
-        // On initial load (seed == 0), try YouTube Home first; on explicit refresh rotate topic pools so upfront videos visibly change.
-        if (safeSeed == 0) {
+        // When personalized queries are available, prioritize them directly so the feed visibly matches user interests.
+        if (!hasPersonalization && safeSeed == 0) {
             val rawHomeItems = try {
                 withTimeoutOrNull(6500L) {
                     BrowseExtractor.extractBrowse(innerTube, "FEwhat_to_watch", null, country)
@@ -119,29 +126,65 @@ class YouTubeRepository(
             val homeItems = rawHomeItems?.filterNot { it.isShort }
             homeShorts = rawHomeItems?.filter { it.isShort }.orEmpty()
             if (!homeItems.isNullOrEmpty()) {
+                val rankedHome = if (profile != null) {
+                    FeedPersonalizer.rankAndFilter(homeItems, profile, feedMode)
+                } else {
+                    homeItems
+                }
                 val shorts = homeShorts.ifEmpty {
                     try {
-                        fetchShortsFeed(region = country, forceRefresh = forceRefresh)
+                        fetchShortsFeed(
+                            region = country,
+                            forceRefresh = forceRefresh,
+                            feedMode = feedMode,
+                            personalizationProfile = profile
+                        )
                     } catch (e: CancellationException) {
                         throw e
                     } catch (_: Exception) {
                         emptyList()
                     }
                 }
-                val result = DiscoveryResult(homeItems, "innertube-direct", isDiscoveryMix = false, shorts = shorts)
+                val result = DiscoveryResult(rankedHome, "innertube-direct", isDiscoveryMix = false, shorts = shorts)
                 cacheResult(key, result)
                 return result
             }
         }
 
-        val (mixResult, okCount) = fetchTopicMix(
-            queries = HOME_TOPIC_POOLS[poolIdx],
+        val personalQueries = if (hasPersonalization && profile != null) {
+            FeedPersonalizer.buildQueries(profile, feedMode, seed = safeSeed)
+        } else {
+            emptyList()
+        }
+        val poolTopics = HOME_TOPIC_POOLS[poolIdx]
+        val effectiveQueries = when {
+            personalQueries.isEmpty() -> poolTopics
+            feedMode == FeedMode.FOR_YOU -> personalQueries.take(3)
+            else -> {
+                val discoverySlots = (3 - personalQueries.size).coerceAtLeast(1)
+                (personalQueries + poolTopics.take(discoverySlots)).distinctBy { it.lowercase() }.take(3)
+            }
+        }
+
+        val (rawMixResult, okCount) = fetchTopicMix(
+            queries = effectiveQueries,
             country = country,
-            shuffleSeed = safeSeed * 31L + (System.currentTimeMillis() / 1_000L),
+            shuffleSeed = if (hasPersonalization) null else safeSeed * 31L + (System.currentTimeMillis() / 1_000L),
             fallbackError = firstError,
-            seedShorts = homeShorts
+            seedShorts = homeShorts,
+            feedMode = feedMode,
+            personalizationProfile = profile
         )
-        if (mixResult.items.isNotEmpty() && shouldCacheMix(okCount, HOME_TOPIC_POOLS[poolIdx].size)) {
+        val mixResult = if (profile != null) {
+            rawMixResult.copy(
+                items = FeedPersonalizer.rankAndFilter(rawMixResult.items, profile, feedMode),
+                shorts = FeedPersonalizer.rankAndFilter(rawMixResult.shorts, profile, feedMode),
+                isDiscoveryMix = !hasPersonalization
+            )
+        } else {
+            rawMixResult
+        }
+        if (mixResult.items.isNotEmpty() && shouldCacheMix(okCount, effectiveQueries.size)) {
             cacheResult(key, mixResult)
         }
         return mixResult
@@ -149,26 +192,50 @@ class YouTubeRepository(
 
     suspend fun fetchShortsFeed(
         region: String = InnerTubeConstants.defaultRegion(),
-        forceRefresh: Boolean = false
+        forceRefresh: Boolean = false,
+        feedMode: FeedMode = FeedMode.EXPLORE,
+        personalizationProfile: FeedPersonalizationProfile? = null
     ): List<LiveVideo> {
         val country = region.uppercase()
-        val key = "shorts_feed:$country"
+        val profile = personalizationProfile
+        val hasPersonalization = profile != null && profile.hasSignals && feedMode != FeedMode.EXPLORE
+        val cacheSig = if (profile != null && feedMode != FeedMode.EXPLORE) profile.cacheSignature else "none"
+        val key = "shorts_feed:$country:${feedMode.key}:$cacheSig"
         if (!forceRefresh) {
             cacheMutex.withLock {
                 discoveryCache[key]?.takeIf { it.expiresAt > System.currentTimeMillis() }?.let { return it.result.shorts }
             }
         }
-        val items = withTimeoutOrNull(6000L) {
-            BrowseExtractor.extractSearch(innerTube, "#shorts", country)
+        val query = if (hasPersonalization && profile != null) {
+            val topInterest = FeedPersonalizer.buildQueries(profile, feedMode, seed = 0, maxQueries = 1).firstOrNull()
+            if (!topInterest.isNullOrBlank()) "$topInterest #shorts" else "#shorts"
+        } else {
+            "#shorts"
+        }
+        val primaryItems = withTimeoutOrNull(6000L) {
+            BrowseExtractor.extractSearch(innerTube, query, country)
         }.orEmpty()
+        val items = if (primaryItems.size < 6 && query != "#shorts") {
+            val fallbackItems = withTimeoutOrNull(6000L) {
+                BrowseExtractor.extractSearch(innerTube, "#shorts", country)
+            }.orEmpty()
+            (primaryItems + fallbackItems).distinctBy { it.id }
+        } else {
+            primaryItems
+        }
         val onlyShorts = items.filter { it.isShort }
-        val shortsList = if (onlyShorts.size >= 4) {
+        val rawShortsList = if (onlyShorts.size >= 4) {
             onlyShorts
         } else {
             val extra = items.filterNot { it.isShort }.map {
                 it.copy(isShort = true, watchUrl = "https://www.youtube.com/shorts/${it.id}")
             }
             (onlyShorts + extra).distinctBy { it.id }.take(20)
+        }
+        val shortsList = if (profile != null) {
+            FeedPersonalizer.rankAndFilter(rawShortsList, profile, feedMode)
+        } else {
+            rawShortsList
         }
         if (shortsList.isNotEmpty()) {
             cacheResult(key, DiscoveryResult(emptyList(), "innertube-direct", isDiscoveryMix = false, shorts = shortsList))
@@ -181,7 +248,9 @@ class YouTubeRepository(
         country: String,
         shuffleSeed: Long?,
         fallbackError: Throwable?,
-        seedShorts: List<LiveVideo> = emptyList()
+        seedShorts: List<LiveVideo> = emptyList(),
+        feedMode: FeedMode = FeedMode.EXPLORE,
+        personalizationProfile: FeedPersonalizationProfile? = null
     ): Pair<DiscoveryResult, Int> = coroutineScope {
         val jobs = queries.map { q ->
             async {
@@ -204,7 +273,12 @@ class YouTubeRepository(
             .ifEmpty { mixDiscoveryResults(nonEmptyLists, excludeShorts = false, shuffleSeed = shuffleSeed) }
         val shortsFinal = collectedShorts.ifEmpty {
             try {
-                fetchShortsFeed(region = country, forceRefresh = false)
+                fetchShortsFeed(
+                    region = country,
+                    forceRefresh = false,
+                    feedMode = feedMode,
+                    personalizationProfile = personalizationProfile
+                )
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {

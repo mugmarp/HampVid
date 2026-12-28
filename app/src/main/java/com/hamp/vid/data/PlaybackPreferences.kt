@@ -30,6 +30,17 @@ enum class DefaultScreenOrientation(val key: String, val label: String) {
     }
 }
 
+enum class FeedMode(val key: String, val label: String, val description: String) {
+    FOR_YOU("for_you", "For You", "Mostly based on what you watch, like, save, and subscribe to"),
+    BALANCED("balanced", "Balanced", "Mix of your interests and fresh topics to discover"),
+    EXPLORE("explore", "Explore", "Broad discovery mix with minimal personalization");
+
+    companion object {
+        fun fromKey(key: String?): FeedMode =
+            entries.firstOrNull { it.key.equals(key, ignoreCase = true) } ?: BALANCED
+    }
+}
+
 interface PlaybackPreferences {
     val autoplayNext: StateFlow<Boolean>
     val backgroundPlayback: StateFlow<Boolean>
@@ -63,6 +74,9 @@ interface PlaybackPreferences {
     val lastUpdateCheckAtMs: StateFlow<Long>
     val lastKnownLatestVersion: StateFlow<String?>
     val gestureTutorialSeen: StateFlow<Boolean>
+    val feedMode: StateFlow<FeedMode>
+    val feedResetEpochMs: StateFlow<Long>
+    val recentSearchQueries: StateFlow<List<String>>
 
     fun setAutoplayNext(enabled: Boolean)
     fun setBackgroundPlayback(enabled: Boolean)
@@ -89,6 +103,10 @@ interface PlaybackPreferences {
     fun setAutoCheckUpdates(enabled: Boolean)
     fun setLastUpdateCheck(timestampMs: Long, latestVersion: String?)
     fun setGestureTutorialSeen(seen: Boolean)
+    fun setFeedMode(mode: FeedMode)
+    fun resetFeedRecommendations(nowMs: Long = System.currentTimeMillis())
+    fun recordSearchQuery(query: String)
+    fun clearRecentSearchQueries()
 
     companion object {
         val MAX_AUTO_QUALITY_OPTIONS = listOf(0, 1080, 720, 480, 360)
@@ -296,6 +314,21 @@ class SharedPrefsPlaybackPreferences(
     )
     override val gestureTutorialSeen: StateFlow<Boolean> = _gestureTutorialSeen.asStateFlow()
 
+    private val _feedMode = MutableStateFlow(
+        FeedMode.fromKey(prefs.getString(KEY_FEED_MODE, FeedMode.BALANCED.key))
+    )
+    override val feedMode: StateFlow<FeedMode> = _feedMode.asStateFlow()
+
+    private val _feedResetEpochMs = MutableStateFlow(
+        prefs.getLong(KEY_FEED_RESET_EPOCH_MS, 0L)
+    )
+    override val feedResetEpochMs: StateFlow<Long> = _feedResetEpochMs.asStateFlow()
+
+    private val _recentSearchQueries = MutableStateFlow(
+        parseRecentQueries(prefs.getString(KEY_RECENT_SEARCH_QUERIES, null))
+    )
+    override val recentSearchQueries: StateFlow<List<String>> = _recentSearchQueries.asStateFlow()
+
     override fun setAutoplayNext(enabled: Boolean) {
         _autoplayNext.value = enabled
         prefs.edit().putBoolean(KEY_AUTOPLAY_NEXT, enabled).apply()
@@ -438,8 +471,47 @@ class SharedPrefsPlaybackPreferences(
         prefs.edit().putBoolean(KEY_GESTURE_TUTORIAL_SEEN, seen).apply()
     }
 
+    override fun setFeedMode(mode: FeedMode) {
+        _feedMode.value = mode
+        prefs.edit().putString(KEY_FEED_MODE, mode.key).apply()
+    }
+
+    override fun resetFeedRecommendations(nowMs: Long) {
+        val safeTs = nowMs.coerceAtLeast(0L)
+        _feedResetEpochMs.value = safeTs
+        _recentSearchQueries.value = emptyList()
+        prefs.edit()
+            .putLong(KEY_FEED_RESET_EPOCH_MS, safeTs)
+            .remove(KEY_RECENT_SEARCH_QUERIES)
+            .apply()
+    }
+
+    override fun recordSearchQuery(query: String) {
+        val clean = query.trim().replace('\n', ' ')
+        if (clean.length < 2) return
+        val updated = (listOf(clean) + _recentSearchQueries.value.filterNot { it.equals(clean, ignoreCase = true) })
+            .take(MAX_RECENT_SEARCH_QUERIES)
+        _recentSearchQueries.value = updated
+        prefs.edit().putString(KEY_RECENT_SEARCH_QUERIES, updated.joinToString("\n")).apply()
+    }
+
+    override fun clearRecentSearchQueries() {
+        _recentSearchQueries.value = emptyList()
+        prefs.edit().remove(KEY_RECENT_SEARCH_QUERIES).apply()
+    }
+
+    private fun parseRecentQueries(raw: String?): List<String> {
+        if (raw.isNullOrBlank()) return emptyList()
+        return raw.split('\n')
+            .map { it.trim() }
+            .filter { it.length >= 2 }
+            .distinctBy { it.lowercase(java.util.Locale.US) }
+            .take(MAX_RECENT_SEARCH_QUERIES)
+    }
+
     companion object {
         private const val PREFS_NAME = "hampvid_playback_prefs"
+        private const val MAX_RECENT_SEARCH_QUERIES = 15
         private const val KEY_AUTOPLAY_NEXT = "autoplay_next"
         private const val KEY_BACKGROUND_PLAYBACK = "background_playback"
         private const val KEY_AUTO_ENTER_PIP = "auto_enter_pip"
@@ -466,6 +538,9 @@ class SharedPrefsPlaybackPreferences(
         private const val KEY_LAST_UPDATE_CHECK_AT_MS = "last_update_check_at_ms"
         private const val KEY_LAST_KNOWN_LATEST_VERSION = "last_known_latest_version"
         private const val KEY_GESTURE_TUTORIAL_SEEN = "gesture_tutorial_seen"
+        private const val KEY_FEED_MODE = "feed_mode"
+        private const val KEY_FEED_RESET_EPOCH_MS = "feed_reset_epoch_ms"
+        private const val KEY_RECENT_SEARCH_QUERIES = "recent_search_queries"
 
         fun create(context: Context): SharedPrefsPlaybackPreferences {
             val sp = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -500,7 +575,10 @@ class InMemoryPlaybackPreferences(
     initialAutoCheckUpdates: Boolean = true,
     initialLastUpdateCheckAtMs: Long = 0L,
     initialLastKnownLatestVersion: String? = null,
-    initialGestureTutorialSeen: Boolean = false
+    initialGestureTutorialSeen: Boolean = false,
+    initialFeedMode: FeedMode = FeedMode.BALANCED,
+    initialFeedResetEpochMs: Long = 0L,
+    initialRecentSearchQueries: List<String> = emptyList()
 ) : PlaybackPreferences {
     private val _autoplayNext = MutableStateFlow(initialAutoplayNext)
     override val autoplayNext: StateFlow<Boolean> = _autoplayNext.asStateFlow()
@@ -591,6 +669,15 @@ class InMemoryPlaybackPreferences(
 
     private val _gestureTutorialSeen = MutableStateFlow(initialGestureTutorialSeen)
     override val gestureTutorialSeen: StateFlow<Boolean> = _gestureTutorialSeen.asStateFlow()
+
+    private val _feedMode = MutableStateFlow(initialFeedMode)
+    override val feedMode: StateFlow<FeedMode> = _feedMode.asStateFlow()
+
+    private val _feedResetEpochMs = MutableStateFlow(initialFeedResetEpochMs)
+    override val feedResetEpochMs: StateFlow<Long> = _feedResetEpochMs.asStateFlow()
+
+    private val _recentSearchQueries = MutableStateFlow(initialRecentSearchQueries)
+    override val recentSearchQueries: StateFlow<List<String>> = _recentSearchQueries.asStateFlow()
 
     override fun setAutoplayNext(enabled: Boolean) {
         _autoplayNext.value = enabled
@@ -693,5 +780,26 @@ class InMemoryPlaybackPreferences(
 
     override fun setGestureTutorialSeen(seen: Boolean) {
         _gestureTutorialSeen.value = seen
+    }
+
+    override fun setFeedMode(mode: FeedMode) {
+        _feedMode.value = mode
+    }
+
+    override fun resetFeedRecommendations(nowMs: Long) {
+        _feedResetEpochMs.value = nowMs.coerceAtLeast(0L)
+        _recentSearchQueries.value = emptyList()
+    }
+
+    override fun recordSearchQuery(query: String) {
+        val clean = query.trim().replace('\n', ' ')
+        if (clean.length < 2) return
+        _recentSearchQueries.value = (
+            listOf(clean) + _recentSearchQueries.value.filterNot { it.equals(clean, ignoreCase = true) }
+            ).take(15)
+    }
+
+    override fun clearRecentSearchQueries() {
+        _recentSearchQueries.value = emptyList()
     }
 }

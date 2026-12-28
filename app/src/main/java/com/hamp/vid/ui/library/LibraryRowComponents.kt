@@ -27,6 +27,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.outlined.PlaylistAdd
 import androidx.compose.material.icons.automirrored.outlined.PlaylistPlay
+import androidx.compose.material.icons.automirrored.outlined.QueueMusic
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.CloudDone
 import androidx.compose.material.icons.filled.Lock
@@ -36,7 +37,9 @@ import androidx.compose.material.icons.outlined.BookmarkBorder
 import androidx.compose.material.icons.outlined.Cancel
 import androidx.compose.material.icons.outlined.Close
 import androidx.compose.material.icons.outlined.DeleteOutline
+import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.Movie
+import androidx.compose.material.icons.outlined.QueuePlayNext
 import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
@@ -549,6 +552,9 @@ internal fun HistoryItemOptionsSheet(
     isInHistory: Boolean = true,
     onDismiss: () -> Unit,
     onPlayNow: () -> Unit,
+    onAddToQueue: (() -> Unit)? = null,
+    onPlayNext: (() -> Unit)? = null,
+    onDownload: (() -> Unit)? = null,
     onToggleSave: () -> Unit,
     onSaveToPlaylist: () -> Unit,
     onRemoveFromHistory: () -> Unit
@@ -636,6 +642,39 @@ internal fun HistoryItemOptionsSheet(
                     onPlayNow()
                 }
             )
+            if (onAddToQueue != null) {
+                HistoryOptionRow(
+                    icon = Icons.AutoMirrored.Outlined.QueueMusic,
+                    label = "Add to queue",
+                    testTag = "history_option_add_to_queue",
+                    onClick = {
+                        onDismiss()
+                        onAddToQueue()
+                    }
+                )
+            }
+            if (onPlayNext != null) {
+                HistoryOptionRow(
+                    icon = Icons.Outlined.QueuePlayNext,
+                    label = "Play next in queue",
+                    testTag = "history_option_play_next",
+                    onClick = {
+                        onDismiss()
+                        onPlayNext()
+                    }
+                )
+            }
+            if (onDownload != null) {
+                HistoryOptionRow(
+                    icon = Icons.Outlined.Download,
+                    label = "Download",
+                    testTag = "history_option_download",
+                    onClick = {
+                        onDismiss()
+                        onDownload()
+                    }
+                )
+            }
             HistoryOptionRow(
                 icon = if (isSaved) Icons.Filled.Bookmark else Icons.Outlined.BookmarkBorder,
                 label = if (isSaved) "Remove from Watch later" else "Save to Watch later",

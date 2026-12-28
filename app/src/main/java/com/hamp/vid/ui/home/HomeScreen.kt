@@ -66,6 +66,7 @@ fun HomeScreen(
         shorts.getOrNull(index)?.let(onOpenVideo)
     },
     onSaveOfflineVideo: ((LiveVideo) -> Unit)? = null,
+    onMoreVideo: ((LiveVideo) -> Unit)? = null,
     onOpenSearch: () -> Unit,
     reselectToken: Long = 0L,
     modifier: Modifier = Modifier
@@ -192,16 +193,29 @@ fun HomeScreen(
                             }
                         }
 
-                        if (state.selectedCategory == "All" && !state.isLoading && state.error == null && state.isDiscoveryMix) {
+                        if (state.selectedCategory == "All" && !state.isLoading && state.error == null) {
                             item(key = "discovery_mix_banner") {
-                                Text(
-                                    text = stringResource(R.string.home_discovery_banner),
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(horizontal = 14.dp, vertical = 4.dp)
-                                )
+                                val bannerText = when {
+                                    state.isPersonalized && state.feedMode == com.hamp.vid.data.FeedMode.FOR_YOU ->
+                                        "For You · Based on your watching, likes & subscriptions"
+                                    state.isPersonalized && state.feedMode == com.hamp.vid.data.FeedMode.BALANCED ->
+                                        "Balanced · Your interests mixed with fresh topics"
+                                    state.feedMode == com.hamp.vid.data.FeedMode.EXPLORE ->
+                                        "Explore · Broad discovery mix"
+                                    state.isDiscoveryMix -> stringResource(R.string.home_discovery_banner)
+                                    else -> null
+                                }
+                                if (bannerText != null) {
+                                    Text(
+                                        text = bannerText,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 14.dp, vertical = 4.dp)
+                                            .testTag("home_feed_mode_banner")
+                                    )
+                                }
                             }
                         }
 
@@ -283,7 +297,8 @@ fun HomeScreen(
                                     ShortsGridRow(
                                         shortsRow = row,
                                         columnCount = shortsColumnCount,
-                                        onOpenShort = { idx -> onOpenShort(displayShorts, idx) }
+                                        onOpenShort = { idx -> onOpenShort(displayShorts, idx) },
+                                        onMoreShort = onMoreVideo
                                     )
                                 }
                             }
@@ -334,6 +349,7 @@ fun HomeScreen(
                                                 progress = progressById[video.id],
                                                 onClick = { onOpenVideo(video) },
                                                 onSaveOffline = onSaveOfflineVideo?.let { handler -> { handler(video) } },
+                                                onMoreClick = onMoreVideo?.let { handler -> { handler(video) } },
                                                 roundedThumbnail = true,
                                                 modifier = Modifier.weight(1f)
                                             )
@@ -357,7 +373,8 @@ fun HomeScreen(
                                         ShortsGridRow(
                                             shortsRow = row,
                                             columnCount = shortsColumnCount,
-                                            onOpenShort = { idx -> onOpenShort(displayShorts, idx) }
+                                            onOpenShort = { idx -> onOpenShort(displayShorts, idx) },
+                                            onMoreShort = onMoreVideo
                                         )
                                     }
                                     item(key = "home_shorts_shelf_spacer") {
@@ -377,6 +394,7 @@ fun HomeScreen(
                                                 progress = progressById[video.id],
                                                 onClick = { onOpenVideo(video) },
                                                 onSaveOffline = onSaveOfflineVideo?.let { handler -> { handler(video) } },
+                                                onMoreClick = onMoreVideo?.let { handler -> { handler(video) } },
                                                 roundedThumbnail = true,
                                                 modifier = Modifier.weight(1f)
                                             )
@@ -396,7 +414,8 @@ fun HomeScreen(
                                         video = video,
                                         progress = progressById[video.id],
                                         onClick = { onOpenVideo(video) },
-                                        onSaveOffline = onSaveOfflineVideo?.let { handler -> { handler(video) } }
+                                        onSaveOffline = onSaveOfflineVideo?.let { handler -> { handler(video) } },
+                                        onMoreClick = onMoreVideo?.let { handler -> { handler(video) } }
                                     )
                                 }
                                 if (state.selectedCategory == "All" && shelfShortRows.isNotEmpty()) {
@@ -413,7 +432,8 @@ fun HomeScreen(
                                         ShortsGridRow(
                                             shortsRow = row,
                                             columnCount = shortsColumnCount,
-                                            onOpenShort = { idx -> onOpenShort(displayShorts, idx) }
+                                            onOpenShort = { idx -> onOpenShort(displayShorts, idx) },
+                                            onMoreShort = onMoreVideo
                                         )
                                     }
                                     item(key = "home_shorts_shelf_spacer") {
@@ -425,7 +445,8 @@ fun HomeScreen(
                                         video = video,
                                         progress = progressById[video.id],
                                         onClick = { onOpenVideo(video) },
-                                        onSaveOffline = onSaveOfflineVideo?.let { handler -> { handler(video) } }
+                                        onSaveOffline = onSaveOfflineVideo?.let { handler -> { handler(video) } },
+                                        onMoreClick = onMoreVideo?.let { handler -> { handler(video) } }
                                     )
                                 }
                             }

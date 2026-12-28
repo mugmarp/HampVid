@@ -132,4 +132,7 @@ class HampVidApplication : Application(), ImageLoaderFactory {
     val shortsMetadataStore: com.hamp.vid.data.ShortsMetadataStore by lazy {
         com.hamp.vid.data.SharedPrefsShortsMetadataStore.create(this)
     }
+    val globalQueueManager: com.hamp.vid.playback.GlobalQueueManager by lazy {
+        com.hamp.vid.playback.GlobalQueueManager()
+    }
 }

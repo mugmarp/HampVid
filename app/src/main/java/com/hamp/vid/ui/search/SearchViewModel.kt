@@ -235,6 +235,7 @@ class SearchViewModel(
         try {
             val res = youTubeRepository.searchYouTube(normalized, forceRefresh = forceRefresh)
             if (_uiState.value.query.trim() != normalized) return
+            playbackPreferences.recordSearchQuery(normalized)
             _uiState.update {
                 it.copy(
                     results = res.items,

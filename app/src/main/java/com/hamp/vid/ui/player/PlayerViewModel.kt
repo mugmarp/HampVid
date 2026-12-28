@@ -545,6 +545,55 @@ class PlayerViewModel(
 
     fun removeFromQueue(index: Int) = queueController.removeAt(index)
 
+    fun moveQueueItem(fromIndex: Int, toIndex: Int): Boolean =
+        queueController.moveItem(fromIndex, toIndex)
+
+    fun clearUpcomingQueue(): Boolean {
+        val cleared = queueController.clearUpcoming()
+        if (cleared) {
+            _uiState.update { it.copy(feedbackMessage = "Cleared upcoming queue", feedbackError = null) }
+        }
+        return cleared
+    }
+
+    fun appendVideosToQueue(videos: List<LiveVideo>): Int =
+        queueController.appendAll(videos)
+
+    fun saveQueueAsPlaylist(rawName: String) {
+        val name = rawName.trim().take(60)
+        val queueSnapshot = _uiState.value.queue
+        if (name.isBlank() || queueSnapshot.isEmpty()) return
+        viewModelScope.launch {
+            runCatching {
+                val createdId = libraryRepository.createPlaylist(name)
+                    ?: error("Playlist could not be created")
+                queueSnapshot.forEach { item ->
+                    val meta = com.hamp.vid.data.db.LocalVideoMetadata(
+                        title = item.title,
+                        channel = item.channel,
+                        thumbnail = item.thumbnail
+                    )
+                    libraryRepository.addVideoToPlaylist(createdId, item.videoId, meta)
+                }
+            }.onSuccess {
+                _uiState.update {
+                    it.copy(
+                        feedbackMessage = "Saved ${queueSnapshot.size} videos to \"$name\"",
+                        feedbackError = null
+                    )
+                }
+            }.onFailure { err ->
+                android.util.Log.w("PlayerViewModel", "Failed saving queue as playlist", err)
+                _uiState.update {
+                    it.copy(
+                        feedbackMessage = "Could not save queue as playlist",
+                        feedbackError = null
+                    )
+                }
+            }
+        }
+    }
+
     fun playNextInQueue(video: LiveVideo): Boolean {
         val inserted = queueController.insertNext(video)
         if (inserted) {

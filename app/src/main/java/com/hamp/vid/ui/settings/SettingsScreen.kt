@@ -27,21 +27,33 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.outlined.AccountCircle
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.FastForward
 import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.Palette
 import androidx.compose.material.icons.outlined.PeopleOutline
 import androidx.compose.material.icons.outlined.PlayCircle
+import androidx.compose.material.icons.outlined.RestartAlt
 import androidx.compose.material.icons.outlined.Storage
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.RadioButton
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -50,15 +62,18 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.hamp.vid.R
 import com.hamp.vid.data.DefaultScreenOrientation
+import com.hamp.vid.data.FeedMode
 import com.hamp.vid.domain.AppUpdateState
 import com.hamp.vid.ui.profile.ProfileSettingsViewModel
 import com.hamp.vid.ui.theme.HampVidSemantic
+import kotlinx.coroutines.launch
 import java.util.Locale
 
 @Composable
@@ -94,6 +109,11 @@ fun SettingsScreen(
     val sponsorBlockCategories by viewModel.sponsorBlockCategories.collectAsStateWithLifecycle()
     val updateState by viewModel.updateState.collectAsStateWithLifecycle()
     val lastKnownLatestVersion by viewModel.lastKnownLatestVersion.collectAsStateWithLifecycle()
+    val feedMode by viewModel.feedMode.collectAsStateWithLifecycle()
+    val snackbarHostState = remember { SnackbarHostState() }
+    val scope = rememberCoroutineScope()
+    var showFeedModeDialog by remember { mutableStateOf(false) }
+    var showResetFeedDialog by remember { mutableStateOf(false) }
     val unreadSubCount = if (showSubscriptionBadges) {
         subscriptions.count { subscriptionStatuses[it.channelId]?.hasNewVideo == true }
     } else 0
@@ -149,71 +169,185 @@ fun SettingsScreen(
         if (unreadSubCount > 0) add("$unreadSubCount new")
     }.joinToString(" · ")
 
-    SettingsSubScreenScaffold(
-        title = stringResource(R.string.settings_title),
-        onBack = onBack,
-        backButtonTestTag = "settings_back_button",
-        modifier = modifier
-    ) {
-        item(key = "settings_hub_categories") {
-            SettingsSection(title = "PREFERENCES") {
-                SettingsRow(
-                    icon = Icons.Outlined.AccountCircle,
-                    label = stringResource(R.string.settings_account_title),
-                    detail = accountSummary,
-                    onClick = onOpenAccount,
-                    testTag = "settings_category_account"
-                )
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant, thickness = 0.5.dp)
-                SettingsRow(
-                    icon = Icons.Outlined.PlayCircle,
-                    label = stringResource(R.string.settings_playback_title),
-                    detail = playbackSummary,
-                    onClick = onOpenPlayback,
-                    testTag = "settings_category_playback"
-                )
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant, thickness = 0.5.dp)
-                SettingsRow(
-                    icon = Icons.Outlined.Storage,
-                    label = stringResource(R.string.settings_storage_title),
-                    detail = storageSummary,
-                    onClick = onOpenStorage,
-                    testTag = "settings_category_storage"
-                )
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant, thickness = 0.5.dp)
-                SettingsRow(
-                    icon = Icons.Outlined.PeopleOutline,
-                    label = stringResource(R.string.settings_subscriptions_title),
-                    detail = subscriptionsSummary,
-                    onClick = onOpenSubscriptions,
-                    testTag = "settings_category_subscriptions"
-                )
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant, thickness = 0.5.dp)
-                SettingsRow(
-                    icon = Icons.Outlined.Palette,
-                    label = stringResource(R.string.settings_appearance_title),
-                    detail = themeMode.label,
-                    onClick = onOpenAppearance,
-                    testTag = "settings_category_appearance"
-                )
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant, thickness = 0.5.dp)
-                SettingsRow(
-                    icon = Icons.Outlined.FastForward,
-                    label = stringResource(R.string.settings_sponsorblock_title),
-                    detail = sponsorBlockSummary,
-                    onClick = onOpenSponsorBlock,
-                    testTag = "settings_category_sponsorblock"
-                )
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant, thickness = 0.5.dp)
-                SettingsRow(
-                    icon = Icons.Outlined.Info,
-                    label = stringResource(R.string.settings_about_title),
-                    detail = aboutSummary,
-                    onClick = onOpenAbout,
-                    testTag = "settings_category_about"
-                )
+    Box(modifier = modifier.fillMaxSize()) {
+        SettingsSubScreenScaffold(
+            title = stringResource(R.string.settings_title),
+            onBack = onBack,
+            backButtonTestTag = "settings_back_button",
+            modifier = Modifier.fillMaxSize()
+        ) {
+            item(key = "settings_hub_categories") {
+                SettingsSection(title = "PREFERENCES") {
+                    SettingsRow(
+                        icon = Icons.Outlined.AccountCircle,
+                        label = stringResource(R.string.settings_account_title),
+                        detail = accountSummary,
+                        onClick = onOpenAccount,
+                        testTag = "settings_category_account"
+                    )
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant, thickness = 0.5.dp)
+                    SettingsRow(
+                        icon = Icons.Outlined.PlayCircle,
+                        label = stringResource(R.string.settings_playback_title),
+                        detail = playbackSummary,
+                        onClick = onOpenPlayback,
+                        testTag = "settings_category_playback"
+                    )
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant, thickness = 0.5.dp)
+                    SettingsRow(
+                        icon = Icons.Outlined.Storage,
+                        label = stringResource(R.string.settings_storage_title),
+                        detail = storageSummary,
+                        onClick = onOpenStorage,
+                        testTag = "settings_category_storage"
+                    )
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant, thickness = 0.5.dp)
+                    SettingsRow(
+                        icon = Icons.Outlined.PeopleOutline,
+                        label = stringResource(R.string.settings_subscriptions_title),
+                        detail = subscriptionsSummary,
+                        onClick = onOpenSubscriptions,
+                        testTag = "settings_category_subscriptions"
+                    )
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant, thickness = 0.5.dp)
+                    SettingsRow(
+                        icon = Icons.Outlined.Palette,
+                        label = stringResource(R.string.settings_appearance_title),
+                        detail = themeMode.label,
+                        onClick = onOpenAppearance,
+                        testTag = "settings_category_appearance"
+                    )
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant, thickness = 0.5.dp)
+                    SettingsRow(
+                        icon = Icons.Outlined.FastForward,
+                        label = stringResource(R.string.settings_sponsorblock_title),
+                        detail = sponsorBlockSummary,
+                        onClick = onOpenSponsorBlock,
+                        testTag = "settings_category_sponsorblock"
+                    )
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant, thickness = 0.5.dp)
+                    SettingsRow(
+                        icon = Icons.Outlined.Info,
+                        label = stringResource(R.string.settings_about_title),
+                        detail = aboutSummary,
+                        onClick = onOpenAbout,
+                        testTag = "settings_category_about"
+                    )
+                }
+            }
+            item(key = "settings_discovery_feed") {
+                SettingsSection(title = "DISCOVERY & FEED") {
+                    SettingsRow(
+                        icon = Icons.Outlined.AutoAwesome,
+                        label = "Feed mode",
+                        value = feedMode.label,
+                        detail = feedMode.description,
+                        onClick = { showFeedModeDialog = true },
+                        testTag = "settings_feed_mode_row"
+                    )
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant, thickness = 0.5.dp)
+                    SettingsRow(
+                        icon = Icons.Outlined.RestartAlt,
+                        label = "Reset feed recommendations",
+                        detail = "Fresh start using only new watches and searches",
+                        onClick = { showResetFeedDialog = true },
+                        testTag = "settings_reset_feed_row"
+                    )
+                }
             }
         }
+        SnackbarHost(
+            hostState = snackbarHostState,
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .navigationBarsPadding()
+                .padding(bottom = 12.dp)
+        )
+    }
+
+    if (showFeedModeDialog) {
+        AlertDialog(
+            onDismissRequest = { showFeedModeDialog = false },
+            containerColor = MaterialTheme.colorScheme.surface,
+            title = { Text("Feed mode") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    FeedMode.entries.forEach { mode ->
+                        val selected = mode == feedMode
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 52.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .selectable(
+                                    selected = selected,
+                                    role = Role.RadioButton,
+                                    onClick = {
+                                        viewModel.setFeedMode(mode)
+                                        showFeedModeDialog = false
+                                    }
+                                )
+                                .padding(horizontal = 4.dp, vertical = 6.dp)
+                                .testTag("settings_feed_mode_option_${mode.key}"),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            RadioButton(selected = selected, onClick = null)
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = mode.label,
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                                Text(
+                                    text = mode.description,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = HampVidSemantic.colors.foregroundMuted
+                                )
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showFeedModeDialog = false }) {
+                    Text("Close")
+                }
+            }
+        )
+    }
+
+    if (showResetFeedDialog) {
+        AlertDialog(
+            onDismissRequest = { showResetFeedDialog = false },
+            containerColor = MaterialTheme.colorScheme.surface,
+            title = { Text("Reset feed recommendations?") },
+            text = {
+                Text(
+                    "Your watch history, likes, saves, and subscriptions stay intact. Home and Shorts will start fresh and only learn from new activity going forward."
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        viewModel.resetFeedRecommendations()
+                        showResetFeedDialog = false
+                        scope.launch {
+                            snackbarHostState.showSnackbar("Feed recommendations reset")
+                        }
+                    },
+                    modifier = Modifier.testTag("settings_reset_feed_confirm")
+                ) {
+                    Text("Reset", color = HampVidSemantic.colors.destructive)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showResetFeedDialog = false }) {
+                    Text("Cancel")
+                }
+            }
+        )
     }
 }
 

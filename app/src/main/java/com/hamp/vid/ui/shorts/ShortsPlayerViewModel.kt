@@ -3,6 +3,8 @@ package com.hamp.vid.ui.shorts
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.hamp.vid.data.AppErrorMapper
+import com.hamp.vid.data.InMemoryPlaybackPreferences
+import com.hamp.vid.data.PlaybackPreferences
 import com.hamp.vid.data.ShortsMetadataStore
 import com.hamp.vid.data.YouTubeRepository
 import com.hamp.vid.data.db.LibraryRepository
@@ -70,6 +72,7 @@ data class ShortsPlayerUiState(
     val shorts: List<LiveVideo>,
     val activeIndex: Int,
     val mediaByVideoId: Map<String, ShortMediaState> = emptyMap(),
+    val isLoadingMore: Boolean = false,
     val snackbarMessage: String? = null
 )
 
@@ -78,11 +81,15 @@ class ShortsPlayerViewModel(
     initialIndex: Int,
     private val youTubeRepository: YouTubeRepository,
     private val libraryRepository: LibraryRepository,
-    private val shortsMetadataStore: ShortsMetadataStore
+    private val shortsMetadataStore: ShortsMetadataStore,
+    private val playbackPreferences: PlaybackPreferences = InMemoryPlaybackPreferences()
 ) : ViewModel() {
 
     val streamingCallFactory: Call.Factory
         get() = youTubeRepository.innerTube.streamingHttpClient
+
+    val maxAutoQualityHeight: StateFlow<Int> = playbackPreferences.maxAutoQualityHeight
+    val dataSaverMode: StateFlow<Boolean> = playbackPreferences.dataSaverMode
 
     private val safeInitialIndex = if (initialShorts.isEmpty()) 0 else initialIndex.coerceIn(0, initialShorts.lastIndex)
 
@@ -105,6 +112,10 @@ class ShortsPlayerViewModel(
 
     private var resolveJob: Job? = null
     private var prefetchJob: Job? = null
+    private var loadMoreJob: Job? = null
+    private var hasAttemptedLoadMore = false
+    private var activeResolvingVideoId: String? = null
+    private val recordedHistoryIds = HashSet<String>()
 
     init {
         shortsMetadataStore.markShorts(initialShorts.map { it.id })
@@ -117,17 +128,36 @@ class ShortsPlayerViewModel(
         val shorts = _uiState.value.shorts
         if (index !in shorts.indices) return
         val video = shorts[index]
+
+        if (index >= shorts.lastIndex - 2) {
+            maybeLoadMoreShorts()
+        }
+
+        val currentMedia = _uiState.value.mediaByVideoId[video.id]
+        // Dedupe repeated callbacks from init + VerticalPager initial settledPage emission
+        if (_uiState.value.activeIndex == index &&
+            (activeResolvingVideoId == video.id && currentMedia is ShortMediaState.Loading ||
+                currentMedia is ShortMediaState.Ready)
+        ) {
+            if (currentMedia is ShortMediaState.Ready && video.id !in recordedHistoryIds) {
+                recordedHistoryIds.add(video.id)
+                recordWatched(video, currentMedia.details)
+            }
+            return
+        }
+
         _uiState.update { it.copy(activeIndex = index) }
         shortsMetadataStore.markShort(video.id)
 
-        val existing = _uiState.value.mediaByVideoId[video.id]
-        if (existing is ShortMediaState.Ready) {
-            recordWatched(video, existing.details)
+        if (currentMedia is ShortMediaState.Ready) {
+            if (video.id !in recordedHistoryIds) {
+                recordedHistoryIds.add(video.id)
+                recordWatched(video, currentMedia.details)
+            }
             prefetchNext(index)
             return
         }
 
-        recordWatched(video, null)
         resolveShort(video = video, forceRefresh = false)
         prefetchNext(index)
     }
@@ -136,6 +166,9 @@ class ShortsPlayerViewModel(
         val video = _uiState.value.shorts.firstOrNull { it.id == videoId } ?: return
         resolveShort(video = video, forceRefresh = true)
     }
+
+    fun resolvedDetailsFor(videoId: String): LiveVideoDetails? =
+        (_uiState.value.mediaByVideoId[videoId] as? ShortMediaState.Ready)?.details
 
     fun onPlaybackError(videoId: String, errorMessage: String?) {
         val current = _uiState.value.mediaByVideoId[videoId]
@@ -176,6 +209,11 @@ class ShortsPlayerViewModel(
         }
     }
 
+    fun ensureLiked(video: LiveVideo) {
+        if (video.id in likedVideoIds.value) return
+        toggleLike(video)
+    }
+
     fun toggleDislike(video: LiveVideo) {
         val isDisliked = video.id in dislikedVideoIds.value
         val meta = buildMetadata(video)
@@ -211,6 +249,7 @@ class ShortsPlayerViewModel(
 
     private fun resolveShort(video: LiveVideo, forceRefresh: Boolean) {
         resolveJob?.cancel()
+        activeResolvingVideoId = video.id
         _uiState.update {
             it.copy(mediaByVideoId = it.mediaByVideoId + (video.id to ShortMediaState.Loading))
         }
@@ -221,14 +260,17 @@ class ShortsPlayerViewModel(
                     purpose = ResolutionPurpose.PLAYBACK,
                     forceRefresh = forceRefresh
                 )
+                val maxHeight = effectiveMaxVideoHeight()
                 val candidates = MediaSelection.selectPlaybackCandidates(
                     sources = details.nativePlaybackCandidates,
                     now = System.currentTimeMillis(),
                     preferSafeAvc = false,
-                    durationSeconds = details.durationSeconds ?: 0
+                    durationSeconds = details.durationSeconds ?: 0,
+                    networkMaxVideoHeight = maxHeight
                 )
                 val first = candidates.firstOrNull()
                 if (first == null) {
+                    activeResolvingVideoId = null
                     _uiState.update {
                         it.copy(
                             mediaByVideoId = it.mediaByVideoId + (
@@ -238,6 +280,7 @@ class ShortsPlayerViewModel(
                     }
                     return@launch
                 }
+                activeResolvingVideoId = null
                 _uiState.update { state ->
                     val updatedList = state.shorts.map { item ->
                         if (item.id == video.id) {
@@ -263,10 +306,16 @@ class ShortsPlayerViewModel(
                         )
                     )
                 }
-                recordWatched(video, details)
+                if (recordedHistoryIds.add(video.id)) {
+                    recordWatched(video, details)
+                }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
+                activeResolvingVideoId = null
+                if (recordedHistoryIds.add(video.id)) {
+                    recordWatched(video, null)
+                }
                 val mapped = AppErrorMapper.from(e, context = ErrorContext.PLAYBACK)
                 _uiState.update {
                     it.copy(
@@ -275,6 +324,44 @@ class ShortsPlayerViewModel(
                 }
             }
         }
+    }
+
+    private fun maybeLoadMoreShorts() {
+        if (hasAttemptedLoadMore || loadMoreJob?.isActive == true) return
+        if (_uiState.value.shorts.size < 2) return
+        hasAttemptedLoadMore = true
+        _uiState.update { it.copy(isLoadingMore = true) }
+        loadMoreJob = viewModelScope.launch {
+            try {
+                val more = youTubeRepository.fetchShortsFeed(forceRefresh = true)
+                val existingIds = _uiState.value.shorts.mapTo(HashSet()) { it.id }
+                val fresh = more.filterNot { it.id in existingIds }
+                if (fresh.isNotEmpty()) {
+                    shortsMetadataStore.markShorts(fresh.map { it.id })
+                    _uiState.update { it.copy(shorts = it.shorts + fresh, isLoadingMore = false) }
+                    ShortsSessionHolder.setSession(_uiState.value.shorts)
+                    hasAttemptedLoadMore = false
+                } else {
+                    _uiState.update { it.copy(isLoadingMore = false) }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                _uiState.update { it.copy(isLoadingMore = false) }
+            }
+        }
+    }
+
+    private fun effectiveMaxVideoHeight(): Int {
+        val pref = playbackPreferences.maxAutoQualityHeight.value
+        if (playbackPreferences.dataSaverMode.value) {
+            return if (pref in 1..PlaybackPreferences.DATA_SAVER_MAX_HEIGHT) {
+                pref
+            } else {
+                PlaybackPreferences.DATA_SAVER_MAX_HEIGHT
+            }
+        }
+        return if (pref > 0) pref else 720
     }
 
     private fun prefetchNext(currentIndex: Int) {
@@ -310,5 +397,17 @@ class ShortsPlayerViewModel(
             channel = resolvedChannel,
             thumbnail = resolvedThumb
         )
+    }
+
+    companion object {
+        fun cleanDisplayTitle(raw: String): String {
+            val stripped = raw
+                .replace(Regex("(?i)\\s*#shorts?\\b"), "")
+                .replace(Regex("\\s{2,}"), " ")
+                .trim()
+                .trimEnd('|', '-', '·')
+                .trim()
+            return stripped.ifBlank { raw.trim() }
+        }
     }
 }

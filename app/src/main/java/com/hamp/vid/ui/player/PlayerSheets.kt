@@ -34,6 +34,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.PlaylistAdd
 import androidx.compose.material.icons.automirrored.outlined.PlaylistPlay
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Bookmark
@@ -42,6 +43,8 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CloudDone
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.FastForward
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.PlayArrow
@@ -51,6 +54,7 @@ import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material.icons.outlined.AddCircleOutline
 import androidx.compose.material.icons.outlined.BookmarkBorder
 import androidx.compose.material.icons.outlined.CloudDownload
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -132,6 +136,9 @@ internal fun PlayerModalSheets(
     onSeekToPosition: (Long) -> Unit = {},
     onSelectQueueIndex: (Int) -> Unit = {},
     onRemoveQueueIndex: (Int) -> Unit = {},
+    onMoveQueueItem: (fromIndex: Int, toIndex: Int) -> Unit = { _, _ -> },
+    onClearUpcomingQueue: () -> Unit = {},
+    onSaveQueueAsPlaylist: (String) -> Unit = {},
     onToggleAutoplayNext: () -> Unit = {},
     onToggleLoopQueue: () -> Unit = {},
     onOpenPlaylists: () -> Unit,
@@ -1017,19 +1024,121 @@ internal fun PlayerModalSheets(
                                 }
                             }
                             if (!isActive && state.queue.size > 1) {
-                                IconButton(
-                                    onClick = { onRemoveQueueIndex(index) },
-                                    modifier = Modifier.testTag("queue_remove_${index}")
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Filled.DeleteOutline,
-                                        contentDescription = "Remove from queue",
-                                        tint = HampVidSemantic.colors.foregroundMuted,
-                                        modifier = Modifier.size(18.dp)
-                                    )
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    if (index > 0) {
+                                        IconButton(
+                                            onClick = { onMoveQueueItem(index, index - 1) },
+                                            modifier = Modifier.testTag("queue_move_up_${index}")
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Filled.KeyboardArrowUp,
+                                                contentDescription = "Move up in queue",
+                                                tint = HampVidSemantic.colors.foregroundMuted,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                        }
+                                    }
+                                    if (index < state.queue.lastIndex) {
+                                        IconButton(
+                                            onClick = { onMoveQueueItem(index, index + 1) },
+                                            modifier = Modifier.testTag("queue_move_down_${index}")
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Filled.KeyboardArrowDown,
+                                                contentDescription = "Move down in queue",
+                                                tint = HampVidSemantic.colors.foregroundMuted,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                        }
+                                    }
+                                    IconButton(
+                                        onClick = { onRemoveQueueIndex(index) },
+                                        modifier = Modifier.testTag("queue_remove_${index}")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Filled.DeleteOutline,
+                                            contentDescription = "Remove from queue",
+                                            tint = HampVidSemantic.colors.foregroundMuted,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
                                 }
                             }
                         }
+                    }
+                }
+                if (state.queue.size > 1) {
+                    var showSaveQueueDialog by remember { mutableStateOf(false) }
+                    var queuePlaylistName by remember { mutableStateOf("") }
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant, thickness = 0.5.dp)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        TextButton(
+                            onClick = {
+                                queuePlaylistName = state.playlistName?.takeIf { it.isNotBlank() } ?: "My Queue"
+                                showSaveQueueDialog = true
+                            },
+                            modifier = Modifier.testTag("queue_save_as_playlist")
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Outlined.PlaylistAdd,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Save as playlist")
+                        }
+                        TextButton(
+                            onClick = onClearUpcomingQueue,
+                            modifier = Modifier.testTag("queue_clear_upcoming")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.DeleteOutline,
+                                contentDescription = null,
+                                tint = HampVidSemantic.colors.destructive,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Clear", color = HampVidSemantic.colors.destructive)
+                        }
+                    }
+                    if (showSaveQueueDialog) {
+                        AlertDialog(
+                            onDismissRequest = { showSaveQueueDialog = false },
+                            containerColor = MaterialTheme.colorScheme.surface,
+                            title = { Text("Save queue as playlist") },
+                            text = {
+                                OutlinedTextField(
+                                    value = queuePlaylistName,
+                                    onValueChange = { if (it.length <= 60) queuePlaylistName = it },
+                                    singleLine = true,
+                                    label = { Text("Playlist name") },
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("queue_save_playlist_name_input")
+                                )
+                            },
+                            confirmButton = {
+                                Button(
+                                    onClick = {
+                                        onSaveQueueAsPlaylist(queuePlaylistName)
+                                        showSaveQueueDialog = false
+                                    },
+                                    enabled = queuePlaylistName.trim().isNotEmpty(),
+                                    modifier = Modifier.testTag("queue_save_playlist_confirm")
+                                ) {
+                                    Text("Save")
+                                }
+                            },
+                            dismissButton = {
+                                TextButton(onClick = { showSaveQueueDialog = false }) {
+                                    Text("Cancel")
+                                }
+                            }
+                        )
                     }
                 }
             }

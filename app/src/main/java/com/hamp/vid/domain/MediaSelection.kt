@@ -85,16 +85,27 @@ object MediaSelection {
         }
     }
 
-    fun pickBestThumbnailCandidate(candidates: List<Triple<String, Int, Int>>): Triple<String, Int, Int>? {
+    fun pickBestThumbnailCandidate(
+        candidates: List<Triple<String, Int, Int>>,
+        preferVertical: Boolean = false
+    ): Triple<String, Int, Int>? {
         val normalized = candidates.mapNotNull { (url, width, height) ->
             normalizeMediaUrl(url)?.let { Triple(it, width, height) }
         }
         if (normalized.isEmpty()) return null
-        val withWidth = normalized.filter { it.second > 0 }
-        if (withWidth.isNotEmpty()) {
-            // Prefer the largest image up to 1280px wide so cards stay sharp without over-fetching 4K stills.
-            return withWidth.filter { it.second in 480..1280 }.maxByOrNull { it.second }
-                ?: withWidth.maxByOrNull { it.second }
+        val withDims = normalized.filter { it.second > 0 }
+        if (withDims.isNotEmpty()) {
+            val pool = if (preferVertical) {
+                withDims.filter { it.third > it.second }.ifEmpty { withDims }
+            } else {
+                withDims
+            }
+            val inBudget = pool.filter { maxOf(it.second, it.third) in 360..1280 }.ifEmpty { pool }
+            return inBudget.maxByOrNull { cand ->
+                val w = cand.second.toLong()
+                val h = if (cand.third > 0) cand.third.toLong() else (w * 9L / 16L)
+                w * h
+            }
         }
         return normalized.last()
     }

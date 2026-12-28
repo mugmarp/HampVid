@@ -7,7 +7,12 @@ import com.hamp.vid.data.YouTubeRepository
 import com.hamp.vid.data.db.HistoryEntity
 import com.hamp.vid.data.db.LibraryRepository
 import com.hamp.vid.data.AppErrorMapper
+import com.hamp.vid.data.FeedMode
+import com.hamp.vid.data.InMemoryPlaybackPreferences
+import com.hamp.vid.data.PlaybackPreferences
 import com.hamp.vid.domain.ErrorContext
+import com.hamp.vid.domain.FeedPersonalizationProfile
+import com.hamp.vid.domain.FeedPersonalizer
 import com.hamp.vid.domain.LiveVideo
 import com.hamp.vid.domain.UserFacingError
 import kotlinx.coroutines.CancellationException
@@ -16,6 +21,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
@@ -31,14 +38,17 @@ data class HomeUiState(
     val errorDetail: UserFacingError? = null,
     val refreshError: String? = null,
     val refreshErrorDetail: UserFacingError? = null,
-    val isDiscoveryMix: Boolean = false
+    val isDiscoveryMix: Boolean = false,
+    val feedMode: FeedMode = FeedMode.BALANCED,
+    val isPersonalized: Boolean = false
 )
 
 class HomeViewModel(
     private val youTubeRepository: YouTubeRepository,
     private val libraryRepository: LibraryRepository,
     private val subscriptionBadgeTracker: SubscriptionBadgeTracker? = null,
-    private val shortsMetadataStore: com.hamp.vid.data.ShortsMetadataStore? = null
+    private val shortsMetadataStore: com.hamp.vid.data.ShortsMetadataStore? = null,
+    private val playbackPreferences: PlaybackPreferences = InMemoryPlaybackPreferences()
 ) : ViewModel() {
 
     val categories = listOf("All", "Shorts", "Music", "Gaming", "Technology", "Science", "Sports", "News")
@@ -46,7 +56,9 @@ class HomeViewModel(
     val history: StateFlow<List<HistoryEntity>> = libraryRepository.history
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
-    private val _uiState = MutableStateFlow(HomeUiState())
+    val feedMode: StateFlow<FeedMode> = playbackPreferences.feedMode
+
+    private val _uiState = MutableStateFlow(HomeUiState(feedMode = playbackPreferences.feedMode.value))
     val uiState: StateFlow<HomeUiState> = _uiState.asStateFlow()
 
     private var fetchJob: Job? = null
@@ -54,6 +66,20 @@ class HomeViewModel(
 
     init {
         loadCategory("All", forceRefresh = false, asPullToRefresh = false)
+        viewModelScope.launch {
+            combine(playbackPreferences.feedMode, playbackPreferences.feedResetEpochMs) { mode, epoch ->
+                mode to epoch
+            }
+                .drop(1)
+                .collect { (mode, _) ->
+                    _uiState.update { it.copy(feedMode = mode) }
+                    val currentCategory = _uiState.value.selectedCategory
+                    if (currentCategory == "All" || currentCategory == "Shorts") {
+                        refreshNonce += 1
+                        loadCategory(currentCategory, forceRefresh = true, asPullToRefresh = false)
+                    }
+                }
+        }
     }
 
     fun selectCategory(category: String) {
@@ -79,6 +105,25 @@ class HomeViewModel(
         _uiState.update { it.copy(refreshError = null, refreshErrorDetail = null) }
     }
 
+    private suspend fun buildCurrentProfile(): FeedPersonalizationProfile {
+        val hist = runCatching { libraryRepository.history.first() }.getOrDefault(emptyList())
+        val likes = runCatching { libraryRepository.likedVideoIds.first() }.getOrDefault(emptyList())
+        val saves = runCatching { libraryRepository.savedVideoIds.first() }.getOrDefault(emptyList())
+        val subs = runCatching { libraryRepository.subscriptions.first() }.getOrDefault(emptyList())
+        val dislikes = runCatching { libraryRepository.dislikedVideoIds.first() }.getOrDefault(emptySet())
+        val catalog = runCatching { libraryRepository.videoCatalog.first() }.getOrDefault(emptyMap())
+        return FeedPersonalizer.buildProfile(
+            history = hist,
+            likedIds = likes,
+            savedIds = saves,
+            subscriptions = subs,
+            dislikedIds = dislikes,
+            catalog = catalog,
+            recentSearches = playbackPreferences.recentSearchQueries.value,
+            resetEpochMs = playbackPreferences.feedResetEpochMs.value
+        )
+    }
+
     private fun loadCategory(
         category: String,
         forceRefresh: Boolean,
@@ -86,9 +131,11 @@ class HomeViewModel(
     ) {
         fetchJob?.cancel()
         val seed = refreshNonce
+        val activeFeedMode = playbackPreferences.feedMode.value
         _uiState.update {
             it.copy(
                 selectedCategory = category,
+                feedMode = activeFeedMode,
                 isLoading = !asPullToRefresh,
                 isRefreshing = asPullToRefresh,
                 error = if (asPullToRefresh) it.error else null,
@@ -99,10 +146,25 @@ class HomeViewModel(
         }
         fetchJob = viewModelScope.launch {
             try {
+                val profile = if (category == "All" || category == "Shorts") {
+                    buildCurrentProfile()
+                } else {
+                    null
+                }
+                val personalizedActive = profile != null && profile.hasSignals && activeFeedMode != FeedMode.EXPLORE
                 val result = when (category) {
-                    "All" -> youTubeRepository.fetchLiveFeed(forceRefresh = forceRefresh, refreshSeed = seed)
+                    "All" -> youTubeRepository.fetchLiveFeed(
+                        forceRefresh = forceRefresh,
+                        refreshSeed = seed,
+                        feedMode = activeFeedMode,
+                        personalizationProfile = profile
+                    )
                     "Shorts" -> {
-                        val shortsItems = youTubeRepository.fetchShortsFeed(forceRefresh = forceRefresh)
+                        val shortsItems = youTubeRepository.fetchShortsFeed(
+                            forceRefresh = forceRefresh,
+                            feedMode = activeFeedMode,
+                            personalizationProfile = profile
+                        )
                         val ordered = if (asPullToRefresh && shortsItems.size > 1) {
                             shortsItems.shuffled(kotlin.random.Random(seed * 37L + System.currentTimeMillis() / 1_000L))
                         } else {
@@ -139,7 +201,9 @@ class HomeViewModel(
                         errorDetail = null,
                         refreshError = null,
                         refreshErrorDetail = null,
-                        isDiscoveryMix = result.isDiscoveryMix
+                        isDiscoveryMix = result.isDiscoveryMix,
+                        feedMode = activeFeedMode,
+                        isPersonalized = personalizedActive
                     )
                 }
                 val tracker = subscriptionBadgeTracker
@@ -179,3 +243,4 @@ class HomeViewModel(
         }
     }
 }
+

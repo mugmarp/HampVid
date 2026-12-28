@@ -78,8 +78,10 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -343,7 +345,25 @@ private fun HampVidAppShell(
         }
     )
     val globalSnackbarHostState = remember { SnackbarHostState() }
+    val appUiScope = rememberCoroutineScope()
     val saveOfflineFeedback by saveOfflineSheetVm.feedbackEvent.collectAsStateWithLifecycle()
+    val globalSavedIds by app.libraryRepository.savedVideoIds.collectAsStateWithLifecycle(initialValue = emptyList())
+    val globalPlaylists by app.libraryRepository.playlists.collectAsStateWithLifecycle(initialValue = emptyList())
+    var globalOptionsVideo by remember { mutableStateOf<LiveVideo?>(null) }
+    var globalPlaylistVideo by remember { mutableStateOf<LiveVideo?>(null) }
+    var pendingShortSeek by remember { mutableStateOf<Pair<String, Long>?>(null) }
+    val activePlaybackVideoId by HampVidPlaybackHost.activeVideoIdFlow.collectAsStateWithLifecycle()
+    val activePlaybackRuntime by HampVidPlaybackHost.runtimeState.collectAsStateWithLifecycle()
+    LaunchedEffect(pendingShortSeek, activePlaybackVideoId, activePlaybackRuntime.durationMs) {
+        val target = pendingShortSeek ?: return@LaunchedEffect
+        if (activePlaybackVideoId == target.first && activePlaybackRuntime.durationMs > 0L) {
+            val safeTarget = target.second.coerceIn(0L, (activePlaybackRuntime.durationMs - 500L).coerceAtLeast(0L))
+            if (safeTarget > 500L) {
+                HampVidPlaybackHost.performUserSeek(safeTarget, fastKeyFrame = false)
+            }
+            pendingShortSeek = null
+        }
+    }
     val networkProfile by app.networkMonitor.profile.collectAsStateWithLifecycle()
     var prevOffline by remember { mutableStateOf(networkProfile.isOffline) }
     var reconnectToken by rememberSaveable { mutableLongStateOf(0L) }
@@ -446,6 +466,10 @@ private fun HampVidAppShell(
             }
             HampVidPlaybackHost.bindViewModel(context, created)
         }
+        val drainedQueue = app.globalQueueManager.consumeIntoPlayer(videoId)
+        if (drainedQueue.isNotEmpty()) {
+            playbackHolder.activeViewModel.value?.appendVideosToQueue(drainedQueue)
+        }
         navController.navigate(
             PlayerRoute(
                 videoId = videoId,
@@ -459,6 +483,55 @@ private fun HampVidAppShell(
             )
         ) {
             launchSingleTop = true
+        }
+    }
+
+    fun openDownloadSheetForVideo(
+        video: LiveVideo,
+        preloadedDetails: com.hamp.vid.domain.LiveVideoDetails? = null
+    ) {
+        val activeState = activePlayerVm?.uiState?.value
+            ?.takeIf { it.videoId == video.id && !it.offlineOnly }
+        saveOfflineSheetVm.open(
+            video = video,
+            preloadedDetails = preloadedDetails ?: activeState?.details,
+            preloadedCaptionTracks = activeState?.captionTracks.orEmpty(),
+            preloadedComments = activeState?.comments.orEmpty(),
+            preloadedCommentCount = activeState?.commentCount,
+            preloadedCommentsDisabled = activeState?.commentsDisabled ?: false
+        )
+    }
+
+    fun enqueueVideoGlobally(video: LiveVideo, playNext: Boolean) {
+        val currentVm = playbackHolder.activeViewModel.value
+        if (currentVm != null) {
+            if (playNext) currentVm.playNextInQueue(video) else currentVm.playLastInQueue(video)
+            appUiScope.launch {
+                globalSnackbarHostState.currentSnackbarData?.dismiss()
+                globalSnackbarHostState.showSnackbar(
+                    message = if (playNext) "Playing next: ${video.title}" else "Added to queue: ${video.title}",
+                    duration = SnackbarDuration.Short
+                )
+            }
+        } else {
+            if (playNext) app.globalQueueManager.playNext(video) else app.globalQueueManager.addToQueue(video)
+            appUiScope.launch {
+                globalSnackbarHostState.currentSnackbarData?.dismiss()
+                val res = globalSnackbarHostState.showSnackbar(
+                    message = if (playNext) "Queued next: ${video.title}" else "Added to queue: ${video.title}",
+                    actionLabel = "Play",
+                    duration = SnackbarDuration.Short
+                )
+                if (res == SnackbarResult.ActionPerformed) {
+                    val head = app.globalQueueManager.pendingQueue.value.firstOrNull() ?: video
+                    openPlayerSession(
+                        videoId = head.id,
+                        title = head.title,
+                        channel = head.channel,
+                        thumbnail = head.thumbnail
+                    )
+                }
+            }
         }
     }
 
@@ -949,7 +1022,8 @@ private fun HampVidAppShell(
                                     youTubeRepository = appInstance.youTubeRepository,
                                     libraryRepository = appInstance.libraryRepository,
                                     subscriptionBadgeTracker = appInstance.subscriptionBadgeTracker,
-                                    shortsMetadataStore = appInstance.shortsMetadataStore
+                                    shortsMetadataStore = appInstance.shortsMetadataStore,
+                                    playbackPreferences = appInstance.playbackPreferences
                                 )
                             }
                         )
@@ -976,18 +1050,8 @@ private fun HampVidAppShell(
                             onOpenShort = { shorts, index ->
                                 openShortsSession(shorts, index)
                             },
-                            onSaveOfflineVideo = { video ->
-                                val activeState = activePlayerVm?.uiState?.value
-                                    ?.takeIf { it.videoId == video.id && !it.offlineOnly }
-                                saveOfflineSheetVm.open(
-                                    video = video,
-                                    preloadedDetails = activeState?.details,
-                                    preloadedCaptionTracks = activeState?.captionTracks.orEmpty(),
-                                    preloadedComments = activeState?.comments.orEmpty(),
-                                    preloadedCommentCount = activeState?.commentCount,
-                                    preloadedCommentsDisabled = activeState?.commentsDisabled ?: false
-                                )
-                            },
+                            onSaveOfflineVideo = { video -> openDownloadSheetForVideo(video) },
+                            onMoreVideo = { video -> globalOptionsVideo = video },
                             onOpenSearch = {
                                 navController.navigate(SearchRoute) {
                                     launchSingleTop = true
@@ -1021,18 +1085,8 @@ private fun HampVidAppShell(
                                     )
                                 }
                             },
-                            onSaveOfflineVideo = { video ->
-                                val activeState = activePlayerVm?.uiState?.value
-                                    ?.takeIf { it.videoId == video.id && !it.offlineOnly }
-                                saveOfflineSheetVm.open(
-                                    video = video,
-                                    preloadedDetails = activeState?.details,
-                                    preloadedCaptionTracks = activeState?.captionTracks.orEmpty(),
-                                    preloadedComments = activeState?.comments.orEmpty(),
-                                    preloadedCommentCount = activeState?.commentCount,
-                                    preloadedCommentsDisabled = activeState?.commentsDisabled ?: false
-                                )
-                            },
+                            onSaveOfflineVideo = { video -> openDownloadSheetForVideo(video) },
+                            onMoreVideo = { video -> globalOptionsVideo = video },
                             onBack = { navController.popBackStack() }
                         )
                     }
@@ -1078,6 +1132,9 @@ private fun HampVidAppShell(
                             onOpenShort = { shorts, index ->
                                 openShortsSession(shorts, index)
                             },
+                            onAddToQueue = { video -> enqueueVideoGlobally(video, playNext = false) },
+                            onPlayNext = { video -> enqueueVideoGlobally(video, playNext = true) },
+                            onDownloadVideo = { video -> openDownloadSheetForVideo(video) },
                             reselectToken = libraryReselectToken
                         )
                     }
@@ -1205,6 +1262,7 @@ private fun HampVidAppShell(
                                 onOpenVideo = { rel -> currentVm.playRelatedVideo(rel) },
                                 onPlayOnline = { currentVm.playCurrentOnline() },
                                 onOpenPlaylists = { openLibraryTab("playlists") },
+                                onDownloadVideo = { video -> openDownloadSheetForVideo(video) },
                                 manageLifecycleInternally = false,
                                 externalInPipMode = isInPipMode,
                                 onExternalVideoBoundsChanged = { bounds ->
@@ -1231,7 +1289,8 @@ private fun HampVidAppShell(
                                     initialIndex = args.startIndex,
                                     youTubeRepository = appInstance.youTubeRepository,
                                     libraryRepository = appInstance.libraryRepository,
-                                    shortsMetadataStore = appInstance.shortsMetadataStore
+                                    shortsMetadataStore = appInstance.shortsMetadataStore,
+                                    playbackPreferences = appInstance.playbackPreferences
                                 )
                             }
                         )
@@ -1242,13 +1301,19 @@ private fun HampVidAppShell(
                                     navController.popBackStack()
                                 }
                             },
-                            onOpenInFullPlayer = { short ->
+                            onOpenInFullPlayer = { short, positionMs ->
+                                if (positionMs > 500L) {
+                                    pendingShortSeek = short.id to positionMs
+                                }
                                 openPlayerSession(
                                     videoId = short.id,
                                     title = short.title,
                                     channel = short.channel,
                                     thumbnail = short.thumbnail
                                 )
+                            },
+                            onSaveOfflineShort = { short, details ->
+                                openDownloadSheetForVideo(short, preloadedDetails = details)
                             }
                         )
                     }
@@ -1441,6 +1506,81 @@ private fun HampVidAppShell(
             viewModel = saveOfflineSheetVm,
             app = app
         )
+
+        globalOptionsVideo?.let { target ->
+            com.hamp.vid.ui.components.VideoOptionsSheet(
+                video = target,
+                isSaved = target.id in globalSavedIds,
+                onDismiss = { globalOptionsVideo = null },
+                onAddToQueue = { enqueueVideoGlobally(it, playNext = false) },
+                onPlayNext = { enqueueVideoGlobally(it, playNext = true) },
+                onPlayLast = { enqueueVideoGlobally(it, playNext = false) },
+                onDownload = { openDownloadSheetForVideo(it) },
+                onToggleSave = { video ->
+                    val currentlySaved = video.id in globalSavedIds
+                    val meta = com.hamp.vid.data.db.LocalVideoMetadata(
+                        title = video.title,
+                        channel = video.channel,
+                        thumbnail = video.thumbnail
+                    )
+                    appUiScope.launch {
+                        runCatching { app.libraryRepository.toggleSave(video.id, meta, currentlySaved) }
+                            .onSuccess {
+                                globalSnackbarHostState.currentSnackbarData?.dismiss()
+                                globalSnackbarHostState.showSnackbar(
+                                    if (currentlySaved) "Removed from Watch later" else "Saved to Watch later"
+                                )
+                            }
+                    }
+                },
+                onSaveToPlaylist = { globalPlaylistVideo = it }
+            )
+        }
+
+        globalPlaylistVideo?.let { target ->
+            com.hamp.vid.ui.components.SaveVideoToPlaylistSheet(
+                video = target,
+                isSaved = target.id in globalSavedIds,
+                playlists = globalPlaylists,
+                onDismiss = { globalPlaylistVideo = null },
+                onToggleSave = {
+                    val currentlySaved = target.id in globalSavedIds
+                    val meta = com.hamp.vid.data.db.LocalVideoMetadata(
+                        title = target.title,
+                        channel = target.channel,
+                        thumbnail = target.thumbnail
+                    )
+                    appUiScope.launch {
+                        runCatching { app.libraryRepository.toggleSave(target.id, meta, currentlySaved) }
+                    }
+                },
+                onTogglePlaylist = { playlistId, playlistName, currentlyAdded ->
+                    val meta = com.hamp.vid.data.db.LocalVideoMetadata(
+                        title = target.title,
+                        channel = target.channel,
+                        thumbnail = target.thumbnail
+                    )
+                    appUiScope.launch {
+                        runCatching {
+                            if (currentlyAdded) {
+                                app.libraryRepository.removeVideoFromPlaylist(playlistId, target.id)
+                            } else {
+                                app.libraryRepository.addVideoToPlaylist(playlistId, target.id, meta)
+                            }
+                        }.onSuccess {
+                            globalSnackbarHostState.currentSnackbarData?.dismiss()
+                            globalSnackbarHostState.showSnackbar(
+                                if (currentlyAdded) "Removed from $playlistName" else "Added to $playlistName"
+                            )
+                        }
+                    }
+                },
+                onOpenPlaylists = {
+                    globalPlaylistVideo = null
+                    openLibraryTab("playlists")
+                }
+            )
+        }
     }
 }
 

@@ -5,11 +5,12 @@ import android.view.LayoutInflater
 import androidx.activity.compose.BackHandler
 import androidx.annotation.OptIn
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -26,14 +27,19 @@ import androidx.compose.foundation.pager.VerticalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.clickable
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.outlined.VolumeOff
+import androidx.compose.material.icons.automirrored.outlined.VolumeUp
 import androidx.compose.material.icons.filled.Bookmark
+import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.ThumbDown
 import androidx.compose.material.icons.filled.ThumbUp
 import androidx.compose.material.icons.outlined.BookmarkBorder
+import androidx.compose.material.icons.outlined.Download
 import androidx.compose.material.icons.outlined.OpenInFull
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Share
@@ -43,8 +49,9 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
@@ -54,6 +61,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -65,6 +73,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -81,14 +90,22 @@ import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
+import androidx.media3.common.VideoSize
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.exoplayer.DefaultLoadControl
+import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.trackselection.AdaptiveTrackSelection
+import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import coil.compose.AsyncImage
 import com.hamp.vid.R
+import com.hamp.vid.data.PlaybackPreferences
 import com.hamp.vid.data.ShortsSupport
+import com.hamp.vid.data.cache.MediaPlaybackCache
 import com.hamp.vid.domain.LiveVideo
+import com.hamp.vid.domain.LiveVideoDetails
 import com.hamp.vid.playback.PlaybackEngineController
 import com.hamp.vid.playback.PlaybackHostState
 import com.hamp.vid.ui.theme.HampVidColors
@@ -100,13 +117,16 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 fun ShortsPlayerScreen(
     viewModel: ShortsPlayerViewModel,
     onBack: () -> Unit,
-    onOpenInFullPlayer: (LiveVideo) -> Unit,
+    onOpenInFullPlayer: (LiveVideo, positionMs: Long) -> Unit,
+    onSaveOfflineShort: ((LiveVideo, LiveVideoDetails?) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val likedIds by viewModel.likedVideoIds.collectAsStateWithLifecycle()
     val dislikedIds by viewModel.dislikedVideoIds.collectAsStateWithLifecycle()
     val savedIds by viewModel.savedVideoIds.collectAsStateWithLifecycle()
+    val maxQualityPref by viewModel.maxAutoQualityHeight.collectAsStateWithLifecycle()
+    val dataSaverEnabled by viewModel.dataSaverMode.collectAsStateWithLifecycle()
 
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -120,12 +140,46 @@ fun ShortsPlayerScreen(
         snackbarHostState.showSnackbar(msg)
     }
 
-    val exoPlayer = remember(context) {
+    val effectiveMaxHeight = remember(maxQualityPref, dataSaverEnabled) {
+        when {
+            dataSaverEnabled && maxQualityPref in 1..PlaybackPreferences.DATA_SAVER_MAX_HEIGHT -> maxQualityPref
+            dataSaverEnabled -> PlaybackPreferences.DATA_SAVER_MAX_HEIGHT
+            maxQualityPref > 0 -> maxQualityPref
+            else -> 720
+        }
+    }
+
+    val trackSelector = remember(context) {
+        DefaultTrackSelector(
+            context.applicationContext,
+            AdaptiveTrackSelection.Factory(8_000, 8_000, 8_000, 0.72f)
+        )
+    }
+
+    LaunchedEffect(trackSelector, effectiveMaxHeight) {
+        trackSelector.parameters = trackSelector.buildUponParameters()
+            .setMaxVideoSize(Int.MAX_VALUE, effectiveMaxHeight)
+            .setMaxAudioBitrate(if (dataSaverEnabled) 128_000 else 192_000)
+            .build()
+    }
+
+    val exoPlayer = remember(context, trackSelector) {
+        val appCtx = context.applicationContext
         val audioAttributes = AudioAttributes.Builder()
             .setUsage(C.USAGE_MEDIA)
             .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
             .build()
-        ExoPlayer.Builder(context.applicationContext)
+        val renderersFactory = DefaultRenderersFactory(appCtx)
+            .setEnableDecoderFallback(true)
+        val loadControl = DefaultLoadControl.Builder()
+            .setBufferDurationsMs(8_000, 25_000, 900, 2_000)
+            .setPrioritizeTimeOverSizeThresholds(true)
+            .build()
+        val bandwidthMeter = MediaPlaybackCache.getBandwidthMeter(appCtx, 1_500_000L)
+        ExoPlayer.Builder(appCtx, renderersFactory)
+            .setTrackSelector(trackSelector)
+            .setLoadControl(loadControl)
+            .setBandwidthMeter(bandwidthMeter)
             .setAudioAttributes(audioAttributes, true)
             .setHandleAudioBecomingNoisy(true)
             .setWakeMode(C.WAKE_MODE_NETWORK)
@@ -137,11 +191,16 @@ fun ShortsPlayerScreen(
     }
 
     var isPlaying by remember { mutableStateOf(true) }
+    var isMuted by remember { mutableStateOf(false) }
     var isBuffering by remember { mutableStateOf(true) }
     var renderedFirstFrameForId by remember { mutableStateOf<String?>(null) }
     var loadedSignature by remember { mutableStateOf<String?>(null) }
     var progressFraction by remember { mutableFloatStateOf(0f) }
+    var isUserScrubbing by remember { mutableStateOf(false) }
+    var durationMs by remember { mutableLongStateOf(0L) }
     var showTapIndicator by remember { mutableStateOf(false) }
+    var showLikeBurst by remember { mutableStateOf(false) }
+    var videoAspectRatio by remember { mutableFloatStateOf(9f / 16f) }
 
     val activeVideo = state.shorts.getOrNull(state.activeIndex)
     val latestActiveVideo by rememberUpdatedState(activeVideo)
@@ -154,6 +213,18 @@ fun ShortsPlayerScreen(
 
             override fun onPlaybackStateChanged(playbackState: Int) {
                 isBuffering = playbackState == Player.STATE_BUFFERING
+                if (exoPlayer.duration > 0L) {
+                    durationMs = exoPlayer.duration
+                }
+            }
+
+            override fun onVideoSizeChanged(videoSize: VideoSize) {
+                if (videoSize.width > 0 && videoSize.height > 0) {
+                    val ratio = (videoSize.width.toFloat() * videoSize.pixelWidthHeightRatio) / videoSize.height.toFloat()
+                    if (ratio.isFinite() && ratio > 0f) {
+                        videoAspectRatio = ratio
+                    }
+                }
             }
 
             override fun onRenderedFirstFrame() {
@@ -186,6 +257,10 @@ fun ShortsPlayerScreen(
         }
     }
 
+    LaunchedEffect(exoPlayer, isMuted) {
+        exoPlayer.volume = if (isMuted) 0f else 1f
+    }
+
     val pagerState = rememberPagerState(
         initialPage = state.activeIndex.coerceIn(0, (state.shorts.size - 1).coerceAtLeast(0)),
         pageCount = { state.shorts.size }
@@ -210,6 +285,8 @@ fun ShortsPlayerScreen(
             loadedSignature = null
             renderedFirstFrameForId = null
             progressFraction = 0f
+            durationMs = 0L
+            videoAspectRatio = 9f / 16f
             isBuffering = activeMediaState is ShortMediaState.Loading || activeMediaState == null
             return@LaunchedEffect
         }
@@ -219,6 +296,8 @@ fun ShortsPlayerScreen(
         loadedSignature = sig
         renderedFirstFrameForId = null
         progressFraction = 0f
+        durationMs = 0L
+        videoAspectRatio = 9f / 16f
         isBuffering = true
 
         val hostState = PlaybackHostState(
@@ -237,8 +316,8 @@ fun ShortsPlayerScreen(
             autoplayNextEnabled = false,
             audioOnlyMode = false,
             selectedQualityHeight = null,
-            autoMaxHeightCeiling = 720,
-            maxAudioBitrateBps = 192_000L,
+            autoMaxHeightCeiling = effectiveMaxHeight,
+            maxAudioBitrateBps = if (dataSaverEnabled) 128_000L else 192_000L,
             initialBitrateEstimateBps = 1_500_000L,
             playbackSpeed = 1f
         )
@@ -263,14 +342,34 @@ fun ShortsPlayerScreen(
         }
     }
 
-    LaunchedEffect(exoPlayer, activeVideo?.id) {
-        while (true) {
-            val dur = exoPlayer.duration
-            val pos = exoPlayer.currentPosition
-            if (dur > 0L) {
-                progressFraction = (pos.toFloat() / dur.toFloat()).coerceIn(0f, 1f)
+    // Buffering watchdog so a stuck stream falls back or surfaces Retry instead of spinning forever
+    LaunchedEffect(activeVideo?.id, activeMediaState, renderedFirstFrameForId, isBuffering) {
+        val video = activeVideo ?: return@LaunchedEffect
+        if (activeMediaState is ShortMediaState.Ready &&
+            renderedFirstFrameForId != video.id &&
+            isBuffering
+        ) {
+            delay(12_000L)
+            if (latestActiveVideo?.id == video.id &&
+                renderedFirstFrameForId != video.id &&
+                exoPlayer.playbackState == Player.STATE_BUFFERING
+            ) {
+                viewModel.onPlaybackError(video.id, "Stream took too long to buffer. Tap Retry.")
             }
-            delay(180L)
+        }
+    }
+
+    LaunchedEffect(exoPlayer, activeVideo?.id, isUserScrubbing) {
+        while (true) {
+            if (!isUserScrubbing) {
+                val dur = exoPlayer.duration
+                val pos = exoPlayer.currentPosition
+                if (dur > 0L) {
+                    durationMs = dur
+                    progressFraction = (pos.toFloat() / dur.toFloat()).coerceIn(0f, 1f)
+                }
+            }
+            delay(150L)
         }
     }
 
@@ -278,6 +377,13 @@ fun ShortsPlayerScreen(
         if (showTapIndicator) {
             delay(650L)
             showTapIndicator = false
+        }
+    }
+
+    LaunchedEffect(showLikeBurst) {
+        if (showLikeBurst) {
+            delay(750L)
+            showLikeBurst = false
         }
     }
 
@@ -318,25 +424,35 @@ fun ShortsPlayerScreen(
                 val isLiked = short.id in likedIds
                 val isDisliked = short.id in dislikedIds
                 val isSaved = short.id in savedIds
+                val displayTitle = remember(short.title) { ShortsPlayerViewModel.cleanDisplayTitle(short.title) }
+                // Use Fit when a Short is wider than ~2:3 portrait so burned-in text is never cropped off-screen.
+                val useZoom = isCurrentPage && videoAspectRatio in 0.42f..0.68f
 
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
                         .background(HampVidColors.Background)
-                        .clickable(
-                            interactionSource = remember { MutableInteractionSource() },
-                            indication = null
-                        ) {
-                            if (isCurrentPage) {
-                                if (exoPlayer.isPlaying) {
-                                    exoPlayer.pause()
-                                    isPlaying = false
-                                } else {
-                                    exoPlayer.play()
-                                    isPlaying = true
+                        .pointerInput(isCurrentPage, short.id) {
+                            detectTapGestures(
+                                onTap = {
+                                    if (isCurrentPage) {
+                                        if (exoPlayer.isPlaying) {
+                                            exoPlayer.pause()
+                                            isPlaying = false
+                                        } else {
+                                            exoPlayer.play()
+                                            isPlaying = true
+                                        }
+                                        showTapIndicator = true
+                                    }
+                                },
+                                onDoubleTap = {
+                                    if (isCurrentPage) {
+                                        viewModel.ensureLiked(short)
+                                        showLikeBurst = true
+                                    }
                                 }
-                                showTapIndicator = true
-                            }
+                            )
                         }
                 ) {
                     if (isCurrentPage && pageMedia is ShortMediaState.Ready) {
@@ -344,7 +460,7 @@ fun ShortsPlayerScreen(
                             factory = { ctx ->
                                 (LayoutInflater.from(ctx).inflate(R.layout.hampvid_texture_player_view, null) as PlayerView).apply {
                                     useController = false
-                                    resizeMode = AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+                                    resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
                                     player = exoPlayer
                                 }
                             },
@@ -352,32 +468,43 @@ fun ShortsPlayerScreen(
                                 if (playerView.player !== exoPlayer) {
                                     playerView.player = exoPlayer
                                 }
+                                val targetResize = if (useZoom) {
+                                    AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+                                } else {
+                                    AspectRatioFrameLayout.RESIZE_MODE_FIT
+                                }
+                                if (playerView.resizeMode != targetResize) {
+                                    playerView.resizeMode = targetResize
+                                }
                             },
                             modifier = Modifier.fillMaxSize()
                         )
                     }
 
-                    // Thumbnail backdrop until first frame renders on the active page
+                    // Keep thumbnail visible until first frame renders; Fit preserves text inside burned-in frames.
                     val showThumbnail = !isCurrentPage || renderedFirstFrameForId != short.id
                     if (showThumbnail && short.thumbnail.isNotBlank()) {
                         AsyncImage(
                             model = short.thumbnail,
-                            contentDescription = short.title,
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier.fillMaxSize()
+                            contentDescription = displayTitle,
+                            contentScale = ContentScale.Fit,
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .background(HampVidColors.Background)
                         )
                     }
 
-                    // Top and bottom scrim gradients for legible controls
+                    // Stronger top and bottom scrims prevent collisions with bright/text-heavy frames.
                     Box(
                         modifier = Modifier
                             .align(Alignment.TopCenter)
                             .fillMaxWidth()
-                            .height(104.dp)
+                            .height(132.dp)
                             .background(
                                 Brush.verticalGradient(
                                     colors = listOf(
-                                        HampVidColors.Background.copy(alpha = 0.65f),
+                                        HampVidColors.Background.copy(alpha = 0.84f),
+                                        HampVidColors.Background.copy(alpha = 0.42f),
                                         Color.Transparent
                                     )
                                 )
@@ -387,30 +514,43 @@ fun ShortsPlayerScreen(
                         modifier = Modifier
                             .align(Alignment.BottomCenter)
                             .fillMaxWidth()
-                            .height(260.dp)
+                            .height(276.dp)
                             .background(
                                 Brush.verticalGradient(
                                     colors = listOf(
                                         Color.Transparent,
-                                        HampVidColors.Background.copy(alpha = 0.86f)
+                                        HampVidColors.Background.copy(alpha = 0.50f),
+                                        HampVidColors.Background.copy(alpha = 0.90f)
                                     )
                                 )
                             )
                     )
 
-                    if (isCurrentPage && (pageMedia is ShortMediaState.Loading || (pageMedia is ShortMediaState.Ready && isBuffering && renderedFirstFrameForId != short.id))) {
-                        CircularProgressIndicator(
-                            color = HampVidColors.PlayerOverlayForeground,
+                    if (isCurrentPage && (pageMedia is ShortMediaState.Loading ||
+                            (pageMedia is ShortMediaState.Ready && isBuffering && renderedFirstFrameForId != short.id))
+                    ) {
+                        Surface(
+                            color = HampVidColors.Background.copy(alpha = 0.52f),
+                            shape = CircleShape,
                             modifier = Modifier
                                 .align(Alignment.Center)
-                                .size(38.dp)
-                                .testTag("shorts_loading_spinner")
-                        )
+                                .size(56.dp)
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                CircularProgressIndicator(
+                                    color = HampVidColors.PlayerOverlayForeground,
+                                    strokeWidth = 3.dp,
+                                    modifier = Modifier
+                                        .size(30.dp)
+                                        .testTag("shorts_loading_spinner")
+                                )
+                            }
+                        }
                     }
 
                     if (isCurrentPage && pageMedia is ShortMediaState.Error) {
                         Surface(
-                            color = HampVidColors.Background.copy(alpha = 0.82f),
+                            color = HampVidColors.Background.copy(alpha = 0.86f),
                             shape = RoundedCornerShape(16.dp),
                             modifier = Modifier
                                 .align(Alignment.Center)
@@ -444,18 +584,17 @@ fun ShortsPlayerScreen(
                         }
                     }
 
-                    // Transient play/pause feedback badge
                     AnimatedVisibility(
-                        visible = isCurrentPage && showTapIndicator,
-                        enter = fadeIn(),
-                        exit = fadeOut(),
+                        visible = isCurrentPage && showTapIndicator && !showLikeBurst,
+                        enter = fadeIn(tween(120)),
+                        exit = fadeOut(tween(180)),
                         modifier = Modifier.align(Alignment.Center)
                     ) {
                         Box(
                             modifier = Modifier
                                 .size(68.dp)
                                 .clip(CircleShape)
-                                .background(HampVidColors.Background.copy(alpha = 0.55f)),
+                                .background(HampVidColors.Background.copy(alpha = 0.6f)),
                             contentAlignment = Alignment.Center
                         ) {
                             Icon(
@@ -467,14 +606,28 @@ fun ShortsPlayerScreen(
                         }
                     }
 
-                    // Right-side action rail
+                    AnimatedVisibility(
+                        visible = isCurrentPage && showLikeBurst,
+                        enter = scaleIn(tween(160)) + fadeIn(tween(120)),
+                        exit = fadeOut(tween(240)),
+                        modifier = Modifier.align(Alignment.Center)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Favorite,
+                            contentDescription = "Liked",
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(84.dp)
+                        )
+                    }
+
+                    // Right-side action rail with Download included
                     Column(
                         modifier = Modifier
                             .align(Alignment.BottomEnd)
                             .navigationBarsPadding()
-                            .padding(end = 10.dp, bottom = 26.dp),
+                            .padding(end = 10.dp, bottom = 36.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
                         ShortActionRailButton(
                             icon = if (isLiked) Icons.Filled.ThumbUp else Icons.Outlined.ThumbUp,
@@ -500,6 +653,18 @@ fun ShortsPlayerScreen(
                             testTag = "shorts_save_button",
                             onClick = { viewModel.toggleSave(short) }
                         )
+                        if (onSaveOfflineShort != null) {
+                            ShortActionRailButton(
+                                icon = Icons.Outlined.Download,
+                                label = "Download",
+                                tint = HampVidColors.PlayerOverlayForeground,
+                                contentDescription = "Download Short",
+                                testTag = "shorts_download_button",
+                                onClick = {
+                                    onSaveOfflineShort(short, viewModel.resolvedDetailsFor(short.id))
+                                }
+                            )
+                        }
                         ShortActionRailButton(
                             icon = Icons.Outlined.Share,
                             label = "Share",
@@ -510,8 +675,8 @@ fun ShortsPlayerScreen(
                                 val url = ShortsSupport.shortsUrl(short.id)
                                 val shareIntent = Intent(Intent.ACTION_SEND).apply {
                                     type = "text/plain"
-                                    putExtra(Intent.EXTRA_SUBJECT, short.title)
-                                    putExtra(Intent.EXTRA_TEXT, "${short.title}\n$url")
+                                    putExtra(Intent.EXTRA_SUBJECT, displayTitle)
+                                    putExtra(Intent.EXTRA_TEXT, "$displayTitle\n$url")
                                 }
                                 runCatching {
                                     context.startActivity(Intent.createChooser(shareIntent, "Share Short"))
@@ -525,8 +690,9 @@ fun ShortsPlayerScreen(
                             contentDescription = "Open in full player",
                             testTag = "shorts_open_full_player_button",
                             onClick = {
+                                val pos = if (isCurrentPage) exoPlayer.currentPosition.coerceAtLeast(0L) else 0L
                                 exoPlayer.pause()
-                                onOpenInFullPlayer(short)
+                                onOpenInFullPlayer(short, pos)
                             }
                         )
                     }
@@ -536,7 +702,7 @@ fun ShortsPlayerScreen(
                         modifier = Modifier
                             .align(Alignment.BottomStart)
                             .navigationBarsPadding()
-                            .padding(start = 16.dp, end = 86.dp, bottom = 26.dp),
+                            .padding(start = 16.dp, end = 88.dp, bottom = 38.dp),
                         verticalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
                         if (short.channel.isNotBlank()) {
@@ -549,9 +715,9 @@ fun ShortsPlayerScreen(
                                 overflow = TextOverflow.Ellipsis
                             )
                         }
-                        if (short.title.isNotBlank()) {
+                        if (displayTitle.isNotBlank()) {
                             Text(
-                                text = short.title,
+                                text = displayTitle,
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = HampVidColors.PlayerOverlayForeground,
                                 maxLines = 2,
@@ -562,55 +728,96 @@ fun ShortsPlayerScreen(
                         if (!viewsText.isNullOrBlank()) {
                             Text(
                                 text = viewsText,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = HampVidColors.PlayerOverlayForeground.copy(alpha = 0.8f),
+                                style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                                color = HampVidColors.PlayerOverlayForeground.copy(alpha = 0.84f),
                                 maxLines = 1
                             )
                         }
                     }
 
-                    // Thin bottom progress bar on active page
-                    if (isCurrentPage) {
-                        LinearProgressIndicator(
-                            progress = { progressFraction },
-                            color = MaterialTheme.colorScheme.primary,
-                            trackColor = HampVidColors.PlayerOverlayForeground.copy(alpha = 0.25f),
+                    // Scrubbable bottom progress bar on active page
+                    if (isCurrentPage && durationMs > 0L) {
+                        Slider(
+                            value = progressFraction,
+                            onValueChange = { fraction ->
+                                isUserScrubbing = true
+                                progressFraction = fraction.coerceIn(0f, 1f)
+                            },
+                            onValueChangeFinished = {
+                                val target = (progressFraction * durationMs).toLong().coerceIn(0L, durationMs)
+                                exoPlayer.seekTo(target)
+                                isUserScrubbing = false
+                            },
+                            colors = SliderDefaults.colors(
+                                thumbColor = MaterialTheme.colorScheme.primary,
+                                activeTrackColor = MaterialTheme.colorScheme.primary,
+                                inactiveTrackColor = HampVidColors.PlayerOverlayForeground.copy(alpha = 0.28f)
+                            ),
                             modifier = Modifier
                                 .align(Alignment.BottomCenter)
                                 .navigationBarsPadding()
                                 .fillMaxWidth()
-                                .height(2.dp)
+                                .padding(horizontal = 8.dp)
+                                .height(26.dp)
+                                .testTag("shorts_seek_slider")
                         )
                     }
                 }
             }
         }
 
-        // Top overlay bar with back button and Shorts label
+        // Top bar with subtle pill backing so bright/text-heavy frames never obscure navigation
         Row(
             modifier = Modifier
-                .align(Alignment.TopStart)
+                .align(Alignment.TopCenter)
                 .fillMaxWidth()
                 .statusBarsPadding()
-                .padding(horizontal = 4.dp, vertical = 6.dp),
-            verticalAlignment = Alignment.CenterVertically
+                .padding(horizontal = 10.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            IconButton(
-                onClick = onBack,
-                modifier = Modifier.testTag("shorts_back_button")
+            Surface(
+                color = HampVidColors.Background.copy(alpha = 0.62f),
+                shape = RoundedCornerShape(24.dp)
             ) {
-                Icon(
-                    imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                    contentDescription = "Back",
-                    tint = HampVidColors.PlayerOverlayForeground
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.padding(end = 14.dp)
+                ) {
+                    IconButton(
+                        onClick = onBack,
+                        modifier = Modifier.testTag("shorts_back_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                            contentDescription = "Back",
+                            tint = HampVidColors.PlayerOverlayForeground
+                        )
+                    }
+                    Text(
+                        text = "Shorts",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = HampVidColors.PlayerOverlayForeground
+                    )
+                }
             }
-            Text(
-                text = "Shorts",
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.Bold,
-                color = HampVidColors.PlayerOverlayForeground
-            )
+
+            Surface(
+                color = HampVidColors.Background.copy(alpha = 0.62f),
+                shape = CircleShape
+            ) {
+                IconButton(
+                    onClick = { isMuted = !isMuted },
+                    modifier = Modifier.testTag("shorts_mute_button")
+                ) {
+                    Icon(
+                        imageVector = if (isMuted) Icons.AutoMirrored.Outlined.VolumeOff else Icons.AutoMirrored.Outlined.VolumeUp,
+                        contentDescription = if (isMuted) "Unmute Short" else "Mute Short",
+                        tint = HampVidColors.PlayerOverlayForeground
+                    )
+                }
+            }
         }
 
         SnackbarHost(
@@ -618,7 +825,7 @@ fun ShortsPlayerScreen(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .navigationBarsPadding()
-                .padding(bottom = 18.dp)
+                .padding(bottom = 30.dp)
         )
     }
 }
@@ -637,24 +844,24 @@ private fun ShortActionRailButton(
         modifier = Modifier
             .clip(RoundedCornerShape(12.dp))
             .clickable(onClick = onClick)
-            .padding(horizontal = 6.dp, vertical = 4.dp)
+            .padding(horizontal = 4.dp, vertical = 2.dp)
             .testTag(testTag)
     ) {
         Box(
             modifier = Modifier
                 .size(48.dp)
                 .clip(CircleShape)
-                .background(HampVidColors.Background.copy(alpha = 0.35f)),
+                .background(HampVidColors.Background.copy(alpha = 0.48f)),
             contentAlignment = Alignment.Center
         ) {
             Icon(
                 imageVector = icon,
                 contentDescription = contentDescription,
                 tint = tint,
-                modifier = Modifier.size(24.dp)
+                modifier = Modifier.size(23.dp)
             )
         }
-        Spacer(modifier = Modifier.height(2.dp))
+        Spacer(modifier = Modifier.height(1.dp))
         Text(
             text = label,
             style = MaterialTheme.typography.labelSmall,
