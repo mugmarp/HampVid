@@ -1,13 +1,19 @@
 package com.hamp.vid.data.db
 
+import com.hamp.vid.data.cloud.CloudHistoryQueueLogic
 import com.hamp.vid.data.cloud.CloudLibraryItem
 import com.hamp.vid.data.cloud.CloudPlaylistRecord
 import com.hamp.vid.data.cloud.CloudSubscriptionRecord
 import com.hamp.vid.data.cloud.FirestoreLibraryRepository
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withTimeoutOrNull
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 
 data class LocalVideoMetadata(
     val title: String,
@@ -18,8 +24,11 @@ data class LocalVideoMetadata(
 class LibraryRepository(
     private val dao: HampVidDao,
     private val cloudSync: FirestoreLibraryRepository? = null,
-    private val isCloudSyncActive: () -> Boolean = { false }
+    private val isCloudSyncActive: () -> Boolean = { false },
+    private val activeCloudUid: () -> String? = { null }
 ) {
+    private val cloudHistoryFlushMutex = Mutex()
+    private val cloudHistoryNextRetryAtMs = ConcurrentHashMap<String, Long>()
 
     val history: Flow<List<HistoryEntity>> = dao.observeHistory()
 
@@ -334,20 +343,129 @@ class LibraryRepository(
         dao.pruneHistory()
         dao.pruneVideoCatalog()
         if (cloudSync != null && isCloudSyncActive()) {
-            val result = cloudSync.upsertLibraryItemProgress(
-                videoId,
-                meta.title,
-                meta.channel,
-                meta.thumbnail,
-                safeProgress,
-                now
-            )
-            result.onFailure { err ->
-                android.util.Log.w(
-                    "LibraryRepository",
-                    "Cloud history progress sync failed for $videoId: ${err.message ?: err.javaClass.simpleName}"
-                )
+            val uid = activeCloudUid()?.takeIf { it.isNotBlank() }
+            val result = try {
+                withTimeoutOrNull(CLOUD_HISTORY_WRITE_TIMEOUT_MS) {
+                    cloudSync.upsertLibraryItemProgress(
+                        videoId,
+                        meta.title,
+                        meta.channel,
+                        meta.thumbnail,
+                        safeProgress,
+                        now
+                    )
+                }
+            } catch (ce: CancellationException) {
+                throw ce
             }
+            val key = CloudHistoryQueueLogic.mutationKey(videoId)
+            when {
+                result != null && result.isSuccess -> {
+                    val pending = dao.getPendingMutationByKey(key)
+                    if (pending != null && pending.createdAt <= now) {
+                        dao.deletePendingMutation(key)
+                        cloudHistoryNextRetryAtMs.remove(key)
+                    }
+                    if (uid != null) {
+                        flushPendingCloudHistoryMutations(activeUid = uid, ignoreBackoff = false)
+                    }
+                }
+                else -> {
+                    val err = result?.exceptionOrNull()
+                    val shouldQueue = err == null || CloudHistoryQueueLogic.isRetryableError(err)
+                    if (shouldQueue && uid != null) {
+                        val existingPending = dao.getPendingMutationByKey(key)
+                        val attempts = if (existingPending?.secondaryId == uid) existingPending.attempts else 0
+                        dao.upsertPendingMutation(
+                            PendingSyncMutationEntity(
+                                key = key,
+                                type = PendingSyncMutationEntity.TYPE_CLOUD_HISTORY_PROGRESS,
+                                targetId = videoId,
+                                secondaryId = uid,
+                                payload = safeProgress.toString(),
+                                title = meta.title,
+                                channel = meta.channel,
+                                thumbnail = meta.thumbnail,
+                                createdAt = now,
+                                attempts = attempts
+                            )
+                        )
+                        cloudHistoryNextRetryAtMs[key] = now + CloudHistoryQueueLogic.computeBackoffDelayMs(attempts)
+                    }
+                    android.util.Log.w(
+                        "LibraryRepository",
+                        "Cloud history progress sync queued for $videoId: ${err?.message ?: err?.javaClass?.simpleName ?: "timeout"}"
+                    )
+                }
+            }
+        }
+    }
+
+    suspend fun flushPendingCloudHistoryMutations(
+        activeUid: String,
+        ignoreBackoff: Boolean = false
+    ): Int {
+        if (cloudSync == null || !isCloudSyncActive() || activeUid.isBlank()) return 0
+        return cloudHistoryFlushMutex.withLock {
+            val pending = dao.getAllPendingMutationsOnce()
+                .filter { it.type == PendingSyncMutationEntity.TYPE_CLOUD_HISTORY_PROGRESS }
+            if (pending.isEmpty()) return@withLock 0
+            val now = System.currentTimeMillis()
+            var flushed = 0
+            for (mutation in pending) {
+                val ownerUid = mutation.secondaryId?.takeIf { it.isNotBlank() }
+                if (ownerUid != null && ownerUid != activeUid) {
+                    continue
+                }
+                val retryAfter = cloudHistoryNextRetryAtMs[mutation.key] ?: 0L
+                if (!ignoreBackoff && now < retryAfter) {
+                    continue
+                }
+                val progress = mutation.payload.toFloatOrNull()?.takeIf { it.isFinite() }?.coerceIn(0f, 1f) ?: 0f
+                val result = try {
+                    withTimeoutOrNull(CLOUD_HISTORY_WRITE_TIMEOUT_MS) {
+                        cloudSync.upsertLibraryItemProgress(
+                            videoId = mutation.targetId,
+                            title = mutation.title,
+                            channel = mutation.channel,
+                            thumbnail = mutation.thumbnail,
+                            progress = progress,
+                            lastWatchedAtMs = mutation.createdAt
+                        )
+                    }
+                } catch (ce: CancellationException) {
+                    throw ce
+                }
+                val latest = dao.getPendingMutationByKey(mutation.key)
+                if (result != null && result.isSuccess) {
+                    if (latest != null && latest.createdAt <= mutation.createdAt) {
+                        dao.deletePendingMutation(mutation.key)
+                        cloudHistoryNextRetryAtMs.remove(mutation.key)
+                    }
+                    flushed++
+                } else {
+                    val err = result?.exceptionOrNull()
+                    val nextAttempts = mutation.attempts + 1
+                    val retryable = err == null || CloudHistoryQueueLogic.isRetryableError(err)
+                    if (!retryable || nextAttempts >= CloudHistoryQueueLogic.MAX_RETRY_ATTEMPTS) {
+                        if (latest != null && latest.createdAt <= mutation.createdAt) {
+                            dao.deletePendingMutation(mutation.key)
+                            cloudHistoryNextRetryAtMs.remove(mutation.key)
+                        }
+                        android.util.Log.w(
+                            "LibraryRepository",
+                            "Dropped cloud history mutation ${mutation.targetId}: ${err?.message ?: "max retries reached"}"
+                        )
+                    } else {
+                        if (latest != null && latest.createdAt <= mutation.createdAt) {
+                            dao.upsertPendingMutation(latest.copy(attempts = nextAttempts))
+                            cloudHistoryNextRetryAtMs[mutation.key] =
+                                System.currentTimeMillis() + CloudHistoryQueueLogic.computeBackoffDelayMs(nextAttempts)
+                        }
+                    }
+                }
+            }
+            flushed
         }
     }
 
@@ -902,8 +1020,22 @@ class LibraryRepository(
         }
     }
 
-    suspend fun clearRemoteAccountCache(clearSyncedLikes: Boolean = false) {
-        dao.clearRemoteAccountCache(clearSyncedLikes = clearSyncedLikes)
+    suspend fun clearRemoteAccountCache(
+        clearSyncedLikes: Boolean = false,
+        clearHistory: Boolean = false,
+        clearDislikes: Boolean = false
+    ) {
+        dao.clearRemoteAccountCache(
+            clearSyncedLikes = clearSyncedLikes,
+            clearWatchHistory = clearHistory,
+            clearDislikedVideos = clearDislikes
+        )
+        cloudHistoryNextRetryAtMs.clear()
+    }
+
+    suspend fun clearLocalPersonalLibraryForAccountSwitch() {
+        dao.clearLocalPersonalLibraryForAccountSwitch()
+        cloudHistoryNextRetryAtMs.clear()
     }
 
     suspend fun removeHistoryItem(videoId: String): Boolean =
@@ -994,6 +1126,10 @@ class LibraryRepository(
                 syncedAt = pl.syncedAt
             )
         )
+    }
+
+    companion object {
+        private const val CLOUD_HISTORY_WRITE_TIMEOUT_MS = 6_000L
     }
 }
 

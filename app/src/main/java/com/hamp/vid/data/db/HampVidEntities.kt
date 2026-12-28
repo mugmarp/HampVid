@@ -160,6 +160,7 @@ data class PendingSyncMutationEntity(
         const val TYPE_UNSUBSCRIBE = "UNSUBSCRIBE"
         const val TYPE_ADD_PLAYLIST_ITEM = "ADD_PLAYLIST_ITEM"
         const val TYPE_REMOVE_PLAYLIST_ITEM = "REMOVE_PLAYLIST_ITEM"
+        const val TYPE_CLOUD_HISTORY_PROGRESS = "CLOUD_HISTORY_PROGRESS"
     }
 }
 

@@ -312,6 +312,9 @@ interface HampVidDao {
     @Query("SELECT * FROM pending_sync_mutations ORDER BY createdAt ASC")
     suspend fun getAllPendingMutationsOnce(): List<PendingSyncMutationEntity>
 
+    @Query("SELECT * FROM pending_sync_mutations WHERE `key` = :key LIMIT 1")
+    suspend fun getPendingMutationByKey(key: String): PendingSyncMutationEntity?
+
     @Query("SELECT COUNT(*) FROM pending_sync_mutations")
     fun observePendingMutationCount(): Flow<Int>
 
@@ -320,6 +323,9 @@ interface HampVidDao {
 
     @Query("DELETE FROM pending_sync_mutations WHERE `key` = :key")
     suspend fun deletePendingMutation(key: String)
+
+    @Query("DELETE FROM pending_sync_mutations WHERE type = :type")
+    suspend fun deletePendingMutationsByType(type: String)
 
     @Query("DELETE FROM pending_sync_mutations")
     suspend fun clearPendingMutations()
@@ -355,7 +361,11 @@ interface HampVidDao {
     }
 
     @Transaction
-    suspend fun clearRemoteAccountCache(clearSyncedLikes: Boolean = false) {
+    suspend fun clearRemoteAccountCache(
+        clearSyncedLikes: Boolean = false,
+        clearWatchHistory: Boolean = false,
+        clearDislikedVideos: Boolean = false
+    ) {
         clearRemoteSubscriptions()
         clearRemotePlaylists()
         clearPartialLocalPlaylistItemRemoteIds()
@@ -364,6 +374,22 @@ interface HampVidDao {
         if (clearSyncedLikes) {
             clearLikes()
         }
+        if (clearWatchHistory) {
+            clearHistory()
+        }
+        if (clearDislikedVideos) {
+            clearDislikes()
+        }
+        pruneVideoCatalog()
+    }
+
+    @Transaction
+    suspend fun clearLocalPersonalLibraryForAccountSwitch() {
+        clearHistory()
+        clearLikes()
+        clearDislikes()
+        clearSaves()
+        deletePendingMutationsByType(PendingSyncMutationEntity.TYPE_CLOUD_HISTORY_PROGRESS)
         pruneVideoCatalog()
     }
 

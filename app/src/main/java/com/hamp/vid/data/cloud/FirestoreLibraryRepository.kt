@@ -8,6 +8,7 @@ import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.FirebaseFirestoreException
+import com.google.firebase.firestore.SetOptions
 import com.google.firebase.firestore.snapshots
 import com.hamp.vid.R
 import com.hamp.vid.data.db.HistoryEntity
@@ -204,36 +205,41 @@ class FirestoreLibraryRepository(
             val docRef = db.collection("users").document(uid).collection("libraryItems").document(docId)
             docPath = docRef.path
 
-            db.runTransaction { tx ->
-                val existing = tx.get(docRef)
-                if (!existing.exists()) {
-                    val payload = mapOf(
-                        "userId" to uid,
-                        "videoId" to docId,
-                        "title" to title.take(240),
-                        "channel" to channel.take(160),
-                        "thumbnail" to thumbnail.take(512),
-                        "liked" to false,
-                        "disliked" to false,
-                        "saved" to false,
-                        "watchProgress" to safeProgress,
-                        "lastWatchedAtMs" to safeTimestampMs,
-                        "createdAt" to FieldValue.serverTimestamp(),
-                        "updatedAt" to FieldValue.serverTimestamp()
-                    )
-                    tx.set(docRef, payload)
-                } else {
-                    val updatePayload = mapOf(
-                        "title" to title.take(240),
-                        "channel" to channel.take(160),
-                        "thumbnail" to thumbnail.take(512),
-                        "watchProgress" to safeProgress,
-                        "lastWatchedAtMs" to safeTimestampMs,
-                        "updatedAt" to FieldValue.serverTimestamp()
-                    )
-                    tx.update(docRef, updatePayload)
+            val existing = docRef.get().await()
+            if (!existing.exists()) {
+                val payload = mapOf(
+                    "userId" to uid,
+                    "videoId" to docId,
+                    "title" to title.take(240),
+                    "channel" to channel.take(160),
+                    "thumbnail" to thumbnail.take(512),
+                    "liked" to false,
+                    "disliked" to false,
+                    "saved" to false,
+                    "watchProgress" to safeProgress,
+                    "lastWatchedAtMs" to safeTimestampMs,
+                    "createdAt" to FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+                docRef.set(payload).await()
+            } else {
+                val existingWatchedMs = existing.getLong("lastWatchedAtMs") ?: 0L
+                if (safeTimestampMs < existingWatchedMs) {
+                    return Result.success(Unit)
                 }
-            }.await()
+                val existingTitle = existing.getString("title").orEmpty()
+                val existingChannel = existing.getString("channel").orEmpty()
+                val existingThumb = existing.getString("thumbnail").orEmpty()
+                val updatePayload = mapOf(
+                    "title" to title.ifBlank { existingTitle }.take(240),
+                    "channel" to channel.ifBlank { existingChannel }.take(160),
+                    "thumbnail" to thumbnail.ifBlank { existingThumb }.take(512),
+                    "watchProgress" to safeProgress,
+                    "lastWatchedAtMs" to safeTimestampMs,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+                docRef.set(updatePayload, SetOptions.mergeFields(HISTORY_PROGRESS_MERGE_FIELDS)).await()
+            }
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
@@ -951,6 +957,14 @@ class FirestoreLibraryRepository(
     companion object {
         private const val FIRESTORE_BATCH_LIMIT = 400
         private const val SYNC_CONCURRENCY_LIMIT = 5
+        private val HISTORY_PROGRESS_MERGE_FIELDS = listOf(
+            "title",
+            "channel",
+            "thumbnail",
+            "watchProgress",
+            "lastWatchedAtMs",
+            "updatedAt"
+        )
 
         /**
          * Ensures a video is never simultaneously liked and disliked. When both flags are set,

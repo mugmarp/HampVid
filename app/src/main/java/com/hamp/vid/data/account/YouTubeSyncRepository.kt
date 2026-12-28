@@ -206,7 +206,10 @@ class YouTubeSyncRepository(
                     )
                     // Re-apply still-pending non-rating mutations so transient replay failures never wipe local state.
                     remainingPending
-                        .filter { it.type != PendingSyncMutationEntity.TYPE_RATE_VIDEO }
+                        .filter {
+                            it.type != PendingSyncMutationEntity.TYPE_RATE_VIDEO &&
+                                it.type != PendingSyncMutationEntity.TYPE_CLOUD_HISTORY_PROGRESS
+                        }
                         .forEach { libraryRepository.applyPendingMutationLocally(it) }
 
                     val currentRemoteLikedIds = fetchedLikedItems.mapTo(HashSet()) { it.videoId }
@@ -297,6 +300,7 @@ class YouTubeSyncRepository(
         allowRefreshRetry: Boolean
     ): Pair<Int, List<String>> {
         val pending = libraryRepository.getPendingMutations()
+            .filter { it.type != PendingSyncMutationEntity.TYPE_CLOUD_HISTORY_PROGRESS }
         if (pending.isEmpty()) return 0 to emptyList()
         var replayed = 0
         val warnings = mutableListOf<String>()
@@ -1155,10 +1159,18 @@ class YouTubeSyncRepository(
         )
     }
 
-    suspend fun signOutAndClearRemoteCache(clearSyncedLikes: Boolean = false) {
+    suspend fun signOutAndClearRemoteCache(
+        clearSyncedLikes: Boolean = false,
+        clearHistory: Boolean = false,
+        clearDislikes: Boolean = false
+    ) {
         authManager.signOut()
         dbCommitMutex.withLock {
-            libraryRepository.clearRemoteAccountCache(clearSyncedLikes = clearSyncedLikes)
+            libraryRepository.clearRemoteAccountCache(
+                clearSyncedLikes = clearSyncedLikes,
+                clearHistory = clearHistory,
+                clearDislikes = clearDislikes
+            )
         }
     }
 

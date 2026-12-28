@@ -101,7 +101,8 @@ class HampVidApplication : Application(), ImageLoaderFactory {
             isCloudSyncActive = {
                 googleAuthManager.cloudSessionActive.value &&
                     !googleAuthManager.currentFirebaseUid().isNullOrBlank()
-            }
+            },
+            activeCloudUid = { googleAuthManager.currentFirebaseUid() }
         )
     }
     val downloadRepository: DownloadRepository by lazy {

@@ -472,6 +472,9 @@ class ProfileSettingsViewModel(
     val likedVideoIds: StateFlow<List<String>> = libraryRepository.likedVideoIds
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
+    val dislikedVideoIds: StateFlow<Set<String>> = libraryRepository.dislikedVideoIds
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptySet())
+
     val savedVideoIds: StateFlow<List<String>> = libraryRepository.savedVideoIds
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
@@ -551,9 +554,17 @@ class ProfileSettingsViewModel(
         }
     }
 
-    fun signOut(clearSyncedLikes: Boolean = false) {
+    fun signOut(
+        clearSyncedLikes: Boolean = false,
+        clearHistory: Boolean = false,
+        clearDislikes: Boolean = false
+    ) {
         viewModelScope.launch {
-            youTubeSyncRepository.signOutAndClearRemoteCache(clearSyncedLikes = clearSyncedLikes)
+            youTubeSyncRepository.signOutAndClearRemoteCache(
+                clearSyncedLikes = clearSyncedLikes,
+                clearHistory = clearHistory,
+                clearDislikes = clearDislikes
+            )
         }
     }
 
@@ -581,6 +592,7 @@ class ProfileSettingsViewModel(
             _clearAllState.value = ClearAllDataState.InProgress
             if (localOnlyFallback) {
                 youTubeSyncRepository.signOutAndClearRemoteCache()
+                youTubeSyncRepository.authManager.clearLastSyncedUid()
                 downloadRepository.clearAllDownloads()
                 libraryRepository.resetAllLocalData()
                 subscriptionBadgeTracker.clearAll()
@@ -589,6 +601,7 @@ class ProfileSettingsViewModel(
             }
             val result = youTubeSyncRepository.clearAllCloudAndLocalData()
             result.onSuccess {
+                youTubeSyncRepository.authManager.clearLastSyncedUid()
                 downloadRepository.clearAllDownloads()
                 libraryRepository.resetAllLocalData()
                 subscriptionBadgeTracker.clearAll()

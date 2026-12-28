@@ -116,6 +116,19 @@ class GoogleAuthManager(
 
     fun currentFirebaseUid(): String? = firebaseAuth?.currentUser?.uid
 
+    fun getLastSyncedUid(): String? =
+        prefs.getString(KEY_LAST_SYNCED_UID, null)?.takeIf { it.isNotBlank() }
+
+    fun setLastSyncedUid(uid: String) {
+        val clean = uid.trim()
+        if (clean.isEmpty()) return
+        prefs.edit { putString(KEY_LAST_SYNCED_UID, clean) }
+    }
+
+    fun clearLastSyncedUid() {
+        prefs.edit { remove(KEY_LAST_SYNCED_UID) }
+    }
+
     private fun initialInMemoryState(): GoogleAuthState {
         val fbUser = firebaseAuth?.currentUser
         return if (fbUser != null) {
@@ -1060,6 +1073,7 @@ class GoogleAuthManager(
         private const val KEY_DISPLAY_NAME = "display_name"
         private const val KEY_AVATAR_URL = "avatar_url"
         private const val KEY_LAST_SYNCED_AT = "last_synced_at"
+        private const val KEY_LAST_SYNCED_UID = "last_synced_uid"
         private const val TOKEN_SOFT_TTL_MS = 50L * 60_000L
         private const val SILENT_REFRESH_TIMEOUT_MS = 4_000L
         private const val STARTUP_REFRESH_TIMEOUT_MS = 5_000L

@@ -295,6 +295,7 @@ private fun HampVidAppShell(
         key(activeUid) {
             CloudSyncCoordinator(
                 currentUserId = activeUid,
+                networkMonitor = app.networkMonitor,
                 onSyncError = { cloudSyncError = it }
             )
         }
@@ -1354,6 +1355,7 @@ private fun HampVidAppShell(
 @Composable
 private fun CloudSyncCoordinator(
     currentUserId: String,
+    networkMonitor: com.hamp.vid.data.network.NetworkMonitor,
     onSyncError: (String?) -> Unit
 ) {
     val syncViewModel: CloudSyncViewModel = viewModel(
@@ -1372,8 +1374,70 @@ private fun CloudSyncCoordinator(
     syncViewModel.cloudPlaylistsState.collectAsStateWithLifecycle()
     syncViewModel.cloudSubscriptionsState.collectAsStateWithLifecycle()
     val errorMsg by syncViewModel.syncErrorMessage.collectAsStateWithLifecycle()
+    val pendingMerge by syncViewModel.pendingAccountMerge.collectAsStateWithLifecycle()
+    val isOffline by networkMonitor.isOffline.collectAsStateWithLifecycle()
+    var wasOffline by remember { mutableStateOf(isOffline) }
+    val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+
     LaunchedEffect(errorMsg) {
         onSyncError(errorMsg)
+    }
+
+    LaunchedEffect(isOffline) {
+        if (wasOffline && !isOffline) {
+            syncViewModel.flushPendingHistory(ignoreBackoff = true)
+        }
+        wasOffline = isOffline
+    }
+
+    DisposableEffect(lifecycleOwner, syncViewModel) {
+        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
+                syncViewModel.flushPendingHistory(ignoreBackoff = true)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    pendingMerge?.let { prompt ->
+        val summaryParts = buildList {
+            if (prompt.historyCount > 0) add("${prompt.historyCount} history")
+            if (prompt.likedCount > 0) add("${prompt.likedCount} liked")
+            if (prompt.dislikedCount > 0) add("${prompt.dislikedCount} disliked")
+            if (prompt.savedCount > 0) add("${prompt.savedCount} saved")
+        }.joinToString(", ")
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { /* Require explicit choice before uploading previous account data */ },
+            containerColor = MaterialTheme.colorScheme.surface,
+            title = { androidx.compose.material3.Text("Keep existing device library?") },
+            text = {
+                androidx.compose.material3.Text(
+                    "This device has local data from a previous Google account ($summaryParts). " +
+                        "Merge it into this account, or clear those personal lists to keep accounts separate? " +
+                        "Local playlists and offline downloads are never removed."
+                )
+            },
+            confirmButton = {
+                androidx.compose.material3.TextButton(
+                    onClick = { syncViewModel.mergeLocalDataIntoCurrentAccount() },
+                    modifier = Modifier.testTag("account_merge_confirm_button")
+                ) {
+                    androidx.compose.material3.Text("Merge into this account")
+                }
+            },
+            dismissButton = {
+                androidx.compose.material3.TextButton(
+                    onClick = { syncViewModel.clearPreviousLocalAndSyncCurrentAccount() },
+                    modifier = Modifier.testTag("account_merge_clear_button")
+                ) {
+                    androidx.compose.material3.Text(
+                        "Keep separate (clear)",
+                        color = HampVidSemantic.colors.destructive
+                    )
+                }
+            }
+        )
     }
 }
 

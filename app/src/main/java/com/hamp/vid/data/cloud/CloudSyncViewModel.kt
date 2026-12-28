@@ -12,8 +12,10 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
@@ -39,8 +41,17 @@ class CloudSyncViewModel(
     private val currentUserId: String
 ) : ViewModel() {
 
+    private val mergeGateReady = MutableStateFlow(false)
+    private val _pendingAccountMerge = MutableStateFlow<AccountMergePrompt?>(null)
+    val pendingAccountMerge: StateFlow<AccountMergePrompt?> = _pendingAccountMerge.asStateFlow()
+
+    private val activeForSync: Flow<Boolean> = combine(
+        authManager.cloudSessionActive,
+        mergeGateReady
+    ) { sessionActive, gateReady -> sessionActive && gateReady }
+
     val userProfileState: StateFlow<CloudSyncUiState<CloudUserProfile?>> =
-        authManager.cloudSessionActive
+        activeForSync
             .flatMapLatest { active ->
                 if (!active) emptyFlow()
                 else firestoreRepository.observeUserProfile(currentUserId)
@@ -54,7 +65,7 @@ class CloudSyncViewModel(
             )
 
     val cloudLibraryState: StateFlow<CloudSyncUiState<List<CloudLibraryItem>>> =
-        authManager.cloudSessionActive
+        activeForSync
             .flatMapLatest { active ->
                 if (!active) emptyFlow()
                 else firestoreRepository.observeLibraryItems(currentUserId)
@@ -71,7 +82,7 @@ class CloudSyncViewModel(
             )
 
     val cloudPlaylistsState: StateFlow<CloudSyncUiState<List<CloudPlaylistRecord>>> =
-        authManager.cloudSessionActive
+        activeForSync
             .flatMapLatest { active ->
                 if (!active) emptyFlow()
                 else firestoreRepository.observePlaylists(currentUserId)
@@ -88,7 +99,7 @@ class CloudSyncViewModel(
             )
 
     val cloudSubscriptionsState: StateFlow<CloudSyncUiState<List<CloudSubscriptionRecord>>> =
-        authManager.cloudSessionActive
+        activeForSync
             .flatMapLatest { active ->
                 if (!active) emptyFlow()
                 else firestoreRepository.observeSubscriptions(currentUserId)
@@ -133,18 +144,76 @@ class CloudSyncViewModel(
                 youtubeSyncEnabled = authState.hasYouTubeScope
             )
             val snapshot = libraryRepository.getSnapshotForCloudUpload()
-            firestoreRepository.pushLocalSnapshotToCloud(
-                history = snapshot.history,
-                likedIds = snapshot.likedIds,
-                savedIds = snapshot.savedIds,
-                playlists = snapshot.playlists,
-                subscriptions = snapshot.subscriptions,
-                catalog = snapshot.catalog,
-                dislikedIds = snapshot.dislikedIds,
-                likedAtById = snapshot.likedAtById,
-                dislikedAtById = snapshot.dislikedAtById
+            val lastUid = authManager.getLastSyncedUid()
+            val hasLocalPersonalData = snapshot.history.isNotEmpty() ||
+                snapshot.likedIds.isNotEmpty() ||
+                snapshot.dislikedIds.isNotEmpty() ||
+                snapshot.savedIds.isNotEmpty()
+
+            if (CloudHistoryQueueLogic.shouldPromptBeforeCloudMerge(lastUid, currentUserId, hasLocalPersonalData)) {
+                _pendingAccountMerge.value = AccountMergePrompt(
+                    previousUid = lastUid.orEmpty(),
+                    newUid = currentUserId,
+                    historyCount = snapshot.history.size,
+                    likedCount = snapshot.likedIds.size,
+                    dislikedCount = snapshot.dislikedIds.size,
+                    savedCount = snapshot.savedIds.size
+                )
+            } else {
+                pushSnapshotAndActivate(snapshot)
+            }
+        }
+    }
+
+    fun mergeLocalDataIntoCurrentAccount() {
+        _pendingAccountMerge.value = null
+        viewModelScope.launch {
+            val snapshot = libraryRepository.getSnapshotForCloudUpload()
+            pushSnapshotAndActivate(snapshot)
+        }
+    }
+
+    fun clearPreviousLocalAndSyncCurrentAccount() {
+        _pendingAccountMerge.value = null
+        viewModelScope.launch {
+            libraryRepository.clearLocalPersonalLibraryForAccountSwitch()
+            authManager.setLastSyncedUid(currentUserId)
+            mergeGateReady.value = true
+            libraryRepository.flushPendingCloudHistoryMutations(
+                activeUid = currentUserId,
+                ignoreBackoff = true
             )
         }
+    }
+
+    fun flushPendingHistory(ignoreBackoff: Boolean = true) {
+        if (!mergeGateReady.value || !authManager.cloudSessionActive.value) return
+        viewModelScope.launch {
+            libraryRepository.flushPendingCloudHistoryMutations(
+                activeUid = currentUserId,
+                ignoreBackoff = ignoreBackoff
+            )
+        }
+    }
+
+    private suspend fun pushSnapshotAndActivate(snapshot: com.hamp.vid.data.db.CloudUploadSnapshot) {
+        firestoreRepository.pushLocalSnapshotToCloud(
+            history = snapshot.history,
+            likedIds = snapshot.likedIds,
+            savedIds = snapshot.savedIds,
+            playlists = snapshot.playlists,
+            subscriptions = snapshot.subscriptions,
+            catalog = snapshot.catalog,
+            dislikedIds = snapshot.dislikedIds,
+            likedAtById = snapshot.likedAtById,
+            dislikedAtById = snapshot.dislikedAtById
+        )
+        authManager.setLastSyncedUid(currentUserId)
+        mergeGateReady.value = true
+        libraryRepository.flushPendingCloudHistoryMutations(
+            activeUid = currentUserId,
+            ignoreBackoff = true
+        )
     }
 
     private fun unwrapToUiError(error: Throwable, streamName: String): CloudSyncUiState.Error {

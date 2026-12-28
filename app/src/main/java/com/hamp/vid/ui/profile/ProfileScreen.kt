@@ -92,6 +92,7 @@ fun ProfileScreen(
     val authState by viewModel.authState.collectAsStateWithLifecycle()
     val history by viewModel.history.collectAsStateWithLifecycle()
     val likedIds by viewModel.likedVideoIds.collectAsStateWithLifecycle()
+    val dislikedIds by viewModel.dislikedVideoIds.collectAsStateWithLifecycle()
     val savedIds by viewModel.savedVideoIds.collectAsStateWithLifecycle()
     val playlists by viewModel.playlists.collectAsStateWithLifecycle()
     val subscriptions by viewModel.subscriptions.collectAsStateWithLifecycle()
@@ -120,7 +121,6 @@ fun ProfileScreen(
     var showSubscriptionsSheet by remember { mutableStateOf(false) }
     var unsubscribeTarget by remember { mutableStateOf<SubscriptionEntity?>(null) }
     var confirmSignOut by remember { mutableStateOf(false) }
-    var clearLikesOnSignOut by remember { mutableStateOf(false) }
 
     Column(
         modifier = modifier
@@ -671,72 +671,20 @@ fun ProfileScreen(
     }
 
     if (confirmSignOut) {
-        AlertDialog(
-            onDismissRequest = {
+        com.hamp.vid.ui.components.SignOutConfirmDialog(
+            pendingMutationCount = pendingMutationCount,
+            likedCount = likedIds.size,
+            historyCount = history.size,
+            dislikedCount = dislikedIds.size,
+            testTagPrefix = "signout",
+            onDismiss = { confirmSignOut = false },
+            onConfirmSignOut = { clearLikes, clearHistory, clearDislikes ->
+                viewModel.signOut(
+                    clearSyncedLikes = clearLikes,
+                    clearHistory = clearHistory,
+                    clearDislikes = clearDislikes
+                )
                 confirmSignOut = false
-                clearLikesOnSignOut = false
-            },
-            containerColor = MaterialTheme.colorScheme.surface,
-            title = { Text("Sign out of Google?") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text("HampVid will clear cached YouTube subscriptions and playlists. Your local playlists, history, saves, and offline downloads stay intact.")
-                    if (pendingMutationCount > 0) {
-                        val pendingLabel = if (pendingMutationCount == 1) {
-                            "1 unsent offline change will be discarded."
-                        } else {
-                            "$pendingMutationCount unsent offline changes will be discarded."
-                        }
-                        Text(
-                            text = pendingLabel,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = HampVidSemantic.colors.destructive,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                    }
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .minimumInteractiveComponentSize()
-                            .clip(RoundedCornerShape(8.dp))
-                            .clickable(role = Role.Checkbox) { clearLikesOnSignOut = !clearLikesOnSignOut }
-                            .padding(vertical = 2.dp)
-                            .testTag("signout_clear_likes_checkbox_row"),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Checkbox(
-                            checked = clearLikesOnSignOut,
-                            onCheckedChange = null
-                        )
-                        Text(
-                            text = "Also remove all cached liked videos (${likedIds.size}) from this device",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurface
-                        )
-                    }
-                }
-            },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        viewModel.signOut(clearSyncedLikes = clearLikesOnSignOut)
-                        confirmSignOut = false
-                        clearLikesOnSignOut = false
-                    }
-                ) {
-                    Text("Sign out", color = HampVidSemantic.colors.destructive)
-                }
-            },
-            dismissButton = {
-                TextButton(
-                    onClick = {
-                        confirmSignOut = false
-                        clearLikesOnSignOut = false
-                    }
-                ) {
-                    Text("Cancel")
-                }
             }
         )
     }
