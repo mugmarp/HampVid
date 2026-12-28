@@ -318,6 +318,12 @@ interface HampVidDao {
     @Query("SELECT COUNT(*) FROM pending_sync_mutations")
     fun observePendingMutationCount(): Flow<Int>
 
+    @Query("SELECT COUNT(*) FROM pending_sync_mutations WHERE type = :type")
+    fun observePendingMutationCountByType(type: String): Flow<Int>
+
+    @Query("SELECT COUNT(*) FROM pending_sync_mutations WHERE type != :type")
+    fun observePendingMutationCountExcludingType(type: String): Flow<Int>
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertPendingMutation(mutation: PendingSyncMutationEntity)
 

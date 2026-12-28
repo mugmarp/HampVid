@@ -79,6 +79,16 @@ class ProfileSettingsViewModel(
         started = SharingStarted.WhileSubscribed(5_000L),
         initialValue = 0
     )
+    val pendingCloudHistoryCount: StateFlow<Int> = libraryRepository.pendingCloudHistoryCount.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5_000L),
+        initialValue = 0
+    )
+    val pendingYouTubeMutationCount: StateFlow<Int> = libraryRepository.pendingYouTubeMutationCount.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5_000L),
+        initialValue = 0
+    )
     val autoplayNextEnabled: StateFlow<Boolean> = playbackPreferences.autoplayNext
     val backgroundPlaybackEnabled: StateFlow<Boolean> = playbackPreferences.backgroundPlayback
     val autoEnterPipEnabled: StateFlow<Boolean> = playbackPreferences.autoEnterPip
@@ -551,6 +561,33 @@ class ProfileSettingsViewModel(
     fun syncNow() {
         viewModelScope.launch {
             youTubeSyncRepository.syncAll()
+        }
+    }
+
+    fun flushPendingCloudHistory() {
+        viewModelScope.launch {
+            val uid = youTubeSyncRepository.authManager.currentFirebaseUid()?.takeIf { it.isNotBlank() }
+                ?: return@launch
+            if (!youTubeSyncRepository.authManager.isCloudMergeGateOpenFor(uid)) return@launch
+            libraryRepository.flushPendingCloudHistoryMutations(
+                activeUid = uid,
+                ignoreBackoff = true
+            )
+        }
+    }
+
+    fun syncPendingUpdates() {
+        viewModelScope.launch {
+            val uid = youTubeSyncRepository.authManager.currentFirebaseUid()?.takeIf { it.isNotBlank() }
+            if (uid != null && youTubeSyncRepository.authManager.isCloudMergeGateOpenFor(uid)) {
+                libraryRepository.flushPendingCloudHistoryMutations(
+                    activeUid = uid,
+                    ignoreBackoff = true
+                )
+            }
+            if (authState.value.hasYouTubeScope) {
+                youTubeSyncRepository.syncAll()
+            }
         }
     }
 

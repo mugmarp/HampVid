@@ -12,10 +12,10 @@ object CloudHistoryQueueLogic {
     const val MAX_BACKOFF_MS = 5L * 60_000L
     const val MAX_RETRY_ATTEMPTS = 8
 
-    fun mutationKey(videoId: String): String = "$KEY_PREFIX$videoId"
+    fun mutationKey(uid: String, videoId: String): String = "$KEY_PREFIX${uid.trim()}:$videoId"
 
     /**
-     * Exponential backoff: 2s, 4s, 8s, 16s, 32s, 64s, 128s, capped at 5 minutes.
+     * Exponential backoff: 2s, 4s, 8s, 16s, 32s, 64s, 128s, 256s, capped at 5 minutes.
      */
     fun computeBackoffDelayMs(attempts: Int): Long {
         val shift = attempts.coerceIn(0, 8)
@@ -29,7 +29,11 @@ object CloudHistoryQueueLogic {
      */
     fun isRetryableError(error: Throwable?): Boolean {
         if (error == null) return true
-        val fsCode = generateSequence(error) { it.cause }
+        val causeChain = generateSequence(error) { it.cause }.toList()
+        if (causeChain.any { it is IllegalArgumentException || it is IllegalStateException }) {
+            return false
+        }
+        val fsCode = causeChain
             .filterIsInstance<FirebaseFirestoreException>()
             .firstOrNull()
             ?.code
@@ -65,7 +69,4 @@ data class AccountMergePrompt(
     val likedCount: Int,
     val dislikedCount: Int,
     val savedCount: Int
-) {
-    val totalCount: Int get() = historyCount + likedCount + dislikedCount + savedCount
-    val hasLocalData: Boolean get() = totalCount > 0
-}
+)

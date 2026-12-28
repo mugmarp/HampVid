@@ -99,10 +99,14 @@ class HampVidApplication : Application(), ImageLoaderFactory {
             dao = database.hampVidDao(),
             cloudSync = firestoreLibraryRepository,
             isCloudSyncActive = {
+                val uid = googleAuthManager.currentFirebaseUid()
                 googleAuthManager.cloudSessionActive.value &&
-                    !googleAuthManager.currentFirebaseUid().isNullOrBlank()
+                    !uid.isNullOrBlank() &&
+                    googleAuthManager.isCloudMergeGateOpenFor(uid)
             },
-            activeCloudUid = { googleAuthManager.currentFirebaseUid() }
+            activeCloudUid = { googleAuthManager.currentFirebaseUid() },
+            isOffline = { networkMonitor.isOffline.value },
+            backgroundScope = applicationScope
         )
     }
     val downloadRepository: DownloadRepository by lazy {

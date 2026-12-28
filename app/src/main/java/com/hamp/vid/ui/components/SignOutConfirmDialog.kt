@@ -6,7 +6,9 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.MaterialTheme
@@ -47,10 +49,14 @@ fun SignOutConfirmDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
+        modifier = Modifier.testTag("${testTagPrefix}_dialog"),
         containerColor = MaterialTheme.colorScheme.surface,
         title = { Text("Sign out of Google?") },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
                 Text(
                     "HampVid will clear cached YouTube subscriptions and playlists. Your local playlists, saves, and offline downloads stay intact."
                 )
@@ -69,18 +75,21 @@ fun SignOutConfirmDialog(
                 }
                 SignOutClearOptionRow(
                     checked = clearLikes,
+                    enabled = likedCount > 0,
                     label = "Also remove all cached liked videos ($likedCount) from this device",
                     testTag = "${testTagPrefix}_clear_likes_checkbox_row",
                     onToggle = { clearLikes = !clearLikes }
                 )
                 SignOutClearOptionRow(
                     checked = clearHistory,
+                    enabled = historyCount > 0,
                     label = "Also clear watch history ($historyCount) from this device",
                     testTag = "${testTagPrefix}_clear_history_checkbox_row",
                     onToggle = { clearHistory = !clearHistory }
                 )
                 SignOutClearOptionRow(
                     checked = clearDislikes,
+                    enabled = dislikedCount > 0,
                     label = "Also clear disliked videos ($dislikedCount) from this device",
                     testTag = "${testTagPrefix}_clear_dislikes_checkbox_row",
                     onToggle = { clearDislikes = !clearDislikes }
@@ -106,6 +115,7 @@ fun SignOutConfirmDialog(
 @Composable
 private fun SignOutClearOptionRow(
     checked: Boolean,
+    enabled: Boolean,
     label: String,
     testTag: String,
     onToggle: () -> Unit
@@ -115,7 +125,7 @@ private fun SignOutClearOptionRow(
             .fillMaxWidth()
             .minimumInteractiveComponentSize()
             .clip(RoundedCornerShape(8.dp))
-            .clickable(role = Role.Checkbox, onClick = onToggle)
+            .clickable(enabled = enabled, role = Role.Checkbox, onClick = onToggle)
             .padding(vertical = 2.dp)
             .testTag(testTag),
         verticalAlignment = Alignment.CenterVertically,
@@ -123,12 +133,17 @@ private fun SignOutClearOptionRow(
     ) {
         Checkbox(
             checked = checked,
+            enabled = enabled,
             onCheckedChange = null
         )
         Text(
             text = label,
             style = MaterialTheme.typography.bodySmall,
-            color = MaterialTheme.colorScheme.onSurface
+            color = if (enabled) {
+                MaterialTheme.colorScheme.onSurface
+            } else {
+                MaterialTheme.colorScheme.onSurfaceVariant
+            }
         )
     }
 }

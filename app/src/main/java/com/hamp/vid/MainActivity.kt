@@ -25,6 +25,8 @@ import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -278,19 +280,35 @@ private fun HampVidAppShell(
     val currentUser by authUserFlow.collectAsStateWithLifecycle(initialValue = firebaseAuth?.currentUser)
     var cloudSyncError by remember { mutableStateOf<String?>(null) }
 
+    val activeUid = currentUser?.uid
+    val mergeGateOpenForUid by app.googleAuthManager.cloudMergeGateOpenForUid.collectAsStateWithLifecycle()
+    val authState by app.googleAuthManager.state.collectAsStateWithLifecycle()
+    var startupYouTubeSyncedForUid by remember { mutableStateOf<String?>(null) }
+
     LaunchedEffect(activity) {
         if (activity != null) {
             val wasSignedIn = app.googleAuthManager.state.value.isSignedIn
             val signedIn = app.googleAuthManager.attemptAutoSignIn(activity)
             if (signedIn && app.googleAuthManager.currentAccessToken() == null) {
-                if (app.googleAuthManager.ensureSilentSessionOnStartup(force = !wasSignedIn)) {
-                    app.youTubeSyncRepository.syncAll(silentErrors = true)
-                }
+                app.googleAuthManager.ensureSilentSessionOnStartup(force = !wasSignedIn)
             }
         }
     }
 
-    val activeUid = currentUser?.uid
+    LaunchedEffect(activeUid, mergeGateOpenForUid, authState.hasYouTubeScope) {
+        val hasToken = app.googleAuthManager.currentAccessToken() != null
+        if (activeUid == null) {
+            startupYouTubeSyncedForUid = null
+        } else if (
+            hasToken &&
+            mergeGateOpenForUid == activeUid &&
+            startupYouTubeSyncedForUid != activeUid
+        ) {
+            startupYouTubeSyncedForUid = activeUid
+            app.youTubeSyncRepository.syncAll(silentErrors = true)
+        }
+    }
+
     if (activeUid != null) {
         key(activeUid) {
             CloudSyncCoordinator(
@@ -1375,6 +1393,8 @@ private fun CloudSyncCoordinator(
     syncViewModel.cloudSubscriptionsState.collectAsStateWithLifecycle()
     val errorMsg by syncViewModel.syncErrorMessage.collectAsStateWithLifecycle()
     val pendingMerge by syncViewModel.pendingAccountMerge.collectAsStateWithLifecycle()
+    val isResolvingMerge by syncViewModel.isResolvingMerge.collectAsStateWithLifecycle()
+    val mergeResolutionError by syncViewModel.mergeResolutionError.collectAsStateWithLifecycle()
     val isOffline by networkMonitor.isOffline.collectAsStateWithLifecycle()
     var wasOffline by remember { mutableStateOf(isOffline) }
     val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
@@ -1409,26 +1429,44 @@ private fun CloudSyncCoordinator(
         }.joinToString(", ")
         androidx.compose.material3.AlertDialog(
             onDismissRequest = { /* Require explicit choice before uploading previous account data */ },
+            modifier = Modifier.testTag("account_merge_dialog"),
             containerColor = MaterialTheme.colorScheme.surface,
             title = { androidx.compose.material3.Text("Keep existing device library?") },
             text = {
-                androidx.compose.material3.Text(
-                    "This device has local data from a previous Google account ($summaryParts). " +
-                        "Merge it into this account, or clear those personal lists to keep accounts separate? " +
-                        "Local playlists and offline downloads are never removed."
-                )
+                androidx.compose.foundation.layout.Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(8.dp)
+                ) {
+                    androidx.compose.material3.Text(
+                        "This device has local data from a previous Google account ($summaryParts). " +
+                            "Merge it into this account, or clear those personal lists to keep accounts separate? " +
+                            "Local playlists and offline downloads are never removed."
+                    )
+                    mergeResolutionError?.let { msg ->
+                        androidx.compose.material3.Text(
+                            text = msg,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = HampVidSemantic.colors.destructive,
+                            modifier = Modifier.testTag("account_merge_error_text")
+                        )
+                    }
+                }
             },
             confirmButton = {
                 androidx.compose.material3.TextButton(
                     onClick = { syncViewModel.mergeLocalDataIntoCurrentAccount() },
+                    enabled = !isResolvingMerge,
                     modifier = Modifier.testTag("account_merge_confirm_button")
                 ) {
-                    androidx.compose.material3.Text("Merge into this account")
+                    androidx.compose.material3.Text(
+                        if (isResolvingMerge) "Working…" else "Merge into this account"
+                    )
                 }
             },
             dismissButton = {
                 androidx.compose.material3.TextButton(
                     onClick = { syncViewModel.clearPreviousLocalAndSyncCurrentAccount() },
+                    enabled = !isResolvingMerge,
                     modifier = Modifier.testTag("account_merge_clear_button")
                 ) {
                     androidx.compose.material3.Text(

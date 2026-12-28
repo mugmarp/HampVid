@@ -112,6 +112,16 @@ class GoogleAuthManager(
     private val _cloudSessionActive = MutableStateFlow(firebaseAuth?.currentUser != null)
     val cloudSessionActive: StateFlow<Boolean> = _cloudSessionActive.asStateFlow()
 
+    private val _cloudMergeGateOpenForUid = MutableStateFlow<String?>(null)
+    val cloudMergeGateOpenForUid: StateFlow<String?> = _cloudMergeGateOpenForUid.asStateFlow()
+
+    fun setCloudMergeGateOpenForUid(uid: String?) {
+        _cloudMergeGateOpenForUid.value = uid?.takeIf { it.isNotBlank() }
+    }
+
+    fun isCloudMergeGateOpenFor(uid: String?): Boolean =
+        !uid.isNullOrBlank() && _cloudMergeGateOpenForUid.value == uid
+
     fun currentSessionGeneration(): Long = sessionGeneration.get()
 
     fun currentFirebaseUid(): String? = firebaseAuth?.currentUser?.uid
@@ -348,6 +358,9 @@ class GoogleAuthManager(
                 val avatar = fbUser?.photoUrl?.toString() ?: googleCred.profilePictureUri?.toString()
                 persistProfile(signedIn = true, email = email, displayName = name, avatarUrl = avatar)
                 _cloudSessionActive.value = fbUser != null
+                if (_cloudMergeGateOpenForUid.value != fbUser?.uid) {
+                    _cloudMergeGateOpenForUid.value = null
+                }
                 _state.update {
                     it.copy(
                         isSignedIn = true,
@@ -650,6 +663,9 @@ class GoogleAuthManager(
         persistProfile(signedIn = true, email = email, displayName = name, avatarUrl = avatar)
         lastStartupRefreshAttemptMs = 0L
         _cloudSessionActive.value = fbUser != null
+        if (_cloudMergeGateOpenForUid.value != fbUser?.uid) {
+            _cloudMergeGateOpenForUid.value = null
+        }
         _state.update {
             it.copy(
                 isSignedIn = true,
@@ -1014,6 +1030,7 @@ class GoogleAuthManager(
     suspend fun signOut(onBeforeSignOut: suspend () -> Unit = {}) {
         withContext(NonCancellable) {
             _cloudSessionActive.value = false
+            _cloudMergeGateOpenForUid.value = null
             runCatching { onBeforeSignOut() }
             synchronized(sessionLock) {
                 sessionGeneration.incrementAndGet()

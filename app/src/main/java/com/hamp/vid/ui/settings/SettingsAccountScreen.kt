@@ -59,6 +59,8 @@ fun SettingsAccountScreen(
 ) {
     val authState by viewModel.authState.collectAsStateWithLifecycle()
     val pendingMutationCount by viewModel.pendingMutationCount.collectAsStateWithLifecycle()
+    val pendingYouTubeMutationCount by viewModel.pendingYouTubeMutationCount.collectAsStateWithLifecycle()
+    val pendingCloudHistoryCount by viewModel.pendingCloudHistoryCount.collectAsStateWithLifecycle()
     val likedIds by viewModel.likedVideoIds.collectAsStateWithLifecycle()
     val history by viewModel.history.collectAsStateWithLifecycle()
     val dislikedIds by viewModel.dislikedVideoIds.collectAsStateWithLifecycle()
@@ -172,22 +174,42 @@ fun SettingsAccountScreen(
         }
         if (pendingMutationCount > 0) {
             item(key = "pending_sync_queue") {
-                val pendingLabel = if (pendingMutationCount == 1) {
-                    "1 change waiting to sync"
-                } else {
-                    "$pendingMutationCount changes waiting to sync"
+                val hasYt = pendingYouTubeMutationCount > 0
+                val hasHistory = pendingCloudHistoryCount > 0
+                val pendingLabel = when {
+                    hasYt && hasHistory -> "$pendingMutationCount changes waiting to sync"
+                    hasHistory -> if (pendingCloudHistoryCount == 1) {
+                        "1 watch history update waiting to back up"
+                    } else {
+                        "$pendingCloudHistoryCount watch history updates waiting to back up"
+                    }
+                    pendingYouTubeMutationCount == 1 -> "1 change waiting to sync"
+                    else -> "$pendingYouTubeMutationCount changes waiting to sync"
                 }
+                val detail = when {
+                    hasYt && hasHistory -> if (authState.hasYouTubeScope) {
+                        "Tap Sync now to send queued YouTube and watch history updates."
+                    } else {
+                        "Tap Sync now to back up watch history. Reconnect YouTube to send queued YouTube updates."
+                    }
+                    hasHistory -> "Tap Sync now to finish backing up your watch progress."
+                    authState.hasYouTubeScope -> "Tap Sync now to send your queued YouTube updates."
+                    else -> "Reconnect YouTube access to finish sending queued updates."
+                }
+                val canClick = !authState.isSyncing && (hasHistory || authState.hasYouTubeScope)
                 SettingsSection {
                     SettingsRow(
                         icon = Icons.Outlined.Sync,
                         label = pendingLabel,
-                        detail = if (authState.hasYouTubeScope) {
-                            "Tap Sync now to send your queued YouTube updates."
-                        } else {
-                            "Reconnect YouTube access to finish sending queued updates."
-                        },
-                        onClick = if (authState.hasYouTubeScope && !authState.isSyncing) {
-                            { viewModel.syncNow() }
+                        detail = detail,
+                        onClick = if (canClick) {
+                            {
+                                when {
+                                    hasYt && hasHistory -> viewModel.syncPendingUpdates()
+                                    hasHistory -> viewModel.flushPendingCloudHistory()
+                                    else -> viewModel.syncNow()
+                                }
+                            }
                         } else null,
                         showProgress = authState.isSyncing,
                         testTag = "settings_pending_sync_row"
