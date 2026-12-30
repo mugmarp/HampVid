@@ -123,6 +123,7 @@ fun ShortsPlayerScreen(
     onBack: () -> Unit,
     onOpenInFullPlayer: (LiveVideo, positionMs: Long) -> Unit,
     onSaveOfflineShort: ((LiveVideo, LiveVideoDetails?) -> Unit)? = null,
+    onOpenChannel: (String, String, String) -> Unit = { _, _, _ -> },
     modifier: Modifier = Modifier
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
@@ -735,7 +736,15 @@ fun ShortsPlayerScreen(
                                 fontWeight = FontWeight.Bold,
                                 color = HampVidColors.PlayerOverlayForeground,
                                 maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier
+                                    .minimumInteractiveComponentSize()
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .clickable(role = Role.Button) {
+                                        onOpenChannel(short.channelId, short.channel, short.channelAvatar)
+                                    }
+                                    .padding(vertical = 4.dp)
+                                    .testTag("shorts_channel_button")
                             )
                         }
                         if (displayTitle.isNotBlank()) {

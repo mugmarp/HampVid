@@ -449,7 +449,8 @@ internal fun StoryboardScrubPreviewCard(
     isCompactHeight: Boolean,
     showDeltaBadge: Boolean,
     sheetBitmapCache: SnapshotStateMap<String, ImageBitmap>,
-    offlineLocalUri: String? = null
+    offlineLocalUri: String? = null,
+    offlineFrameCache: SnapshotStateMap<Long, ImageBitmap>? = null
 ) {
     val offlineFramePath = remember(offlineLocalUri) {
         val raw = offlineLocalUri?.trim().orEmpty()
@@ -497,6 +498,7 @@ internal fun StoryboardScrubPreviewCard(
             OfflineFrameThumbnail(
                 filePath = offlineFramePath,
                 positionMs = hud.targetPositionMs,
+                externalCache = offlineFrameCache,
                 modifier = Modifier
                     .fillMaxWidth()
                     .aspectRatio(16f / 9f)
@@ -567,9 +569,11 @@ internal fun StoryboardScrubPreviewCard(
 private fun OfflineFrameThumbnail(
     filePath: String,
     positionMs: Long,
+    externalCache: SnapshotStateMap<Long, ImageBitmap>? = null,
     modifier: Modifier = Modifier
 ) {
-    val frameCache = remember(filePath) { mutableStateMapOf<Long, ImageBitmap>() }
+    val localCache = remember(filePath) { mutableStateMapOf<Long, ImageBitmap>() }
+    val frameCache = externalCache ?: localCache
     val bucketMs = (positionMs.coerceAtLeast(0L) / 2_000L) * 2_000L
     val cachedBitmap = frameCache[bucketMs] ?: frameCache.entries.minByOrNull { abs(it.key - bucketMs) }?.value
 

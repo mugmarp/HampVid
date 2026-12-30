@@ -80,6 +80,7 @@ fun VideoCard(
     onClick: () -> Unit,
     onSaveOffline: (() -> Unit)? = null,
     onMoreClick: (() -> Unit)? = null,
+    onChannelClick: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
     roundedThumbnail: Boolean = false,
     horizontalInset: Dp = 0.dp
@@ -209,6 +210,17 @@ fun VideoCard(
             var avatarLoaded by remember(video.channelAvatar) { mutableStateOf(alreadyLoaded) }
             Box(
                 modifier = Modifier
+                    .then(
+                        if (onChannelClick != null) {
+                            Modifier
+                                .minimumInteractiveComponentSize()
+                                .clip(CircleShape)
+                                .clickable(role = Role.Button, onClick = onChannelClick)
+                                .testTag("video_card_channel_avatar_${video.id}")
+                        } else {
+                            Modifier
+                        }
+                    )
                     .size(36.dp)
                     .clip(CircleShape)
                     .background(avatarFallbackBg),
@@ -261,7 +273,16 @@ fun VideoCard(
                         color = HampVidSemantic.colors.foregroundMuted,
                         style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
                         maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = if (onChannelClick != null) {
+                            Modifier
+                                .clip(RoundedCornerShape(4.dp))
+                                .clickable(role = Role.Button, onClick = onChannelClick)
+                                .padding(vertical = 2.dp)
+                                .testTag("video_card_channel_name_${video.id}")
+                        } else {
+                            Modifier
+                        }
                     )
                 }
             }

@@ -290,6 +290,7 @@ internal fun HomeHeroCard(
     isDownloaded: Boolean,
     onClick: () -> Unit,
     onMoreClick: (() -> Unit)?,
+    onChannelClick: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val metaLine = remember(video.channel, video.views, video.publishedAt) {
@@ -443,7 +444,16 @@ internal fun HomeHeroCard(
                             style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
                             color = Color.White.copy(alpha = 0.80f),
                             maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = if (onChannelClick != null) {
+                                Modifier
+                                    .clip(RoundedCornerShape(4.dp))
+                                    .clickable(role = Role.Button, onClick = onChannelClick)
+                                    .padding(vertical = 2.dp)
+                                    .testTag("home_hero_channel_${video.id}")
+                            } else {
+                                Modifier
+                            }
                         )
                     }
                 }

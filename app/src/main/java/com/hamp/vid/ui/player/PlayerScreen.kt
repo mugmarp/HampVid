@@ -45,6 +45,7 @@ import androidx.compose.material.icons.filled.FastForward
 import androidx.compose.material.icons.filled.PlayCircle
 import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material.icons.outlined.AspectRatio
+import androidx.compose.material.icons.outlined.Bedtime
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.PauseCircle
 import androidx.compose.material3.MaterialTheme
@@ -113,6 +114,7 @@ fun PlayerScreen(
     onPlayOnline: () -> Unit,
     onOpenPlaylists: () -> Unit,
     onDownloadVideo: ((LiveVideo) -> Unit)? = null,
+    onOpenChannel: (String, String, String) -> Unit = { _, _, _ -> },
     manageLifecycleInternally: Boolean = true,
     externalInPipMode: Boolean? = null,
     onExternalVideoBoundsChanged: ((Rect) -> Unit)? = null,
@@ -235,10 +237,6 @@ fun PlayerScreen(
 
     var showDownloadSheet by rememberSaveable { mutableStateOf(false) }
     var showPlayerSettingsSheet by remember { mutableStateOf(false) }
-    var showSpeedSheet by remember { mutableStateOf(false) }
-    var showCaptionsSheet by remember { mutableStateOf(false) }
-    var showAudioTracksSheet by remember { mutableStateOf(false) }
-    var showQualitySheet by remember { mutableStateOf(false) }
     var showPlaylistSheet by remember { mutableStateOf(false) }
     var showQueueSheet by remember { mutableStateOf(false) }
     var showChaptersSheet by remember { mutableStateOf(false) }
@@ -252,6 +250,13 @@ fun PlayerScreen(
 
     LaunchedEffect(state.isFullscreen) {
         if (!state.isFullscreen) showFullscreenSuggestions = false
+    }
+    LaunchedEffect(state.sleepTimerExpiredNonce) {
+        if (state.sleepTimerExpiredNonce > 0) {
+            exoPlayer?.pause()
+            hudToken++
+            toastHud = ToastHud(Icons.Outlined.Bedtime, "Sleep timer ended — paused", hudToken)
+        }
     }
 
     val localPipMode = if (externalInPipMode == null) {
@@ -323,9 +328,6 @@ fun PlayerScreen(
                 seekBurst = null
                 descriptionExpanded = false
                 showPlayerSettingsSheet = false
-                showQualitySheet = false
-                showCaptionsSheet = false
-                showAudioTracksSheet = false
                 showCommentsSheet = false
                 showFullscreenSuggestions = false
                 optionsVideo = null
@@ -435,10 +437,6 @@ fun PlayerScreen(
 
     val anyModalOpen = showDownloadSheet ||
         showPlayerSettingsSheet ||
-        showSpeedSheet ||
-        showCaptionsSheet ||
-        showAudioTracksSheet ||
-        showQualitySheet ||
         showPlaylistSheet ||
         showQueueSheet ||
         showChaptersSheet ||
@@ -986,11 +984,11 @@ fun PlayerScreen(
         },
         onOpenCaptions = {
             controlsInteractionToken++
-            showCaptionsSheet = true
+            showPlayerSettingsSheet = true
         },
         onOpenAudioTracks = {
             controlsInteractionToken++
-            showAudioTracksSheet = true
+            showPlayerSettingsSheet = true
         },
         onOpenSpeed = {
             controlsInteractionToken++
@@ -998,11 +996,11 @@ fun PlayerScreen(
                 isHoldSpeedActive = false
                 exoPlayer?.setPlaybackSpeed(speedBeforeHold)
             }
-            showSpeedSheet = true
+            showPlayerSettingsSheet = true
         },
         onOpenQuality = {
             controlsInteractionToken++
-            showQualitySheet = true
+            showPlayerSettingsSheet = true
         },
         onOpenQueue = {
             controlsInteractionToken++
@@ -1319,6 +1317,9 @@ fun PlayerScreen(
                                         }
                                     } else {
                                         null
+                                    },
+                                    onOpenChannel = {
+                                        onOpenChannel(state.details?.channelId.orEmpty(), state.channel, "")
                                     }
                                 )
                                 VideoActionsRow(
@@ -1500,6 +1501,9 @@ fun PlayerScreen(
                                             }
                                         } else {
                                             null
+                                        },
+                                        onOpenChannel = {
+                                            onOpenChannel(state.details?.channelId.orEmpty(), state.channel, "")
                                         }
                                     )
                                 }
@@ -1570,53 +1574,6 @@ fun PlayerScreen(
         downloadsForVideo = downloadsForVideo,
         allowMobileData = allowMobileDataDownloads,
         speedLimitKbps = downloadSpeedLimitKbps,
-        showSpeedSheet = showSpeedSheet,
-        onDismissSpeedSheet = { showSpeedSheet = false },
-        onSelectSpeed = { selectedSpeed ->
-            controlsInteractionToken++
-            viewModel.setPlaybackSpeed(selectedSpeed)
-            exoPlayer?.setPlaybackSpeed(selectedSpeed)
-            triggerToast(Icons.Filled.FastForward, "${selectedSpeed}× Speed")
-        },
-        showCaptionsSheet = showCaptionsSheet,
-        onDismissCaptionsSheet = { showCaptionsSheet = false },
-        showAudioTracksSheet = showAudioTracksSheet,
-        onDismissAudioTracksSheet = { showAudioTracksSheet = false },
-        onSelectAudioTrack = { trackId ->
-            controlsInteractionToken++
-            val pos = if (exoPlayer?.playbackState == Player.STATE_ENDED) {
-                0L
-            } else {
-                exoPlayer?.currentPosition ?: -1L
-            }
-            if (pos >= 0L) {
-                HampVidPlaybackHost.requestRestoreAt(pos)
-            }
-            viewModel.selectAudioTrack(trackId)
-        },
-        showQualitySheet = showQualitySheet,
-        onDismissQualitySheet = { showQualitySheet = false },
-        onSelectQualityOption = { option ->
-            controlsInteractionToken++
-            val chosen = state.allCandidates.getOrNull(option.candidateIndex)
-            val isAdaptiveStay = (activeSource?.contentType == ContentType.DASH ||
-                activeSource?.contentType == ContentType.HLS) &&
-                option.candidateIndex == state.candidateIndex
-            val needsReload = !isAdaptiveStay ||
-                (!state.offlineOnly && chosen != null && !MediaSelection.isFreshRemoteSource(chosen))
-            if (needsReload) {
-                val pos = if (exoPlayer?.playbackState == Player.STATE_ENDED) {
-                    0L
-                } else {
-                    exoPlayer?.currentPosition ?: -1L
-                }
-                if (pos >= 0L) {
-                    HampVidPlaybackHost.requestRestoreAt(pos)
-                }
-            }
-            viewModel.selectQualityOption(option)
-            triggerToast(Icons.Filled.Videocam, option.label)
-        },
         showPlaylistSheet = showPlaylistSheet,
         onDismissPlaylistSheet = { showPlaylistSheet = false },
         isSaved = isSaved,
@@ -1734,6 +1691,15 @@ fun PlayerScreen(
                     HampVidPlaybackHost.requestRestoreAt(pos)
                 }
                 viewModel.selectAudioTrack(trackId)
+            },
+            onSetSleepTimer = { mins ->
+                controlsInteractionToken++
+                viewModel.setSleepTimerMinutes(mins)
+                if (mins == null) {
+                    triggerToast(Icons.Outlined.Bedtime, "Sleep timer off")
+                } else {
+                    triggerToast(Icons.Outlined.Bedtime, "Sleep timer: ${mins} min")
+                }
             },
             onToggleLock = {
                 isControlsLocked = true

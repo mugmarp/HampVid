@@ -61,3 +61,11 @@ data class ShortsRoute(
     val startVideoId: String,
     val startIndex: Int = 0
 )
+
+@Serializable
+data class ChannelRoute(
+    val channelId: String = "",
+    val channelName: String = "",
+    val channelAvatar: String = ""
+)
+

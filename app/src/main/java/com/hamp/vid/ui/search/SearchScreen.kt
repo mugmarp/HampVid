@@ -79,6 +79,7 @@ fun SearchScreen(
     onOpenVideo: (LiveVideo) -> Unit,
     onSaveOfflineVideo: ((LiveVideo) -> Unit)? = null,
     onMoreVideo: ((LiveVideo) -> Unit)? = null,
+    onOpenChannel: (String, String, String) -> Unit = { _, _, _ -> },
     onBack: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -405,6 +406,9 @@ fun SearchScreen(
                                                     progress = progressById[video.id],
                                                     onClick = { onOpenVideo(video) },
                                                     onMoreClick = onMoreVideo?.let { handler -> { handler(video) } },
+                                                    onChannelClick = if (video.channel.isNotBlank() || video.channelId.isNotBlank()) {
+                                                        { onOpenChannel(video.channelId, video.channel, video.channelAvatar) }
+                                                    } else null,
                                                     roundedThumbnail = true,
                                                     modifier = Modifier.weight(1f)
                                                 )
@@ -422,7 +426,10 @@ fun SearchScreen(
                                             video = video,
                                             progress = progressById[video.id],
                                             onClick = { onOpenVideo(video) },
-                                            onMoreClick = onMoreVideo?.let { handler -> { handler(video) } }
+                                            onMoreClick = onMoreVideo?.let { handler -> { handler(video) } },
+                                            onChannelClick = if (video.channel.isNotBlank() || video.channelId.isNotBlank()) {
+                                                { onOpenChannel(video.channelId, video.channel, video.channelAvatar) }
+                                            } else null
                                         )
                                     }
                                 }

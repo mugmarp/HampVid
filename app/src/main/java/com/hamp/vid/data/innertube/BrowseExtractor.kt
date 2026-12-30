@@ -1,5 +1,8 @@
 package com.hamp.vid.data.innertube
 
+import com.hamp.vid.domain.ChannelFeedResult
+import com.hamp.vid.domain.ChannelProfile
+import com.hamp.vid.domain.ChannelTab
 import com.hamp.vid.domain.LiveVideo
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -476,5 +479,160 @@ object BrowseExtractor {
             true
         }
         return parsed
+    }
+
+    internal fun parseChannelProfile(
+        response: JSONObject,
+        fallbackChannelId: String,
+        fallbackTitle: String = "",
+        fallbackAvatar: String = ""
+    ): ChannelProfile {
+        val meta = response.optJSONObject("metadata")?.optJSONObject("channelMetadataRenderer")
+        val header = response.optJSONObject("header")
+        val c4 = header?.optJSONObject("c4TabbedHeaderRenderer")
+        val pageHeader = header?.optJSONObject("pageHeaderRenderer")
+        val pageVm = pageHeader?.optJSONObject("content")?.optJSONObject("pageHeaderViewModel")
+
+        val resolvedId = meta?.optString("externalId")?.takeIf { it.isNotBlank() }
+            ?: c4?.optString("channelId")?.takeIf { it.isNotBlank() }
+            ?: fallbackChannelId
+        val title = meta?.optString("title")?.takeIf { it.isNotBlank() }
+            ?: extractText(c4?.opt("title")).takeIf { it.isNotBlank() }
+            ?: extractText(pageHeader?.opt("pageTitle")).takeIf { it.isNotBlank() }
+            ?: fallbackTitle.ifBlank { "Channel" }
+        val description = meta?.optString("description")?.trim().orEmpty()
+        val avatarUrl = pickLargestThumbnailUrl(meta?.optJSONObject("avatar")?.optJSONArray("thumbnails"))
+            .ifBlank { pickLargestThumbnailUrl(c4?.optJSONObject("avatar")?.optJSONArray("thumbnails")) }
+            .ifBlank {
+                pickLargestThumbnailUrl(
+                    pageVm?.optJSONObject("image")
+                        ?.optJSONObject("decoratedAvatarViewModel")
+                        ?.optJSONObject("avatar")
+                        ?.optJSONObject("avatarViewModel")
+                        ?.optJSONObject("image")
+                        ?.optJSONArray("sources")
+                )
+            }
+            .ifBlank { fallbackAvatar }
+        val bannerUrl = pickLargestThumbnailUrl(c4?.optJSONObject("banner")?.optJSONArray("thumbnails"))
+            .ifBlank {
+                pickLargestThumbnailUrl(
+                    pageVm?.optJSONObject("banner")
+                        ?.optJSONObject("imageBannerViewModel")
+                        ?.optJSONObject("image")
+                        ?.optJSONArray("sources")
+                )
+            }
+        val subscriberText = extractText(c4?.opt("subscriberCountText")).ifBlank {
+            extractPageHeaderSubscriberText(pageVm)
+        }
+        return ChannelProfile(
+            channelId = resolvedId,
+            title = title,
+            avatarUrl = normalizeThumbUrl(avatarUrl),
+            bannerUrl = normalizeThumbUrl(bannerUrl),
+            subscriberText = subscriberText,
+            description = description
+        )
+    }
+
+    private fun extractPageHeaderSubscriberText(pageVm: JSONObject?): String {
+        val rows = pageVm?.optJSONObject("metadata")
+            ?.optJSONObject("contentMetadataViewModel")
+            ?.optJSONArray("metadataRows")
+            ?: return ""
+        for (i in 0 until rows.length()) {
+            val parts = rows.optJSONObject(i)?.optJSONArray("metadataParts") ?: continue
+            for (j in 0 until parts.length()) {
+                val text = extractText(parts.optJSONObject(j)?.opt("text"))
+                if (text.contains("subscriber", ignoreCase = true)) return text
+            }
+        }
+        return ""
+    }
+
+    private fun pickLargestThumbnailUrl(arr: JSONArray?): String {
+        if (arr == null || arr.length() == 0) return ""
+        var bestUrl = ""
+        var bestWidth = -1
+        for (i in 0 until arr.length()) {
+            val item = arr.optJSONObject(i) ?: continue
+            val url = item.optString("url").takeIf { it.isNotBlank() } ?: continue
+            val width = item.optInt("width", 0)
+            if (width >= bestWidth) {
+                bestWidth = width
+                bestUrl = url
+            }
+        }
+        return bestUrl
+    }
+
+    private fun normalizeThumbUrl(url: String): String = when {
+        url.startsWith("//") -> "https:$url"
+        else -> url
+    }
+
+    suspend fun extractChannelPage(
+        client: InnerTubeClient,
+        channelId: String,
+        tab: ChannelTab = ChannelTab.VIDEOS,
+        fallbackTitle: String = "",
+        fallbackAvatar: String = "",
+        region: String = InnerTubeConstants.defaultRegion(),
+        language: String = InnerTubeConstants.defaultLanguage()
+    ): ChannelFeedResult {
+        val cleanId = channelId.trim()
+        require(cleanId.isNotBlank()) { "Channel ID is required." }
+        var profile = ChannelProfile(
+            channelId = cleanId,
+            title = fallbackTitle.ifBlank { "Channel" },
+            avatarUrl = fallbackAvatar
+        )
+        var parsedItems: List<LiveVideo> = emptyList()
+        val payload = JSONObject()
+            .put("browseId", cleanId)
+            .put("params", tab.browseParams)
+
+        client.postWithCascade(
+            endpoint = "browse",
+            bodyBuilder = { payload },
+            clientOrder = listOf(InnerTubeConstants.WEB, InnerTubeConstants.MWEB),
+            region = region,
+            language = language
+        ) { response, _ ->
+            val result = withContext(Dispatchers.Default) {
+                val p = runCatching {
+                    parseChannelProfile(response, cleanId, fallbackTitle, fallbackAvatar)
+                }.getOrNull() ?: profile
+                val items = runCatching { parseBrowseResponse(response) }.getOrNull().orEmpty()
+                p to items
+            }
+            profile = result.first
+            parsedItems = result.second
+            result.second.isNotEmpty() || result.first.title != "Channel"
+        }
+
+        val filledItems = parsedItems.map { item ->
+            item.copy(
+                channelId = item.channelId.ifBlank { profile.channelId },
+                channel = item.channel.ifBlank { profile.title },
+                channelAvatar = item.channelAvatar.ifBlank { profile.avatarUrl }
+            )
+        }
+        val shortsList = if (tab == ChannelTab.SHORTS) {
+            filledItems.map { it.copy(isShort = true) }
+        } else {
+            filledItems.filter { it.isShort }
+        }
+        val videosList = if (tab == ChannelTab.VIDEOS) {
+            filledItems.filterNot { it.isShort }.ifEmpty { filledItems }
+        } else {
+            emptyList()
+        }
+        return ChannelFeedResult(
+            profile = profile,
+            videos = videosList,
+            shorts = shortsList
+        )
     }
 }

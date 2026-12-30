@@ -27,6 +27,7 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Remove
+import androidx.compose.material.icons.outlined.Bedtime
 import androidx.compose.material.icons.outlined.ClosedCaption
 import androidx.compose.material.icons.outlined.GraphicEq
 import androidx.compose.material.icons.outlined.HighQuality
@@ -79,7 +80,8 @@ private enum class PlayerSettingsPage {
     QUALITY,
     SPEED,
     CAPTIONS,
-    AUDIO_TRACK
+    AUDIO_TRACK,
+    SLEEP_TIMER
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -94,6 +96,7 @@ internal fun PlayerSettingsSheet(
     onRetryCaptions: () -> Unit,
     onRefreshCaptionTracks: () -> Unit,
     onSelectAudioTrack: (String) -> Unit,
+    onSetSleepTimer: (Int?) -> Unit = {},
     onToggleLock: () -> Unit
 ) {
     var page by remember { mutableStateOf(PlayerSettingsPage.ROOT) }
@@ -180,6 +183,14 @@ internal fun PlayerSettingsSheet(
                             )
                         }
                         if (showNativeVideo) {
+                            val sleepLabel = state.sleepTimerRemainingSeconds?.let { formatSleepCountdown(it) } ?: "Off"
+                            PlayerSettingsRow(
+                                icon = Icons.Outlined.Bedtime,
+                                title = "Sleep timer",
+                                value = sleepLabel,
+                                testTag = "player_settings_sleep_row",
+                                onClick = { page = PlayerSettingsPage.SLEEP_TIMER }
+                            )
                             HorizontalDivider(
                                 color = MaterialTheme.colorScheme.outlineVariant,
                                 thickness = 0.5.dp,
@@ -603,8 +614,87 @@ internal fun PlayerSettingsSheet(
                         }
                     }
                 }
+
+                PlayerSettingsPage.SLEEP_TIMER -> {
+                    val options = remember { listOf<Int?>(null, 15, 30, 45, 60, 90) }
+                    val remaining = state.sleepTimerRemainingSeconds
+                    SettingsSheetHeader(
+                        title = "Sleep timer",
+                        showBack = true,
+                        onBack = { page = PlayerSettingsPage.ROOT },
+                        onClose = onDismiss
+                    )
+                    if (remaining != null) {
+                        Text(
+                            text = "Pausing in ${formatSleepCountdown(remaining)}",
+                            style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
+                            color = MaterialTheme.colorScheme.primary,
+                            fontWeight = FontWeight.SemiBold,
+                            modifier = Modifier
+                                .padding(horizontal = 12.dp, vertical = 2.dp)
+                                .testTag("sleep_timer_remaining_label")
+                        )
+                    }
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        options.forEach { minutes ->
+                            val isSelected = if (minutes == null) remaining == null else false
+                            val label = if (minutes == null) "Off" else "$minutes min"
+                            val tag = if (minutes == null) "sleep_timer_option_off" else "sleep_timer_option_${minutes}"
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .minimumInteractiveComponentSize()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(
+                                        if (isSelected) MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)
+                                        else Color.Transparent
+                                    )
+                                    .clickable(role = Role.Button) {
+                                        onSetSleepTimer(minutes)
+                                        onDismiss()
+                                    }
+                                    .padding(horizontal = 12.dp, vertical = 10.dp)
+                                    .testTag(tag),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = label,
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onBackground
+                                )
+                                if (isSelected) {
+                                    Icon(
+                                        imageVector = Icons.Filled.CheckCircle,
+                                        contentDescription = "Selected sleep timer",
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
+    }
+}
+
+private fun formatSleepCountdown(totalSeconds: Int): String {
+    val safe = totalSeconds.coerceAtLeast(0)
+    val mins = safe / 60
+    val secs = safe % 60
+    return if (mins >= 60) {
+        val hours = mins / 60
+        val remMins = mins % 60
+        "%d:%02d:%02d".format(hours, remMins, secs)
+    } else {
+        "%02d:%02d".format(mins, secs)
     }
 }
 

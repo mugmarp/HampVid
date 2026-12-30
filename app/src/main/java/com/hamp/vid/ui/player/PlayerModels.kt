@@ -137,7 +137,9 @@ data class PlayerUiState(
     val loopQueue: Boolean = false,
     val playedSessionVideoIds: Set<String> = emptySet(),
     val playbackSessionNonce: Int = 0,
-    val historyResumedFromMs: Long? = null
+    val historyResumedFromMs: Long? = null,
+    val sleepTimerRemainingSeconds: Int? = null,
+    val sleepTimerExpiredNonce: Int = 0
 ) {
     val activeSource: PlaybackSource?
         get() = if (audioOnlyMode && audioOnlyOverrideSource != null) {

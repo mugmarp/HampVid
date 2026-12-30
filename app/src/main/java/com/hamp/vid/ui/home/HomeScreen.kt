@@ -90,6 +90,7 @@ fun HomeScreen(
     onSaveOfflineVideo: ((LiveVideo) -> Unit)? = null,
     onMoreVideo: ((LiveVideo) -> Unit)? = null,
     onOpenSearch: () -> Unit,
+    onOpenChannel: (String, String, String) -> Unit = { _, _, _ -> },
     externalSnackbarHostState: SnackbarHostState? = null,
     reselectToken: Long = 0L,
     onRevealBottomNav: () -> Unit = {},
@@ -386,6 +387,43 @@ fun HomeScreen(
                                 }
                             }
 
+                            state.selectedCategory == "Subscriptions" && displayVideos.isEmpty() && displayShorts.isEmpty() -> {
+                                item(key = "subscriptions_empty_state") {
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 28.dp, vertical = 48.dp)
+                                            .testTag("home_subscriptions_empty_state"),
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Outlined.VideocamOff,
+                                            contentDescription = null,
+                                            tint = HampVidSemantic.colors.foregroundMuted,
+                                            modifier = Modifier.size(40.dp)
+                                        )
+                                        Text(
+                                            text = "No subscriptions yet",
+                                            style = MaterialTheme.typography.titleMedium,
+                                            color = MaterialTheme.colorScheme.onBackground
+                                        )
+                                        Text(
+                                            text = "Subscribe to channels from any video or channel page to see their latest uploads here.",
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            textAlign = TextAlign.Center
+                                        )
+                                        Button(
+                                            onClick = { viewModel.selectCategory("All") },
+                                            modifier = Modifier.testTag("home_subscriptions_explore_button")
+                                        ) {
+                                            Text("Explore videos")
+                                        }
+                                    }
+                                }
+                            }
+
                             displayVideos.isEmpty() && displayShorts.isEmpty() -> {
                                 item(key = "empty_state") {
                                     Column(
@@ -454,6 +492,9 @@ fun HomeScreen(
                                                 isDownloaded = video.id in downloadedIds,
                                                 onClick = { onOpenVideo(video) },
                                                 onMoreClick = onMoreVideo?.let { handler -> { handler(video) } },
+                                                onChannelClick = if (video.channel.isNotBlank() || video.channelId.isNotBlank()) {
+                                                    { onOpenChannel(video.channelId, video.channel, video.channelAvatar) }
+                                                } else null,
                                                 roundedThumbnail = true,
                                                 modifier = Modifier.weight(1f)
                                             )
@@ -499,6 +540,9 @@ fun HomeScreen(
                                                 isDownloaded = video.id in downloadedIds,
                                                 onClick = { onOpenVideo(video) },
                                                 onMoreClick = onMoreVideo?.let { handler -> { handler(video) } },
+                                                onChannelClick = if (video.channel.isNotBlank() || video.channelId.isNotBlank()) {
+                                                    { onOpenChannel(video.channelId, video.channel, video.channelAvatar) }
+                                                } else null,
                                                 roundedThumbnail = true,
                                                 modifier = Modifier.weight(1f)
                                             )
@@ -518,7 +562,10 @@ fun HomeScreen(
                                             progress = progressById[heroVideo.id],
                                             isDownloaded = heroVideo.id in downloadedIds,
                                             onClick = { onOpenVideo(heroVideo) },
-                                            onMoreClick = onMoreVideo?.let { handler -> { handler(heroVideo) } }
+                                            onMoreClick = onMoreVideo?.let { handler -> { handler(heroVideo) } },
+                                            onChannelClick = if (heroVideo.channel.isNotBlank() || heroVideo.channelId.isNotBlank()) {
+                                                { onOpenChannel(heroVideo.channelId, heroVideo.channel, heroVideo.channelAvatar) }
+                                            } else null
                                         )
                                     }
                                 }
@@ -560,6 +607,9 @@ fun HomeScreen(
                                         isDownloaded = video.id in downloadedIds,
                                         onClick = { onOpenVideo(video) },
                                         onMoreClick = onMoreVideo?.let { handler -> { handler(video) } },
+                                        onChannelClick = if (video.channel.isNotBlank() || video.channelId.isNotBlank()) {
+                                            { onOpenChannel(video.channelId, video.channel, video.channelAvatar) }
+                                        } else null,
                                         roundedThumbnail = true,
                                         horizontalInset = 14.dp
                                     )

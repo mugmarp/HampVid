@@ -55,7 +55,7 @@ class HomeViewModel(
     private val downloadRepository: DownloadRepository? = null
 ) : ViewModel() {
 
-    val categories = listOf("All", "Shorts", "Music", "Gaming", "Technology", "Science", "Sports", "News")
+    val categories = listOf("All", "Subscriptions", "Shorts", "Music", "Gaming", "Technology", "Science", "Sports", "News")
 
     val history: StateFlow<List<HistoryEntity>> = libraryRepository.history
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
@@ -174,6 +174,19 @@ class HomeViewModel(
                         feedMode = activeFeedMode,
                         personalizationProfile = profile
                     )
+                    "Subscriptions" -> {
+                        val subs = runCatching { libraryRepository.subscriptions.first() }.getOrDefault(emptyList())
+                        if (subs.isEmpty()) {
+                            com.hamp.vid.domain.DiscoveryResult(
+                                items = emptyList(),
+                                provider = "subscriptions",
+                                isDiscoveryMix = false,
+                                shorts = emptyList()
+                            )
+                        } else {
+                            youTubeRepository.fetchSubscriptionsFeed(subscriptions = subs)
+                        }
+                    }
                     "Shorts" -> {
                         val shortsItems = youTubeRepository.fetchShortsFeed(
                             forceRefresh = forceRefresh,

@@ -6,8 +6,12 @@ import com.hamp.vid.data.innertube.InnerTubeClient
 import com.hamp.vid.data.innertube.InnerTubeConstants
 import com.hamp.vid.data.innertube.PlayerExtractor
 import com.hamp.vid.data.innertube.PoTokenProvider
+import com.hamp.vid.data.db.SubscriptionEntity
 import com.hamp.vid.domain.CaptionCue
 import com.hamp.vid.domain.CaptionTrack
+import com.hamp.vid.domain.ChannelFeedResult
+import com.hamp.vid.domain.ChannelProfile
+import com.hamp.vid.domain.ChannelTab
 import com.hamp.vid.domain.DiscoveryResult
 import com.hamp.vid.domain.FeedPersonalizationProfile
 import com.hamp.vid.domain.FeedPersonalizer
@@ -30,6 +34,7 @@ class YouTubeRepository(
 ) {
     private data class CachedDiscovery(val expiresAt: Long, val result: DiscoveryResult)
     private data class CachedVideoDetails(val cachedAt: Long, val details: LiveVideoDetails)
+    private data class CachedChannelFeed(val expiresAt: Long, val result: ChannelFeedResult)
 
     private val cacheMutex = Mutex()
     private val discoveryCache = object : LinkedHashMap<String, CachedDiscovery>(32, 0.75f, true) {
@@ -37,6 +42,9 @@ class YouTubeRepository(
     }
     private val detailsCache = object : LinkedHashMap<String, CachedVideoDetails>(12, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, CachedVideoDetails>?): Boolean = size > 8
+    }
+    private val channelCache = object : LinkedHashMap<String, CachedChannelFeed>(16, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, CachedChannelFeed>?): Boolean = size > 12
     }
 
     companion object {
@@ -435,6 +443,145 @@ class YouTubeRepository(
         return withTimeout(4500L) {
             BrowseExtractor.extractBrowse(innerTube, clean, "EgZ2aWRlb3PyBgQKAjoA", region)
         }.firstOrNull()
+    }
+
+    suspend fun fetchChannelFeed(
+        channelId: String,
+        channelNameHint: String = "",
+        channelAvatarHint: String = "",
+        tab: ChannelTab = ChannelTab.VIDEOS,
+        forceRefresh: Boolean = false,
+        region: String = InnerTubeConstants.defaultRegion()
+    ): ChannelFeedResult {
+        val rawId = channelId.trim()
+        val rawName = channelNameHint.trim()
+        val resolvedId = if (rawId.startsWith("UC")) {
+            rawId
+        } else if (rawName.isNotBlank()) {
+            val matches = runCatching {
+                withTimeout(5000L) {
+                    BrowseExtractor.extractSearch(innerTube, rawName, region)
+                }
+            }.getOrDefault(emptyList())
+            val exact = matches.firstOrNull {
+                it.channelId.startsWith("UC") && it.channel.equals(rawName, ignoreCase = true)
+            } ?: matches.firstOrNull { it.channelId.startsWith("UC") }
+            exact?.channelId ?: rawId
+        } else {
+            rawId
+        }
+
+        if (resolvedId.startsWith("UC")) {
+            val cacheKey = "${region}:${resolvedId}:${tab.name}"
+            if (!forceRefresh) {
+                val cached = cacheMutex.withLock {
+                    channelCache[cacheKey]?.takeIf { it.expiresAt > System.currentTimeMillis() }?.result
+                }
+                if (cached != null) return cached
+            }
+            val result = withTimeout(9000L) {
+                BrowseExtractor.extractChannelPage(
+                    client = innerTube,
+                    channelId = resolvedId,
+                    tab = tab,
+                    fallbackTitle = rawName,
+                    fallbackAvatar = channelAvatarHint,
+                    region = region
+                )
+            }
+            if (result.videos.isNotEmpty() || result.shorts.isNotEmpty()) {
+                cacheMutex.withLock {
+                    channelCache[cacheKey] = CachedChannelFeed(System.currentTimeMillis() + 10 * 60_000L, result)
+                }
+                return result
+            }
+        }
+
+        // Fallback to channel-name search when browse returns no items or only a display name is available.
+        val fallbackQuery = rawName.ifBlank { resolvedId }
+        val searched = if (fallbackQuery.length >= 2) {
+            runCatching {
+                withTimeout(7000L) { BrowseExtractor.extractSearch(innerTube, fallbackQuery, region) }
+            }.getOrDefault(emptyList())
+        } else {
+            emptyList()
+        }
+        val filtered = if (rawName.isNotBlank()) {
+            searched.filter { it.channel.equals(rawName, ignoreCase = true) }.ifEmpty { searched }
+        } else {
+            searched
+        }
+        return ChannelFeedResult(
+            profile = ChannelProfile(
+                channelId = resolvedId.ifBlank { rawName },
+                title = rawName.ifBlank { resolvedId.ifBlank { "Channel" } },
+                avatarUrl = channelAvatarHint
+            ),
+            videos = if (tab == ChannelTab.VIDEOS) filtered.filterNot { it.isShort }.ifEmpty { filtered } else emptyList(),
+            shorts = if (tab == ChannelTab.SHORTS) filtered.filter { it.isShort }.ifEmpty { filtered.take(12).map { it.copy(isShort = true) } } else filtered.filter { it.isShort }
+        )
+    }
+
+    suspend fun fetchSubscriptionsFeed(
+        subscriptions: List<SubscriptionEntity>,
+        region: String = InnerTubeConstants.defaultRegion()
+    ): DiscoveryResult = coroutineScope {
+        val canonical = subscriptions
+            .filter { it.channelId.startsWith("UC") }
+            .take(8)
+        val perChannelDeferred = canonical.map { sub ->
+            async {
+                runCatching {
+                    withTimeoutOrNull(4500L) {
+                        BrowseExtractor.extractBrowse(innerTube, sub.channelId, "EgZ2aWRlb3PyBgQKAjoA", region)
+                            .take(6)
+                            .map { v ->
+                                v.copy(
+                                    channelId = v.channelId.ifBlank { sub.channelId },
+                                    channel = v.channel.ifBlank { sub.name },
+                                    channelAvatar = v.channelAvatar.ifBlank { sub.thumbnail }
+                                )
+                            }
+                    }.orEmpty()
+                }.getOrDefault(emptyList())
+            }
+        }
+        val nameFallback = if (canonical.isEmpty()) {
+            subscriptions.map { it.name.trim() }.filter { it.length >= 2 }.take(3).map { name ->
+                async {
+                    runCatching {
+                        withTimeoutOrNull(4500L) {
+                            BrowseExtractor.extractSearch(innerTube, name, region)
+                                .filter { it.channel.equals(name, ignoreCase = true) }
+                                .take(5)
+                        }.orEmpty()
+                    }.getOrDefault(emptyList())
+                }
+            }
+        } else {
+            emptyList()
+        }
+        val buckets = (perChannelDeferred + nameFallback).map { it.await() }.filter { it.isNotEmpty() }
+        // Interleave videos across subscribed channels so one high-volume creator doesn't crowd out the feed.
+        val merged = LinkedHashMap<String, LiveVideo>()
+        var round = 0
+        while (true) {
+            var addedAny = false
+            for (bucket in buckets) {
+                val item = bucket.getOrNull(round) ?: continue
+                addedAny = true
+                if (!merged.containsKey(item.id)) merged[item.id] = item
+            }
+            if (!addedAny) break
+            round++
+        }
+        val all = merged.values.toList()
+        DiscoveryResult(
+            items = all.filterNot { it.isShort }.ifEmpty { all },
+            provider = "subscriptions",
+            isDiscoveryMix = false,
+            shorts = all.filter { it.isShort }
+        )
     }
 
     private suspend fun cacheResult(key: String, result: DiscoveryResult) {

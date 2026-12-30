@@ -141,10 +141,13 @@ import com.hamp.vid.data.download.NativeDownloadService
 import com.hamp.vid.playback.HampVidPlaybackHost
 import com.hamp.vid.playback.HampVidPlaybackService
 import com.hamp.vid.ui.hampVidViewModelFactory
+import com.hamp.vid.ui.channel.ChannelScreen
+import com.hamp.vid.ui.channel.ChannelViewModel
 import com.hamp.vid.ui.home.HomeScreen
 import com.hamp.vid.ui.home.HomeViewModel
 import com.hamp.vid.ui.library.LibraryScreen
 import com.hamp.vid.ui.library.LibraryViewModel
+import com.hamp.vid.ui.navigation.ChannelRoute
 import com.hamp.vid.ui.navigation.HomeRoute
 import com.hamp.vid.ui.navigation.LibraryRoute
 import com.hamp.vid.ui.navigation.PlayerRoute
@@ -1113,6 +1116,11 @@ private fun HampVidAppShell(
                                     launchSingleTop = true
                                 }
                             },
+                            onOpenChannel = { channelId, channelName, channelAvatar ->
+                                navController.navigate(ChannelRoute(channelId, channelName, channelAvatar)) {
+                                    launchSingleTop = true
+                                }
+                            },
                             externalSnackbarHostState = globalSnackbarHostState,
                             reselectToken = homeReselectToken,
                             onRevealBottomNav = { bottomNavVisible = true }
@@ -1145,6 +1153,11 @@ private fun HampVidAppShell(
                             },
                             onSaveOfflineVideo = { video -> openDownloadSheetForVideo(video) },
                             onMoreVideo = { video -> globalOptionsVideo = video },
+                            onOpenChannel = { channelId, channelName, channelAvatar ->
+                                navController.navigate(ChannelRoute(channelId, channelName, channelAvatar)) {
+                                    launchSingleTop = true
+                                }
+                            },
                             onBack = { navController.popBackStack() }
                         )
                     }
@@ -1321,6 +1334,11 @@ private fun HampVidAppShell(
                                 onPlayOnline = { currentVm.playCurrentOnline() },
                                 onOpenPlaylists = { openLibraryTab("playlists") },
                                 onDownloadVideo = { video -> openDownloadSheetForVideo(video) },
+                                onOpenChannel = { channelId, channelName, channelAvatar ->
+                                    navController.navigate(ChannelRoute(channelId, channelName, channelAvatar)) {
+                                        launchSingleTop = true
+                                    }
+                                },
                                 manageLifecycleInternally = false,
                                 externalInPipMode = isInPipMode,
                                 onExternalVideoBoundsChanged = { bounds ->
@@ -1372,6 +1390,47 @@ private fun HampVidAppShell(
                             },
                             onSaveOfflineShort = { short, details ->
                                 openDownloadSheetForVideo(short, preloadedDetails = details)
+                            },
+                            onOpenChannel = { channelId, channelName, channelAvatar ->
+                                navController.navigate(ChannelRoute(channelId, channelName, channelAvatar)) {
+                                    launchSingleTop = true
+                                }
+                            }
+                        )
+                    }
+
+                    composable<ChannelRoute> { entry ->
+                        val args = entry.toRoute<ChannelRoute>()
+                        val vm: ChannelViewModel = viewModel(
+                            factory = hampVidViewModelFactory { appInstance ->
+                                ChannelViewModel(
+                                    initialChannelId = args.channelId,
+                                    initialChannelName = args.channelName,
+                                    initialChannelAvatar = args.channelAvatar,
+                                    youTubeRepository = appInstance.youTubeRepository,
+                                    libraryRepository = appInstance.libraryRepository,
+                                    downloadRepository = appInstance.downloadRepository,
+                                    shortsMetadataStore = appInstance.shortsMetadataStore
+                                )
+                            }
+                        )
+                        ChannelScreen(
+                            viewModel = vm,
+                            onBack = { navController.popBackStack() },
+                            onOpenVideo = { video ->
+                                if (video.isShort) {
+                                    openShortsSession(listOf(video), 0)
+                                } else {
+                                    openPlayerSession(
+                                        videoId = video.id,
+                                        title = video.title,
+                                        channel = video.channel,
+                                        thumbnail = video.thumbnail
+                                    )
+                                }
+                            },
+                            onOpenShort = { _, index, allShorts ->
+                                openShortsSession(allShorts, index)
                             }
                         )
                     }

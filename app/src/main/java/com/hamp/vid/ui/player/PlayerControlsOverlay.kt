@@ -127,8 +127,9 @@ internal fun BoxScope.PlayerControlsLayer(
     val showingAutoAdvance = autoAdvanceSeconds != null && upcomingItem != null
     val isScrubActive = (props.isScrubbing || props.isHorizontalGestureScrubbing) && props.durationMs > 0L && !isLive
 
-    // Per-video bounded sprite-sheet bitmap cache to eliminate blank flashes across sheet boundaries
+    // Per-video bounded sprite-sheet & offline frame caches to eliminate blank flashes during scrubs
     val sheetBitmapCache = remember(state.videoId) { mutableStateMapOf<String, ImageBitmap>() }
+    val offlineFrameCache = remember(state.videoId) { mutableStateMapOf<Long, ImageBitmap>() }
     val storyboardSpec = state.details?.storyboardSpec
     val activeScrubTargetMs = if (isScrubActive) {
         props.displayedPositionMs.coerceIn(0L, props.durationMs)
@@ -452,7 +453,8 @@ internal fun BoxScope.PlayerControlsLayer(
                     isCompactHeight = isCompactHeight,
                     showDeltaBadge = true,
                     sheetBitmapCache = sheetBitmapCache,
-                    offlineLocalUri = if (state.offlineOnly) state.localUri else null
+                    offlineLocalUri = if (state.offlineOnly) state.localUri else null,
+                    offlineFrameCache = offlineFrameCache
                 )
             } else {
                 androidx.compose.animation.AnimatedVisibility(
@@ -882,7 +884,8 @@ internal fun BoxScope.PlayerControlsLayer(
                     isCompactHeight = isCompactHeight,
                     showDeltaBadge = abs(scrubHud.deltaMs) >= 1_000L,
                     sheetBitmapCache = sheetBitmapCache,
-                    offlineLocalUri = if (state.offlineOnly) state.localUri else null
+                    offlineLocalUri = if (state.offlineOnly) state.localUri else null,
+                    offlineFrameCache = offlineFrameCache
                 )
             }
         }

@@ -228,6 +228,7 @@ class PlayerViewModel(
     private var commentSortGeneration: Long = 0L
     private var watchNextJob: Job? = null
     private var captionJob: Job? = null
+    private var sleepTimerJob: Job? = null
     private val prefetchedVideoIds = HashSet<String>()
 
     override var savedPositionMs: Long = 0L
@@ -1335,6 +1336,38 @@ class PlayerViewModel(
 
     fun clearFeedback() {
         _uiState.update { it.copy(feedbackMessage = null, feedbackError = null) }
+    }
+
+    fun setSleepTimerMinutes(minutes: Int?) {
+        sleepTimerJob?.cancel()
+        sleepTimerJob = null
+        if (minutes == null || minutes <= 0) {
+            _uiState.update { it.copy(sleepTimerRemainingSeconds = null) }
+            return
+        }
+        var remaining = minutes * 60
+        _uiState.update { it.copy(sleepTimerRemainingSeconds = remaining) }
+        sleepTimerJob = viewModelScope.launch {
+            while (remaining > 0) {
+                kotlinx.coroutines.delay(1_000L)
+                remaining -= 1
+                if (remaining <= 0) {
+                    _uiState.update { cur ->
+                        cur.copy(
+                            sleepTimerRemainingSeconds = null,
+                            sleepTimerExpiredNonce = cur.sleepTimerExpiredNonce + 1
+                        )
+                    }
+                } else {
+                    _uiState.update { it.copy(sleepTimerRemainingSeconds = remaining) }
+                }
+            }
+        }
+    }
+
+    override fun onCleared() {
+        sleepTimerJob?.cancel()
+        super.onCleared()
     }
 
     override fun maybePrefetchNext(positionMs: Long, durationMs: Long) {

@@ -82,7 +82,8 @@ internal fun VideoInfoBlock(
     state: PlayerUiState,
     isSubscribed: Boolean,
     onToggleSubscribe: () -> Unit,
-    onPullDownFullscreen: (() -> Unit)? = null
+    onPullDownFullscreen: (() -> Unit)? = null,
+    onOpenChannel: (() -> Unit)? = null
 ) {
     val density = LocalDensity.current
     val pullThresholdPx = remember(density) { with(density) { 48.dp.toPx() } }
@@ -133,28 +134,45 @@ internal fun VideoInfoBlock(
         ) {
             val initials = state.channel.trim().take(2).uppercase().ifEmpty { "YT" }
             val avatarFallbackBg = remember(state.channel) { mutedAvatarColor(state.channel) }
-            Box(
-                modifier = Modifier
-                    .size(40.dp)
-                    .clip(CircleShape)
-                    .background(avatarFallbackBg),
-                contentAlignment = Alignment.Center
-            ) {
-                Text(
-                    text = initials,
-                    color = HampVidColors.PlayerOverlayForeground,
-                    style = MaterialTheme.typography.labelLarge,
-                    fontWeight = FontWeight.SemiBold
-                )
+            val hasChannel = state.channel.isNotBlank() || !state.details?.channelId.isNullOrBlank()
+            val channelClickModifier = if (onOpenChannel != null && hasChannel) {
+                Modifier
+                    .clip(RoundedCornerShape(10.dp))
+                    .clickable(role = Role.Button, onClick = onOpenChannel)
+                    .testTag("player_channel_button")
+            } else {
+                Modifier
             }
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = state.channel.ifBlank { "YouTube" },
-                    style = MaterialTheme.typography.titleSmall,
-                    color = MaterialTheme.colorScheme.onBackground,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                modifier = Modifier
+                    .weight(1f)
+                    .then(channelClickModifier)
+                    .padding(vertical = 4.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(40.dp)
+                        .clip(CircleShape)
+                        .background(avatarFallbackBg),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = initials,
+                        color = HampVidColors.PlayerOverlayForeground,
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = state.channel.ifBlank { "YouTube" },
+                        style = MaterialTheme.typography.titleSmall,
+                        color = MaterialTheme.colorScheme.onBackground,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 val subtitle = when {
                     state.details != null -> {
                         val d = state.details
@@ -173,6 +191,7 @@ internal fun VideoInfoBlock(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
+                }
             }
             if (state.channel.isNotBlank() || !state.details?.channelId.isNullOrBlank()) {
                 Box(
