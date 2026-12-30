@@ -84,20 +84,17 @@ fun HampBrandMark(
     Box(
         modifier = modifier
             .size(size.dp)
-            .clip(RoundedCornerShape((size * 0.26f).dp)),
+            .clip(RoundedCornerShape((size * 0.26f).dp))
+            .background(HampVidColors.LauncherIconBackground),
         contentAlignment = Alignment.Center
     ) {
-        Image(
-            painter = painterResource(R.drawable.ic_launcher_background),
-            contentDescription = null,
-            contentScale = ContentScale.Crop,
-            modifier = Modifier.fillMaxSize()
-        )
         Image(
             painter = painterResource(R.drawable.ic_launcher_foreground_art),
             contentDescription = null,
             contentScale = ContentScale.Fit,
-            modifier = Modifier.fillMaxSize()
+            modifier = Modifier
+                .fillMaxSize()
+                .padding((size * 0.12f).dp)
         )
     }
 }

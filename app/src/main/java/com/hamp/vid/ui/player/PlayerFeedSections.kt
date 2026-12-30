@@ -5,7 +5,9 @@ import android.content.Intent
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -86,34 +88,30 @@ internal fun VideoInfoBlock(
     val pullThresholdPx = remember(density) { with(density) { 48.dp.toPx() } }
     val titleDragModifier = if (onPullDownFullscreen != null) {
         Modifier.pointerInput(pullThresholdPx, onPullDownFullscreen) {
-            var draggedDownPx = 0f
-            var fired = false
-            detectVerticalDragGestures(
-                onDragStart = {
-                    draggedDownPx = 0f
-                    fired = false
-                },
-                onDragCancel = {
-                    draggedDownPx = 0f
-                    fired = false
-                },
-                onDragEnd = {
-                    draggedDownPx = 0f
-                    fired = false
-                },
-                onVerticalDrag = { change, dragAmount ->
-                    if (dragAmount > 0f && !fired) {
-                        draggedDownPx += dragAmount
-                        if (draggedDownPx >= pullThresholdPx) {
-                            fired = true
-                            change.consume()
-                            onPullDownFullscreen()
-                        }
-                    } else if (dragAmount < 0f && draggedDownPx > 0f) {
-                        draggedDownPx = (draggedDownPx + dragAmount).coerceAtLeast(0f)
+            val touchSlop = viewConfiguration.touchSlop
+            awaitEachGesture {
+                val down = awaitFirstDown(requireUnconsumed = false)
+                var totalDy = 0f
+                var totalDx = 0f
+                var fired = false
+                while (true) {
+                    val event = awaitPointerEvent()
+                    val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                    if (!change.pressed) break
+                    val delta = change.positionChange()
+                    totalDx += delta.x
+                    totalDy += delta.y
+                    if (totalDy < -touchSlop || (kotlin.math.abs(totalDx) > touchSlop && kotlin.math.abs(totalDx) > kotlin.math.abs(totalDy))) {
+                        break
+                    }
+                    if (!fired && totalDy >= pullThresholdPx) {
+                        fired = true
+                        change.consume()
+                        onPullDownFullscreen()
+                        break
                     }
                 }
-            )
+            }
         }
     } else {
         Modifier

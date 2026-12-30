@@ -3,6 +3,7 @@ package com.hamp.vid.ui.theme
 import androidx.compose.ui.graphics.Color
 
 object HampVidColors {
+    val LauncherIconBackground = Color(0xFF131217)
     val Background = Color(0xFF050507)
     val BackgroundElevated = Color(0xFF0C0C12)
     val BackgroundHover = Color(0xFF161620)
