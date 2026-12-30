@@ -292,6 +292,7 @@ class ShortsPlayerViewModel(
                             item.copy(
                                 title = details.title.takeIf { t -> t.isNotBlank() } ?: item.title,
                                 channel = details.channel.takeIf { c -> c.isNotBlank() } ?: item.channel,
+                                channelId = details.channelId.takeIf { id -> id.isNotBlank() } ?: item.channelId,
                                 thumbnail = details.thumbnail.takeIf { th -> th.isNotBlank() } ?: item.thumbnail,
                                 views = details.views?.takeIf { v -> v.isNotBlank() } ?: item.views
                             )

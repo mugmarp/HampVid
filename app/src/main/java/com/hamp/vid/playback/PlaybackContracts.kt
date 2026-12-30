@@ -27,7 +27,8 @@ data class PlaybackHostState(
     val autoMaxHeightCeiling: Int?,
     val maxAudioBitrateBps: Long,
     val initialBitrateEstimateBps: Long,
-    val playbackSpeed: Float
+    val playbackSpeed: Float,
+    val sleepTimerExpiredNonce: Int = 0
 )
 
 /**

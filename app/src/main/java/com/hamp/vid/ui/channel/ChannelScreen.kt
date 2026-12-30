@@ -17,6 +17,9 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
@@ -35,6 +38,8 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.PrimaryTabRow
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
@@ -43,6 +48,7 @@ import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -78,15 +84,25 @@ fun ChannelScreen(
     viewModel: ChannelViewModel,
     onBack: () -> Unit,
     onOpenVideo: (LiveVideo) -> Unit,
-    onOpenShort: (LiveVideo, Int, List<LiveVideo>) -> Unit
+    onOpenShort: (LiveVideo, Int, List<LiveVideo>) -> Unit,
+    onSaveOfflineVideo: (LiveVideo) -> Unit = {},
+    onMoreVideo: (LiveVideo) -> Unit = {}
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val isSubscribed by viewModel.isSubscribed.collectAsStateWithLifecycle()
     val downloadedIds by viewModel.downloadedVideoIds.collectAsStateWithLifecycle()
     var descriptionExpanded by remember { mutableStateOf(false) }
+    val snackbarHostState = remember { SnackbarHostState() }
+
+    LaunchedEffect(state.actionError) {
+        val message = state.actionError ?: return@LaunchedEffect
+        viewModel.clearActionError()
+        snackbarHostState.showSnackbar(message)
+    }
 
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
+        snackbarHost = { SnackbarHost(snackbarHostState) },
         topBar = {
             TopAppBar(
                 title = {
@@ -131,9 +147,10 @@ fun ChannelScreen(
                     ChannelTab.SHORTS -> if (isWide) 3 else 2
                 }
 
+                val bottomNavInset = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
                 LazyVerticalGrid(
                     columns = GridCells.Fixed(columnCount),
-                    contentPadding = PaddingValues(bottom = 28.dp),
+                    contentPadding = PaddingValues(bottom = 28.dp + bottomNavInset),
                     modifier = Modifier
                         .fillMaxSize()
                         .testTag("channel_feed_grid")
@@ -209,6 +226,8 @@ fun ChannelScreen(
                                             video = video,
                                             isDownloaded = video.id in downloadedIds,
                                             onClick = { onOpenVideo(video) },
+                                            onSaveOffline = { onSaveOfflineVideo(video) },
+                                            onMoreClick = { onMoreVideo(video) },
                                             roundedThumbnail = true,
                                             horizontalInset = if (isWide) 8.dp else 14.dp,
                                             modifier = Modifier.padding(

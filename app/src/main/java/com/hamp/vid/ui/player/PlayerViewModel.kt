@@ -1342,11 +1342,21 @@ class PlayerViewModel(
         sleepTimerJob?.cancel()
         sleepTimerJob = null
         if (minutes == null || minutes <= 0) {
-            _uiState.update { it.copy(sleepTimerRemainingSeconds = null) }
+            _uiState.update {
+                it.copy(
+                    sleepTimerRemainingSeconds = null,
+                    sleepTimerSelectedMinutes = null
+                )
+            }
             return
         }
         var remaining = minutes * 60
-        _uiState.update { it.copy(sleepTimerRemainingSeconds = remaining) }
+        _uiState.update {
+            it.copy(
+                sleepTimerRemainingSeconds = remaining,
+                sleepTimerSelectedMinutes = minutes
+            )
+        }
         sleepTimerJob = viewModelScope.launch {
             while (remaining > 0) {
                 kotlinx.coroutines.delay(1_000L)
@@ -1355,6 +1365,7 @@ class PlayerViewModel(
                     _uiState.update { cur ->
                         cur.copy(
                             sleepTimerRemainingSeconds = null,
+                            sleepTimerSelectedMinutes = null,
                             sleepTimerExpiredNonce = cur.sleepTimerExpiredNonce + 1
                         )
                     }
@@ -1833,5 +1844,6 @@ private fun PlayerUiState.toPlaybackHostState(): PlaybackHostState = PlaybackHos
     autoMaxHeightCeiling = autoMaxHeightCeiling,
     maxAudioBitrateBps = maxAudioBitrateBps,
     initialBitrateEstimateBps = initialBitrateEstimateBps,
-    playbackSpeed = playbackSpeed
+    playbackSpeed = playbackSpeed,
+    sleepTimerExpiredNonce = sleepTimerExpiredNonce
 )

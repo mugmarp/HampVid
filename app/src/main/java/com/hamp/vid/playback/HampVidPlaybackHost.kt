@@ -78,6 +78,7 @@ object HampVidPlaybackHost {
     private var loadedSourceSignature: String? = null
     private var loadedSessionNonce: Int = -1
     private var loadedVideoId: String? = null
+    private var lastHandledSleepTimerNonce: Int = 0
     private var seekGraceUntilMs: Long = 0L
     private var pendingPostSeekTargetMs: Long = -1L
     private var pendingPostSeekUntilMs: Long = 0L
@@ -303,6 +304,7 @@ object HampVidPlaybackHost {
             loadedSourceSignature = null
             loadedSessionNonce = curState.playbackSessionNonce
             loadedVideoId = curState.videoId
+            lastHandledSleepTimerNonce = curState.sleepTimerExpiredNonce
             useCompatibilityRenderer = false
             shouldAutoPlay = viewModel.savedAutoPlay
             pendingRestorePositionMs = viewModel.savedPositionMs
@@ -816,6 +818,15 @@ object HampVidPlaybackHost {
 
                 _activeVideoIdFlow.value = state.videoId
                 player.playlistMetadata = PlaybackEngineController.buildMetadata(state)
+
+                if (state.sleepTimerExpiredNonce > lastHandledSleepTimerNonce) {
+                    lastHandledSleepTimerNonce = state.sleepTimerExpiredNonce
+                    shouldAutoPlay = false
+                    pausedByLifecycle = false
+                    if (player.isPlaying || player.playWhenReady) {
+                        player.pause()
+                    }
+                }
 
                 val cmdFlags = state.hasPrevious to state.hasNext
                 if (cmdFlags != lastCommandFlags) {

@@ -139,6 +139,7 @@ data class PlayerUiState(
     val playbackSessionNonce: Int = 0,
     val historyResumedFromMs: Long? = null,
     val sleepTimerRemainingSeconds: Int? = null,
+    val sleepTimerSelectedMinutes: Int? = null,
     val sleepTimerExpiredNonce: Int = 0
 ) {
     val activeSource: PlaybackSource?

@@ -37,7 +37,8 @@ data class ChannelUiState(
     val shortsLoaded: Boolean = false,
     val error: String? = null,
     val errorDetail: UserFacingError? = null,
-    val shortsError: String? = null
+    val shortsError: String? = null,
+    val actionError: String? = null
 )
 
 class ChannelViewModel(
@@ -106,6 +107,10 @@ class ChannelViewModel(
         loadTab(_uiState.value.selectedTab, forceRefresh = true, asPullToRefresh = false)
     }
 
+    fun clearActionError() {
+        _uiState.update { it.copy(actionError = null) }
+    }
+
     fun toggleSubscribe(): Boolean {
         val currentlySubscribed = isSubscribed.value
         val profile = _uiState.value.profile
@@ -122,6 +127,11 @@ class ChannelViewModel(
                     thumbnail = effectiveAvatar,
                     currentlySubscribed = currentlySubscribed
                 )
+            }.onFailure { err ->
+                if (err is CancellationException) throw err
+                _uiState.update {
+                    it.copy(actionError = "Could not update subscription right now.")
+                }
             }
         }
         return !currentlySubscribed

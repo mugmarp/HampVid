@@ -642,7 +642,11 @@ internal fun PlayerSettingsSheet(
                         verticalArrangement = Arrangement.spacedBy(2.dp)
                     ) {
                         options.forEach { minutes ->
-                            val isSelected = if (minutes == null) remaining == null else false
+                            val isSelected = if (minutes == null) {
+                                remaining == null
+                            } else {
+                                remaining != null && state.sleepTimerSelectedMinutes == minutes
+                            }
                             val label = if (minutes == null) "Off" else "$minutes min"
                             val tag = if (minutes == null) "sleep_timer_option_off" else "sleep_timer_option_${minutes}"
                             Row(

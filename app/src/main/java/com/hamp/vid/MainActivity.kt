@@ -1431,7 +1431,9 @@ private fun HampVidAppShell(
                             },
                             onOpenShort = { _, index, allShorts ->
                                 openShortsSession(allShorts, index)
-                            }
+                            },
+                            onSaveOfflineVideo = { video -> openDownloadSheetForVideo(video) },
+                            onMoreVideo = { video -> globalOptionsVideo = video }
                         )
                     }
                 }

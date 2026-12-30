@@ -251,9 +251,10 @@ fun PlayerScreen(
     LaunchedEffect(state.isFullscreen) {
         if (!state.isFullscreen) showFullscreenSuggestions = false
     }
+    var seenSleepTimerNonce by remember { mutableIntStateOf(state.sleepTimerExpiredNonce) }
     LaunchedEffect(state.sleepTimerExpiredNonce) {
-        if (state.sleepTimerExpiredNonce > 0) {
-            exoPlayer?.pause()
+        if (state.sleepTimerExpiredNonce > seenSleepTimerNonce) {
+            seenSleepTimerNonce = state.sleepTimerExpiredNonce
             hudToken++
             toastHud = ToastHud(Icons.Outlined.Bedtime, "Sleep timer ended — paused", hudToken)
         }
@@ -1310,7 +1311,7 @@ fun PlayerScreen(
                                     state = state,
                                     isSubscribed = isSubscribed,
                                     onToggleSubscribe = subscribeClick,
-                                    onPullDownFullscreen = if (!isControlsLocked && !state.autoFullscreenEnabled) {
+                                    onPullDownFullscreen = if (!isControlsLocked) {
                                         {
                                             controlsInteractionToken++
                                             viewModel.setFullscreen(true)
@@ -1494,7 +1495,7 @@ fun PlayerScreen(
                                         state = state,
                                         isSubscribed = isSubscribed,
                                         onToggleSubscribe = subscribeClick,
-                                        onPullDownFullscreen = if (!isControlsLocked && !state.autoFullscreenEnabled) {
+                                        onPullDownFullscreen = if (!isControlsLocked) {
                                             {
                                                 controlsInteractionToken++
                                                 viewModel.setFullscreen(true)

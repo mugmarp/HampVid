@@ -594,14 +594,7 @@ internal class PlayerTrackAndRecoveryController(
             } else {
                 rawHeights
             }
-            val manualTier = manualHeight?.let { mh ->
-                val matched = rawSources.firstOrNull {
-                    it.height == mh && it.width != null && it.width > 0
-                } ?: active.takeIf { it.height == mh }
-                MediaSelection.effectiveResolutionTier(matched?.width, mh) ?: mh
-            }
-            val currentCeil = manualTier
-                ?: listOfNotNull(state.activeTrackHeight, state.autoMaxHeightCeiling).minOrNull()
+            val currentCeil = listOfNotNull(state.activeTrackHeight, state.autoMaxHeightCeiling).minOrNull()
                 ?: availableHeights.firstOrNull()
                 ?: 1080
             val nextCeil = when {
@@ -624,17 +617,12 @@ internal class PlayerTrackAndRecoveryController(
             if (nextCeil != null) {
                 lastStallStepAtMs = now
                 stallLoweredCeiling = nextCeil
-                manualQualityLockStallCount = 0
                 pendingManualQualityHeight = null
                 uiState.update { cur ->
                     cur.copy(
                         selectedQualityHeight = null,
                         autoMaxHeightCeiling = nextCeil,
-                        feedbackMessage = if (manualTier != null) {
-                            "${manualTier}p stalled repeatedly — adapting to ${nextCeil}p"
-                        } else {
-                            "Slow connection: adapting quality to ${nextCeil}p"
-                        },
+                        feedbackMessage = "Slow connection: adapting quality to ${nextCeil}p",
                         feedbackError = null
                     )
                 }
@@ -755,15 +743,27 @@ internal class PlayerTrackAndRecoveryController(
             .firstOrNull()?.index
         if (nextIndex != null) {
             val nextSource = state.allCandidates[nextIndex]
+            val hadManualLock = state.selectedQualityHeight != null || manualCandidatePinActive
+            val previousQualityLabel = state.selectedQualityHeight?.let { "${it}p" }
+                ?: current?.qualityLabel?.takeIf { it.isNotBlank() }
+                ?: "Selected quality"
             manualCandidatePinActive = false
             manualQualityLockStallCount = 0
             lastStallStepAtMs = Long.MIN_VALUE
             uiState.update { cur ->
+                val isNextAdaptive = nextSource.contentType == ContentType.DASH || nextSource.contentType == ContentType.HLS
+                val fallbackLabel = if (isNextAdaptive) "Auto" else nextSource.qualityLabel.ifBlank { "fallback quality" }
                 cur.copy(
                     candidateIndex = nextIndex,
                     selectedQualityHeight = null,
                     playbackError = null,
                     playbackErrorDetail = null,
+                    feedbackMessage = if (hadManualLock) {
+                        "$previousQualityLabel unavailable — switched to $fallbackLabel"
+                    } else {
+                        cur.feedbackMessage
+                    },
+                    feedbackError = if (hadManualLock) null else cur.feedbackError,
                     qualityOptions = MediaSelection.buildQualityOptions(
                         candidates = cur.allCandidates,
                         rawSources = cur.details?.nativePlaybackCandidates ?: cur.allCandidates,
