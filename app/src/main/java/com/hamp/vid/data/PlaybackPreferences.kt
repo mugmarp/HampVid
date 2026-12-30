@@ -73,7 +73,6 @@ interface PlaybackPreferences {
     val autoCheckUpdates: StateFlow<Boolean>
     val lastUpdateCheckAtMs: StateFlow<Long>
     val lastKnownLatestVersion: StateFlow<String?>
-    val gestureTutorialSeen: StateFlow<Boolean>
     val feedMode: StateFlow<FeedMode>
     val feedResetEpochMs: StateFlow<Long>
     val recentSearchQueries: StateFlow<List<String>>
@@ -102,7 +101,6 @@ interface PlaybackPreferences {
     fun setSponsorBlockCategoryEnabled(category: SponsorCategory, enabled: Boolean)
     fun setAutoCheckUpdates(enabled: Boolean)
     fun setLastUpdateCheck(timestampMs: Long, latestVersion: String?)
-    fun setGestureTutorialSeen(seen: Boolean)
     fun setFeedMode(mode: FeedMode)
     fun resetFeedRecommendations(nowMs: Long = System.currentTimeMillis())
     fun recordSearchQuery(query: String)
@@ -309,11 +307,6 @@ class SharedPrefsPlaybackPreferences(
     )
     override val lastKnownLatestVersion: StateFlow<String?> = _lastKnownLatestVersion.asStateFlow()
 
-    private val _gestureTutorialSeen = MutableStateFlow(
-        prefs.getBoolean(KEY_GESTURE_TUTORIAL_SEEN, false)
-    )
-    override val gestureTutorialSeen: StateFlow<Boolean> = _gestureTutorialSeen.asStateFlow()
-
     private val _feedMode = MutableStateFlow(
         FeedMode.fromKey(prefs.getString(KEY_FEED_MODE, FeedMode.BALANCED.key))
     )
@@ -466,11 +459,6 @@ class SharedPrefsPlaybackPreferences(
         }.apply()
     }
 
-    override fun setGestureTutorialSeen(seen: Boolean) {
-        _gestureTutorialSeen.value = seen
-        prefs.edit().putBoolean(KEY_GESTURE_TUTORIAL_SEEN, seen).apply()
-    }
-
     override fun setFeedMode(mode: FeedMode) {
         _feedMode.value = mode
         prefs.edit().putString(KEY_FEED_MODE, mode.key).apply()
@@ -537,7 +525,6 @@ class SharedPrefsPlaybackPreferences(
         private const val KEY_AUTO_CHECK_UPDATES = "auto_check_updates"
         private const val KEY_LAST_UPDATE_CHECK_AT_MS = "last_update_check_at_ms"
         private const val KEY_LAST_KNOWN_LATEST_VERSION = "last_known_latest_version"
-        private const val KEY_GESTURE_TUTORIAL_SEEN = "gesture_tutorial_seen"
         private const val KEY_FEED_MODE = "feed_mode"
         private const val KEY_FEED_RESET_EPOCH_MS = "feed_reset_epoch_ms"
         private const val KEY_RECENT_SEARCH_QUERIES = "recent_search_queries"
@@ -575,7 +562,6 @@ class InMemoryPlaybackPreferences(
     initialAutoCheckUpdates: Boolean = true,
     initialLastUpdateCheckAtMs: Long = 0L,
     initialLastKnownLatestVersion: String? = null,
-    initialGestureTutorialSeen: Boolean = false,
     initialFeedMode: FeedMode = FeedMode.BALANCED,
     initialFeedResetEpochMs: Long = 0L,
     initialRecentSearchQueries: List<String> = emptyList()
@@ -666,9 +652,6 @@ class InMemoryPlaybackPreferences(
 
     private val _lastKnownLatestVersion = MutableStateFlow(initialLastKnownLatestVersion)
     override val lastKnownLatestVersion: StateFlow<String?> = _lastKnownLatestVersion.asStateFlow()
-
-    private val _gestureTutorialSeen = MutableStateFlow(initialGestureTutorialSeen)
-    override val gestureTutorialSeen: StateFlow<Boolean> = _gestureTutorialSeen.asStateFlow()
 
     private val _feedMode = MutableStateFlow(initialFeedMode)
     override val feedMode: StateFlow<FeedMode> = _feedMode.asStateFlow()
@@ -776,10 +759,6 @@ class InMemoryPlaybackPreferences(
     override fun setLastUpdateCheck(timestampMs: Long, latestVersion: String?) {
         _lastUpdateCheckAtMs.value = timestampMs.coerceAtLeast(0L)
         _lastKnownLatestVersion.value = latestVersion?.trim()?.takeIf { it.isNotEmpty() }
-    }
-
-    override fun setGestureTutorialSeen(seen: Boolean) {
-        _gestureTutorialSeen.value = seen
     }
 
     override fun setFeedMode(mode: FeedMode) {

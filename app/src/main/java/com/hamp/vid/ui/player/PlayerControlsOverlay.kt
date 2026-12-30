@@ -50,6 +50,7 @@ import androidx.compose.material.icons.outlined.FullscreenExit
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material.icons.outlined.PictureInPictureAlt
+import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -138,19 +139,9 @@ internal fun BoxScope.PlayerControlsLayer(
     LaunchedEffect(state.videoId, state.offlineOnly, storyboardSpec) {
         if (state.offlineOnly || storyboardSpec == null) return@LaunchedEffect
         val preloadUrls = storyboardSpec.initialPreloadUrls(maxSheets = 3)
-        val loader = context.imageLoader
         preloadUrls.forEach { url ->
             if (!sheetBitmapCache.containsKey(url)) {
-                val loaded = withContext(Dispatchers.IO) {
-                    runCatching {
-                        val req = ImageRequest.Builder(context)
-                            .data(url)
-                            .allowHardware(false)
-                            .build()
-                        val res = loader.execute(req) as? SuccessResult
-                        (res?.drawable as? BitmapDrawable)?.bitmap?.asImageBitmap()
-                    }.getOrNull()
-                }
+                val loaded = loadStoryboardSheetBitmap(context, url)
                 if (loaded != null) {
                     if (sheetBitmapCache.size >= 16) {
                         sheetBitmapCache.keys.firstOrNull()?.let { oldest -> sheetBitmapCache.remove(oldest) }
@@ -170,19 +161,9 @@ internal fun BoxScope.PlayerControlsLayer(
     LaunchedEffect(isScrubActive, currentSheetUrl, storyboardSpec) {
         if (!isScrubActive || state.offlineOnly || storyboardSpec == null) return@LaunchedEffect
         val adjacentUrls = storyboardSpec.resolveAdjacentSheetUrls(activeScrubTargetMs)
-        val loader = context.imageLoader
         adjacentUrls.forEach { url ->
             if (!sheetBitmapCache.containsKey(url)) {
-                val loaded = withContext(Dispatchers.IO) {
-                    runCatching {
-                        val req = ImageRequest.Builder(context)
-                            .data(url)
-                            .allowHardware(false)
-                            .build()
-                        val res = loader.execute(req) as? SuccessResult
-                        (res?.drawable as? BitmapDrawable)?.bitmap?.asImageBitmap()
-                    }.getOrNull()
-                }
+                val loaded = loadStoryboardSheetBitmap(context, url)
                 if (loaded != null) {
                     if (sheetBitmapCache.size >= 16) {
                         sheetBitmapCache.keys.firstOrNull()?.let { oldest -> sheetBitmapCache.remove(oldest) }
@@ -429,80 +410,17 @@ internal fun BoxScope.PlayerControlsLayer(
                     }
                 }
 
-                if (!state.offlineOnly && showNativeVideo && state.audioTracks.size > 1) {
-                    val activeTrack = state.audioTracks.firstOrNull { it.id == state.selectedAudioTrackId }
-                        ?: state.audioTracks.first()
-                    val baseCode = activeTrack.languageCode?.substringBefore('-')?.uppercase() ?: "AUD"
-                    val sharesLanguage = state.audioTracks.count {
-                        it.languageCode?.substringBefore('-')?.uppercase() == baseCode
-                    } > 1
-                    val pillText = if (sharesLanguage) {
-                        when (activeTrack.kind) {
-                            com.hamp.vid.domain.AudioTrackKind.DESCRIPTIVE -> "$baseCode·AD"
-                            com.hamp.vid.domain.AudioTrackKind.DUBBED -> "$baseCode·D"
-                            else -> baseCode
-                        }
-                    } else {
-                        baseCode
-                    }
-                    Box(
-                        modifier = Modifier.semantics {
-                            contentDescription = "Audio track: ${activeTrack.label}"
-                        }
+                if (showNativeVideo || activeSource != null) {
+                    IconButton(
+                        onClick = props.onOpenSettings,
+                        modifier = Modifier.testTag("player_settings_button")
                     ) {
-                        PlayerControlPill(
-                            onClick = props.onOpenAudioTracks,
-                            testTag = "player_audio_track_button"
-                        ) {
-                            Text(
-                                text = pillText,
-                                color = Color.White,
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = FontWeight.Bold
-                            )
-                        }
-                    }
-                }
-
-                if (showNativeVideo && (!state.offlineOnly || state.captionTracks.isNotEmpty())) {
-                    PlayerControlPill(
-                        onClick = props.onOpenCaptions,
-                        testTag = "player_captions_button"
-                    ) {
-                        Text(
-                            text = "CC",
-                            color = if (state.selectedCaptionTrack != null) MaterialTheme.colorScheme.primary else Color.White,
-                            style = MaterialTheme.typography.labelMedium,
-                            fontWeight = FontWeight.Bold
+                        Icon(
+                            imageVector = Icons.Outlined.Settings,
+                            contentDescription = "Playback settings",
+                            tint = Color.White,
+                            modifier = Modifier.size(22.dp)
                         )
-                    }
-                }
-
-                if (activeSource != null) {
-                    Box(
-                        modifier = Modifier
-                            .minimumInteractiveComponentSize()
-                            .clip(RoundedCornerShape(8.dp))
-                            .clickable(role = Role.Button, onClick = props.onOpenQuality)
-                            .testTag("player_quality_button"),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(8.dp))
-                                .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.28f))
-                                .border(1.dp, MaterialTheme.colorScheme.primary, RoundedCornerShape(8.dp))
-                                .padding(horizontal = 8.dp, vertical = 4.dp),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text(
-                                text = state.qualityBadgeLabel.ifBlank { activeSource.qualityLabel },
-                                color = Color.White,
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = FontWeight.SemiBold,
-                                maxLines = 1
-                            )
-                        }
                     }
                 }
             }
@@ -533,7 +451,8 @@ internal fun BoxScope.PlayerControlsLayer(
                     durationMs = props.durationMs,
                     isCompactHeight = isCompactHeight,
                     showDeltaBadge = true,
-                    sheetBitmapCache = sheetBitmapCache
+                    sheetBitmapCache = sheetBitmapCache,
+                    offlineLocalUri = if (state.offlineOnly) state.localUri else null
                 )
             } else {
                 androidx.compose.animation.AnimatedVisibility(
@@ -880,26 +799,7 @@ internal fun BoxScope.PlayerControlsLayer(
                     }
 
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        if (showNativeVideo) {
-                            PlayerControlPill(
-                                onClick = props.onOpenSpeed,
-                                testTag = "player_speed_button"
-                            ) {
-                                val speedLabel = if (state.playbackSpeed % 1f == 0f) {
-                                    "${state.playbackSpeed.toInt()}×"
-                                } else {
-                                    "${state.playbackSpeed}×"
-                                }
-                                Text(
-                                    text = speedLabel,
-                                    color = Color.White,
-                                    style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
-                                    fontWeight = FontWeight.Bold,
-                                    maxLines = 1,
-                                    softWrap = false
-                                )
-                            }
-
+                        if (showNativeVideo && state.isFullscreen) {
                             PlayerControlPill(
                                 onClick = props.onToggleAspectRatio,
                                 testTag = "player_aspect_button"
@@ -911,19 +811,6 @@ internal fun BoxScope.PlayerControlsLayer(
                                     modifier = Modifier.size(16.dp)
                                 )
                             }
-
-                            PlayerControlPill(
-                                onClick = props.onToggleLock,
-                                testTag = "player_lock_button"
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Outlined.Lock,
-                                    contentDescription = "Lock screen",
-                                    tint = Color.White,
-                                    modifier = Modifier.size(16.dp)
-                                )
-                            }
-
                         }
 
                         if (!state.autoFullscreenEnabled) {
@@ -976,7 +863,7 @@ internal fun BoxScope.PlayerControlsLayer(
                 .then(controlsCutoutPadding)
                 .padding(bottom = previewBottomDp)
         ) {
-            val cardWidth = if (scrubHud.storyboardFrame != null) {
+            val cardWidth = if (scrubHud.storyboardFrame != null || (state.offlineOnly && state.localUri?.startsWith("file://") == true)) {
                 if (isCompactHeight) 96.dp else 156.dp
             } else {
                 if (isCompactHeight) 116.dp else 148.dp
@@ -994,7 +881,8 @@ internal fun BoxScope.PlayerControlsLayer(
                     durationMs = props.durationMs,
                     isCompactHeight = isCompactHeight,
                     showDeltaBadge = abs(scrubHud.deltaMs) >= 1_000L,
-                    sheetBitmapCache = sheetBitmapCache
+                    sheetBitmapCache = sheetBitmapCache,
+                    offlineLocalUri = if (state.offlineOnly) state.localUri else null
                 )
             }
         }
@@ -1199,7 +1087,6 @@ internal fun BoxScope.PlayerControlsLayer(
         firstRelated != null &&
         props.showControls &&
         !props.showFullscreenSuggestions &&
-        !props.showGestureTutorial &&
         !isScrubActive &&
         !showingAutoAdvance &&
         !showingSponsorOverlay &&

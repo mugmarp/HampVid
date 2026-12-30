@@ -298,22 +298,6 @@ fun SettingsPlaybackScreen(
                     onCheckedChange = { viewModel.setShowSubscriptionBadges(it) },
                     testTag = "settings_subscription_badges_switch"
                 )
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant, thickness = 0.5.dp)
-                SettingsRow(
-                    icon = Icons.Outlined.TouchApp,
-                    label = "Replay gesture guide",
-                    value = "Reset",
-                    detail = "Show the 4-step swipe, double-tap, hold, and pinch tips on your next video",
-                    onClick = {
-                        viewModel.replayGestureTutorial()
-                        android.widget.Toast.makeText(
-                            context,
-                            "Gesture guide will show on your next video",
-                            android.widget.Toast.LENGTH_SHORT
-                        ).show()
-                    },
-                    testTag = "settings_replay_gesture_guide_row"
-                )
             }
         }
     }

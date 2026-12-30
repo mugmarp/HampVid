@@ -1,6 +1,9 @@
 package com.hamp.vid.ui.player
 
+import android.content.Context
 import android.graphics.drawable.BitmapDrawable
+import android.media.MediaMetadataRetriever
+import android.net.Uri
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateDpAsState
@@ -39,6 +42,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.snapshots.SnapshotStateMap
@@ -79,7 +83,9 @@ import com.hamp.vid.domain.StoryboardFrame
 import com.hamp.vid.domain.VideoChapter
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
+import java.io.File
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
@@ -411,15 +417,51 @@ internal fun PlayerSeekBar(
     }
 }
 
+private const val STORYBOARD_USER_AGENT =
+    "Mozilla/5.0 (Android 14; Mobile; rv:128.0) Gecko/128.0 Firefox/128.0"
+
+internal suspend fun loadStoryboardSheetBitmap(
+    context: Context,
+    url: String
+): ImageBitmap? = withContext(Dispatchers.IO) {
+    val loader = context.imageLoader
+    repeat(2) { attempt ->
+        val loaded = runCatching {
+            val request = ImageRequest.Builder(context)
+                .data(url)
+                .addHeader("User-Agent", STORYBOARD_USER_AGENT)
+                .addHeader("Referer", "https://www.youtube.com")
+                .allowHardware(false)
+                .build()
+            val result = loader.execute(request) as? SuccessResult
+            (result?.drawable as? BitmapDrawable)?.bitmap?.asImageBitmap()
+        }.getOrNull()
+        if (loaded != null) return@withContext loaded
+        if (attempt == 0) delay(160L)
+    }
+    null
+}
+
 @Composable
 internal fun StoryboardScrubPreviewCard(
     hud: HorizontalScrubHud,
     durationMs: Long,
     isCompactHeight: Boolean,
     showDeltaBadge: Boolean,
-    sheetBitmapCache: SnapshotStateMap<String, ImageBitmap>
+    sheetBitmapCache: SnapshotStateMap<String, ImageBitmap>,
+    offlineLocalUri: String? = null
 ) {
-    val cardWidth = if (hud.storyboardFrame != null) {
+    val offlineFramePath = remember(offlineLocalUri) {
+        val raw = offlineLocalUri?.trim().orEmpty()
+        if (raw.startsWith("file://")) {
+            val parsed = runCatching { Uri.parse(raw).path }.getOrNull()
+            parsed?.takeIf { File(it).exists() }
+        } else {
+            null
+        }
+    }
+    val showThumbnail = hud.storyboardFrame != null || offlineFramePath != null
+    val cardWidth = if (showThumbnail) {
         if (isCompactHeight) 96.dp else 156.dp
     } else {
         if (isCompactHeight) 116.dp else 148.dp
@@ -440,13 +482,24 @@ internal fun StoryboardScrubPreviewCard(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(if (isCompactHeight) 2.dp else 4.dp)
     ) {
-        hud.storyboardFrame?.let { frame ->
+        val storyboardFrame = hud.storyboardFrame
+        if (storyboardFrame != null) {
             StoryboardSpriteThumbnail(
-                frame = frame,
+                frame = storyboardFrame,
                 sheetBitmapCache = sheetBitmapCache,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .aspectRatio((frame.width.toFloat() / frame.height.coerceAtLeast(1).toFloat()).coerceIn(0.5f, 2.5f))
+                    .aspectRatio((storyboardFrame.width.toFloat() / storyboardFrame.height.coerceAtLeast(1).toFloat()).coerceIn(0.5f, 2.5f))
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(Color.White.copy(alpha = 0.08f))
+            )
+        } else if (offlineFramePath != null) {
+            OfflineFrameThumbnail(
+                filePath = offlineFramePath,
+                positionMs = hud.targetPositionMs,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .aspectRatio(16f / 9f)
                     .clip(RoundedCornerShape(6.dp))
                     .background(Color.White.copy(alpha = 0.08f))
             )
@@ -511,6 +564,53 @@ internal fun StoryboardScrubPreviewCard(
 }
 
 @Composable
+private fun OfflineFrameThumbnail(
+    filePath: String,
+    positionMs: Long,
+    modifier: Modifier = Modifier
+) {
+    val frameCache = remember(filePath) { mutableStateMapOf<Long, ImageBitmap>() }
+    val bucketMs = (positionMs.coerceAtLeast(0L) / 2_000L) * 2_000L
+    val cachedBitmap = frameCache[bucketMs] ?: frameCache.entries.minByOrNull { abs(it.key - bucketMs) }?.value
+
+    LaunchedEffect(filePath, bucketMs) {
+        if (frameCache.containsKey(bucketMs)) return@LaunchedEffect
+        delay(60L)
+        val loaded = withContext(Dispatchers.IO) {
+            val retriever = MediaMetadataRetriever()
+            try {
+                retriever.setDataSource(filePath)
+                val frame = retriever.getFrameAtTime(
+                    bucketMs * 1_000L,
+                    MediaMetadataRetriever.OPTION_CLOSEST_SYNC
+                )
+                frame?.asImageBitmap()
+            } catch (_: Throwable) {
+                null
+            } finally {
+                runCatching { retriever.release() }
+            }
+        }
+        if (loaded != null) {
+            if (frameCache.size >= 24) {
+                frameCache.keys.firstOrNull()?.let { oldest -> frameCache.remove(oldest) }
+            }
+            frameCache[bucketMs] = loaded
+        }
+    }
+
+    Canvas(modifier = modifier) {
+        val bmp = cachedBitmap ?: return@Canvas
+        drawImage(
+            image = bmp,
+            srcOffset = IntOffset.Zero,
+            srcSize = IntSize(bmp.width, bmp.height),
+            dstSize = IntSize(size.width.roundToInt().coerceAtLeast(1), size.height.roundToInt().coerceAtLeast(1))
+        )
+    }
+}
+
+@Composable
 private fun StoryboardSpriteThumbnail(
     frame: StoryboardFrame,
     sheetBitmapCache: SnapshotStateMap<String, ImageBitmap>,
@@ -521,17 +621,7 @@ private fun StoryboardSpriteThumbnail(
 
     LaunchedEffect(frame.url) {
         if (sheetBitmapCache.containsKey(frame.url)) return@LaunchedEffect
-        val loader = context.imageLoader
-        val loaded = withContext(Dispatchers.IO) {
-            runCatching {
-                val request = ImageRequest.Builder(context)
-                    .data(frame.url)
-                    .allowHardware(false)
-                    .build()
-                val result = loader.execute(request) as? SuccessResult
-                (result?.drawable as? BitmapDrawable)?.bitmap?.asImageBitmap()
-            }.getOrNull()
-        }
+        val loaded = loadStoryboardSheetBitmap(context, frame.url)
         if (loaded != null) {
             if (sheetBitmapCache.size >= 16) {
                 sheetBitmapCache.keys.firstOrNull()?.let { oldest -> sheetBitmapCache.remove(oldest) }

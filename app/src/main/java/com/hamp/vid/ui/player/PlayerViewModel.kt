@@ -166,8 +166,6 @@ class PlayerViewModel(
         .map { it.toSet() }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptySet())
 
-    val gestureTutorialSeen: StateFlow<Boolean> = playbackPreferences.gestureTutorialSeen
-
     val playlists: StateFlow<List<PlaylistModel>> = libraryRepository.playlists
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
@@ -625,10 +623,6 @@ class PlayerViewModel(
             _uiState.update { it.copy(feedbackMessage = "Added to end of queue", feedbackError = null) }
         }
         return appended
-    }
-
-    fun markGestureTutorialSeen() {
-        playbackPreferences.setGestureTutorialSeen(true)
     }
 
     fun toggleSaveVideo(video: LiveVideo) {

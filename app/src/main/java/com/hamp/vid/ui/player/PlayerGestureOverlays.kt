@@ -607,20 +607,23 @@ internal fun BoxScope.PlayerVerticalGaugeOverlay(
             }
             val fontScale = LocalDensity.current.fontScale.coerceAtLeast(1f)
             val hudPillWidth = remember(fontScale) {
-                maxOf(52.dp, (36f * fontScale + 16f).dp)
+                maxOf(38.dp, (26f * fontScale + 12f).dp)
+            }
+            val displayLabel = remember(hud.label, fontScale) {
+                if (fontScale > 1.2f) hud.label.removeSuffix("%") else hud.label
             }
             Column(
                 modifier = Modifier
                     .width(hudPillWidth)
-                    .clip(RoundedCornerShape(20.dp))
+                    .clip(RoundedCornerShape(16.dp))
                     .background(Color.Black.copy(alpha = 0.78f))
-                    .border(1.dp, Color.White.copy(alpha = 0.2f), RoundedCornerShape(20.dp))
-                    .padding(horizontal = 6.dp, vertical = 10.dp),
+                    .border(1.dp, Color.White.copy(alpha = 0.2f), RoundedCornerShape(16.dp))
+                    .padding(horizontal = 4.dp, vertical = 8.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(6.dp)
+                verticalArrangement = Arrangement.spacedBy(5.dp)
             ) {
                 Text(
-                    text = hud.label,
+                    text = displayLabel,
                     color = Color.White,
                     style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
                     fontWeight = FontWeight.SemiBold,
@@ -629,9 +632,9 @@ internal fun BoxScope.PlayerVerticalGaugeOverlay(
                 )
                 Box(
                     modifier = Modifier
-                        .width(6.dp)
+                        .width(4.dp)
                         .height(barHeight)
-                        .clip(RoundedCornerShape(3.dp))
+                        .clip(RoundedCornerShape(2.dp))
                         .background(Color.White.copy(alpha = 0.25f)),
                     contentAlignment = Alignment.BottomCenter
                 ) {
@@ -639,7 +642,7 @@ internal fun BoxScope.PlayerVerticalGaugeOverlay(
                         modifier = Modifier
                             .fillMaxWidth()
                             .fillMaxHeight(animatedFraction.coerceAtLeast(0.03f))
-                            .clip(RoundedCornerShape(3.dp))
+                            .clip(RoundedCornerShape(2.dp))
                             .background(MaterialTheme.colorScheme.primary)
                     )
                 }
@@ -647,7 +650,7 @@ internal fun BoxScope.PlayerVerticalGaugeOverlay(
                     imageVector = icon,
                     contentDescription = null,
                     tint = Color.White,
-                    modifier = Modifier.size(18.dp)
+                    modifier = Modifier.size(16.dp)
                 )
             }
         }

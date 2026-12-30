@@ -5,6 +5,7 @@ import android.content.Intent
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -27,19 +28,19 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.PlaylistPlay
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.CheckCircle
-import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.Headphones
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
 import androidx.compose.material.icons.filled.ThumbDown
+import androidx.compose.material.icons.filled.ThumbUp
 import androidx.compose.material.icons.outlined.BookmarkBorder
 import androidx.compose.material.icons.outlined.CloudDownload
-import androidx.compose.material.icons.outlined.FavoriteBorder
 import androidx.compose.material.icons.outlined.Headphones
 import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.outlined.ThumbDown
+import androidx.compose.material.icons.outlined.ThumbUp
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -55,6 +56,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
@@ -77,13 +79,54 @@ import com.hamp.vid.ui.theme.HampVidSemantic
 internal fun VideoInfoBlock(
     state: PlayerUiState,
     isSubscribed: Boolean,
-    onToggleSubscribe: () -> Unit
+    onToggleSubscribe: () -> Unit,
+    onPullDownFullscreen: (() -> Unit)? = null
 ) {
+    val density = LocalDensity.current
+    val pullThresholdPx = remember(density) { with(density) { 48.dp.toPx() } }
+    val titleDragModifier = if (onPullDownFullscreen != null) {
+        Modifier.pointerInput(pullThresholdPx, onPullDownFullscreen) {
+            var draggedDownPx = 0f
+            var fired = false
+            detectVerticalDragGestures(
+                onDragStart = {
+                    draggedDownPx = 0f
+                    fired = false
+                },
+                onDragCancel = {
+                    draggedDownPx = 0f
+                    fired = false
+                },
+                onDragEnd = {
+                    draggedDownPx = 0f
+                    fired = false
+                },
+                onVerticalDrag = { change, dragAmount ->
+                    if (dragAmount > 0f && !fired) {
+                        draggedDownPx += dragAmount
+                        if (draggedDownPx >= pullThresholdPx) {
+                            fired = true
+                            change.consume()
+                            onPullDownFullscreen()
+                        }
+                    } else if (dragAmount < 0f && draggedDownPx > 0f) {
+                        draggedDownPx = (draggedDownPx + dragAmount).coerceAtLeast(0f)
+                    }
+                }
+            )
+        }
+    } else {
+        Modifier
+    }
     Column(modifier = Modifier.padding(14.dp)) {
         Text(
             text = state.title,
             style = MaterialTheme.typography.titleMedium,
-            color = MaterialTheme.colorScheme.onBackground
+            color = MaterialTheme.colorScheme.onBackground,
+            modifier = Modifier
+                .fillMaxWidth()
+                .then(titleDragModifier)
+                .testTag("player_video_title")
         )
         Spacer(modifier = Modifier.height(12.dp))
         Row(
@@ -166,7 +209,6 @@ internal fun VideoInfoBlock(
 private data class VideoActionSpec(
     val icon: androidx.compose.ui.graphics.vector.ImageVector,
     val label: String,
-    val shortLabel: String,
     val active: Boolean,
     val enabled: Boolean = true,
     val testTag: String,
@@ -190,17 +232,14 @@ internal fun VideoActionsRow(
     onToggleAudioOnly: () -> Unit = {}
 ) {
     val rawLikes = state.details?.likes?.takeIf { it.isNotBlank() && it != "0" }
-    val likeShortLabel = rawLikes ?: "Like"
-    val likeContentDescription = if (rawLikes != null) "$rawLikes likes" else "Like"
+    val likeContentDescription = if (rawLikes != null) "Like ($rawLikes)" else "Like"
     val showAudioAction = state.activeSource != null && !state.offlineOnly
-    val fontScale = LocalDensity.current.fontScale.coerceAtLeast(1f)
 
     val actions = buildList {
         add(
             VideoActionSpec(
-                icon = if (isLiked) Icons.Filled.Favorite else Icons.Outlined.FavoriteBorder,
+                icon = if (isLiked) Icons.Filled.ThumbUp else Icons.Outlined.ThumbUp,
                 label = likeContentDescription,
-                shortLabel = likeShortLabel,
                 active = isLiked,
                 testTag = "player_like_button",
                 onClick = onToggleLike
@@ -210,7 +249,6 @@ internal fun VideoActionsRow(
             VideoActionSpec(
                 icon = if (isDisliked) Icons.Filled.ThumbDown else Icons.Outlined.ThumbDown,
                 label = "Dislike",
-                shortLabel = "Dislike",
                 active = isDisliked,
                 testTag = "player_dislike_button",
                 onClick = onToggleDislike
@@ -220,7 +258,6 @@ internal fun VideoActionsRow(
             VideoActionSpec(
                 icon = Icons.Outlined.Share,
                 label = "Share",
-                shortLabel = "Share",
                 active = false,
                 testTag = "player_share_button",
                 onClick = {
@@ -236,7 +273,6 @@ internal fun VideoActionsRow(
             VideoActionSpec(
                 icon = if (isSaved) Icons.Filled.Bookmark else Icons.Outlined.BookmarkBorder,
                 label = if (isSaved) "Saved — manage playlists" else "Save to playlist",
-                shortLabel = if (isSaved) "Saved" else "Save",
                 active = isSaved,
                 testTag = "player_save_button",
                 onClick = onOpenPlaylistSheet,
@@ -247,14 +283,9 @@ internal fun VideoActionsRow(
             VideoActionSpec(
                 icon = if (isDownloaded) Icons.Filled.CheckCircle else Icons.Outlined.CloudDownload,
                 label = when {
-                    state.resolvingDownload -> "Resolving…"
+                    state.resolvingDownload -> "Resolving download…"
                     isDownloaded -> "Downloaded"
                     else -> "Download"
-                },
-                shortLabel = when {
-                    state.resolvingDownload -> "…"
-                    isDownloaded -> "Offline"
-                    else -> "DL"
                 },
                 active = isDownloaded,
                 enabled = !state.resolvingDownload,
@@ -266,8 +297,7 @@ internal fun VideoActionsRow(
             add(
                 VideoActionSpec(
                     icon = if (state.audioOnlyMode) Icons.Filled.Headphones else Icons.Outlined.Headphones,
-                    label = if (state.audioOnlyMode) "Audio on" else "Play as audio",
-                    shortLabel = if (state.audioOnlyMode) "On" else "Audio",
+                    label = if (state.audioOnlyMode) "Switch to video" else "Play as audio",
                     active = state.audioOnlyMode,
                     testTag = "player_audio_only_button",
                     onClick = onToggleAudioOnly
@@ -280,10 +310,9 @@ internal fun VideoActionsRow(
         BoxWithConstraints(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 6.dp, vertical = 4.dp)
+                .padding(horizontal = 6.dp, vertical = 2.dp)
         ) {
-            val minItemWidthDp = 48f * fontScale
-            val fitsSingleRow = maxWidth >= (actions.size * minItemWidthDp).dp
+            val fitsSingleRow = maxWidth >= (actions.size * 48).dp
             if (fitsSingleRow) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -293,7 +322,6 @@ internal fun VideoActionsRow(
                         PlayerActionButton(
                             icon = action.icon,
                             label = action.label,
-                            shortLabel = action.shortLabel,
                             active = action.active,
                             enabled = action.enabled,
                             onClick = action.onClick,
@@ -317,7 +345,6 @@ internal fun VideoActionsRow(
                                 PlayerActionButton(
                                     icon = action.icon,
                                     label = action.label,
-                                    shortLabel = action.shortLabel,
                                     active = action.active,
                                     enabled = action.enabled,
                                     onClick = action.onClick,

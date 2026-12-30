@@ -209,9 +209,9 @@ internal fun PlayerModalSheets(
                     .fillMaxWidth()
                     .navigationBarsPadding()
                     .verticalScroll(rememberScrollState())
-                    .padding(horizontal = 18.dp, vertical = 6.dp)
-                    .padding(bottom = 20.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
+                    .padding(horizontal = 16.dp, vertical = 4.dp)
+                    .padding(bottom = 14.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 SheetHeader("Playback Speed", onDismissSpeedSheet)
 
@@ -375,9 +375,9 @@ internal fun PlayerModalSheets(
                 modifier = Modifier
                     .fillMaxWidth()
                     .navigationBarsPadding()
-                    .padding(horizontal = 18.dp, vertical = 6.dp)
-                    .padding(bottom = 20.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
+                    .padding(horizontal = 16.dp, vertical = 4.dp)
+                    .padding(bottom = 14.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 SheetHeader("Chapters", onDismissChaptersSheet)
                 if (chapters.isEmpty()) {
@@ -385,14 +385,14 @@ internal fun PlayerModalSheets(
                         text = "No chapters available for this video.",
                         style = MaterialTheme.typography.bodyMedium,
                         color = HampVidSemantic.colors.foregroundMuted,
-                        modifier = Modifier.padding(vertical = 12.dp)
+                        modifier = Modifier.padding(vertical = 10.dp)
                     )
                 } else {
                     LazyColumn(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .heightIn(max = 380.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                            .weight(1f, fill = false),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
                         items(chapters, key = { "sheet_chap_${it.startMs}_${it.title}" }) { chapter ->
                             val isActive = activeChapter == chapter
@@ -454,9 +454,9 @@ internal fun PlayerModalSheets(
                     .fillMaxWidth()
                     .navigationBarsPadding()
                     .verticalScroll(rememberScrollState())
-                    .padding(horizontal = 18.dp, vertical = 8.dp)
-                    .padding(bottom = 24.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
+                    .padding(horizontal = 16.dp, vertical = 4.dp)
+                    .padding(bottom = 14.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 SheetHeader("Captions", onDismissCaptionsSheet)
                 if (state.captionLoading) {
@@ -571,16 +571,16 @@ internal fun PlayerModalSheets(
                 modifier = Modifier
                     .fillMaxWidth()
                     .navigationBarsPadding()
-                    .padding(horizontal = 18.dp, vertical = 8.dp)
-                    .padding(bottom = 16.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
+                    .padding(horizontal = 16.dp, vertical = 4.dp)
+                    .padding(bottom = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 SheetHeader("Stream Quality", onDismissQualitySheet)
                 LazyColumn(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .heightIn(max = 380.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                        .weight(1f, fill = false),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                     items(state.qualityOptions, key = { it.id }) { option ->
                         val active = state.activeSource
@@ -861,9 +861,9 @@ internal fun PlayerModalSheets(
                 modifier = Modifier
                     .fillMaxWidth()
                     .navigationBarsPadding()
-                    .padding(horizontal = 18.dp, vertical = 8.dp)
-                    .padding(bottom = 20.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
+                    .padding(horizontal = 16.dp, vertical = 4.dp)
+                    .padding(bottom = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 SheetHeader(
                     title = state.playlistName?.takeIf { it.isNotBlank() } ?: "Playback Queue",
@@ -948,8 +948,10 @@ internal fun PlayerModalSheets(
                 }
                 LazyColumn(
                     state = queueListState,
-                    modifier = Modifier.heightIn(max = 360.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f, fill = false),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     itemsIndexed(
                         state.queue,
@@ -1198,7 +1200,6 @@ internal fun PlayerActionButton(
     label: String,
     active: Boolean,
     enabled: Boolean = true,
-    shortLabel: String = label,
     modifier: Modifier = Modifier,
     onClick: () -> Unit,
     onLongClick: (() -> Unit)? = null,
@@ -1215,10 +1216,10 @@ internal fun PlayerActionButton(
     } else {
         MaterialTheme.colorScheme.outlineVariant
     }
-    Column(
+    Box(
         modifier = modifier
             .minimumInteractiveComponentSize()
-            .heightIn(min = 52.dp)
+            .heightIn(min = 48.dp)
             .clip(RoundedCornerShape(12.dp))
             .then(
                 if (onLongClick != null) {
@@ -1234,12 +1235,11 @@ internal fun PlayerActionButton(
             )
             .padding(horizontal = 2.dp, vertical = 4.dp)
             .testTag(testTag),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(3.dp, Alignment.CenterVertically)
+        contentAlignment = Alignment.Center
     ) {
         Box(
             modifier = Modifier
-                .size(34.dp)
+                .size(38.dp)
                 .clip(CircleShape)
                 .background(bgColor)
                 .border(0.75.dp, borderColor, CircleShape),
@@ -1249,18 +1249,9 @@ internal fun PlayerActionButton(
                 imageVector = icon,
                 contentDescription = label,
                 tint = tint,
-                modifier = Modifier.size(18.dp)
+                modifier = Modifier.size(20.dp)
             )
         }
-        Text(
-            text = shortLabel,
-            style = MaterialTheme.typography.labelSmall,
-            color = if (active) MaterialTheme.colorScheme.primary else HampVidSemantic.colors.foregroundMuted,
-            fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
-            maxLines = 1,
-            softWrap = false,
-            overflow = TextOverflow.Ellipsis
-        )
     }
 }
 

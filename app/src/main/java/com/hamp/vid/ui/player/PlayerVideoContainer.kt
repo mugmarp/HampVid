@@ -127,12 +127,11 @@ internal data class VideoContainerProps(
     val onSyncVolumeStart: () -> Unit,
     val onAdjustVolume: (Float) -> Unit,
     val showFullscreenSuggestions: Boolean = false,
-    val showGestureTutorial: Boolean = false,
     val onOpenFullscreenSuggestions: () -> Unit = {},
     val onDismissFullscreenSuggestions: () -> Unit = {},
     val onSelectSuggestionVideo: (com.hamp.vid.domain.LiveVideo) -> Unit = {},
     val onOpenSuggestionOptions: (com.hamp.vid.domain.LiveVideo) -> Unit = {},
-    val onFinishGestureTutorial: () -> Unit = {}
+    val onOpenSettings: () -> Unit = {}
 )
 
 @OptIn(UnstableApi::class)

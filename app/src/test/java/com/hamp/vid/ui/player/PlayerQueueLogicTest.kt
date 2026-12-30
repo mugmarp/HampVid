@@ -464,7 +464,7 @@ class PlayerQueueLogicTest {
             .allowMainThreadQueries()
             .build()
         try {
-            val prefs = InMemoryPlaybackPreferences(initialGestureTutorialSeen = false)
+            val prefs = InMemoryPlaybackPreferences()
             val (vm, _) = createHarness(db, videoId = "q_cur", prefs = prefs)
 
             // Ignoring currently playing video
@@ -492,13 +492,6 @@ class PlayerQueueLogicTest {
             assertTrue(vm.playLastInQueue(sampleRelated("q_cur", "Current")))
             assertEquals(listOf("q_last", "q_next", "q_cur"), vm.uiState.value.queue.map { it.videoId })
             assertEquals(1, vm.uiState.value.queueIndex)
-
-            // Gesture guide preference flips to seen and resets cleanly
-            assertFalse(vm.gestureTutorialSeen.value)
-            vm.markGestureTutorialSeen()
-            assertTrue(vm.gestureTutorialSeen.value)
-            prefs.setGestureTutorialSeen(false)
-            assertFalse(vm.gestureTutorialSeen.value)
         } finally {
             db.close()
         }

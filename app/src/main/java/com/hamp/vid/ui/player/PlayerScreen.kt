@@ -125,7 +125,6 @@ fun PlayerScreen(
     val isDisliked by viewModel.isDisliked.collectAsStateWithLifecycle()
     val isSaved by viewModel.isSaved.collectAsStateWithLifecycle()
     val savedVideoIds by viewModel.savedVideoIds.collectAsStateWithLifecycle()
-    val gestureTutorialSeen by viewModel.gestureTutorialSeen.collectAsStateWithLifecycle()
     val playlists by viewModel.playlists.collectAsStateWithLifecycle()
     val subscriptions by viewModel.subscriptions.collectAsStateWithLifecycle()
     val downloads by viewModel.downloads.collectAsStateWithLifecycle()
@@ -235,6 +234,7 @@ fun PlayerScreen(
     var descriptionExpanded by remember { mutableStateOf(false) }
 
     var showDownloadSheet by rememberSaveable { mutableStateOf(false) }
+    var showPlayerSettingsSheet by remember { mutableStateOf(false) }
     var showSpeedSheet by remember { mutableStateOf(false) }
     var showCaptionsSheet by remember { mutableStateOf(false) }
     var showAudioTracksSheet by remember { mutableStateOf(false) }
@@ -322,6 +322,7 @@ fun PlayerScreen(
                 horizontalScrubAccumFloatMs = 0f
                 seekBurst = null
                 descriptionExpanded = false
+                showPlayerSettingsSheet = false
                 showQualitySheet = false
                 showCaptionsSheet = false
                 showAudioTracksSheet = false
@@ -433,6 +434,7 @@ fun PlayerScreen(
     }
 
     val anyModalOpen = showDownloadSheet ||
+        showPlayerSettingsSheet ||
         showSpeedSheet ||
         showCaptionsSheet ||
         showAudioTracksSheet ||
@@ -450,24 +452,15 @@ fun PlayerScreen(
     val isSeekable = exoPlayer != null && (!isLiveStream || runtime.durationMs > 0L)
 
     val hasVideoTrack = runtime.hasVideoTrack && !isLikelyAudioOnlyUri(state.localUri) && !state.audioOnlyMode
-    val gestureGuideActive = !gestureTutorialSeen &&
-        hasVideoTrack &&
-        !isInPipMode &&
-        !anyModalOpen &&
-        !isControlsLocked
 
     BackHandler(
-        enabled = (isControlsLocked || gestureGuideActive || showFullscreenSuggestions || (state.isFullscreen && !state.autoFullscreenEnabled)) && !isInPipMode
+        enabled = (isControlsLocked || showFullscreenSuggestions || (state.isFullscreen && !state.autoFullscreenEnabled)) && !isInPipMode
     ) {
         when {
             isControlsLocked -> {
                 isControlsLocked = false
                 showControls = true
                 controlsInteractionToken++
-            }
-            gestureGuideActive -> {
-                controlsInteractionToken++
-                viewModel.markGestureTutorialSeen()
             }
             showFullscreenSuggestions -> {
                 showFullscreenSuggestions = false
@@ -777,7 +770,6 @@ fun PlayerScreen(
             !isScrubbing &&
             !isHorizontalGestureScrubbing &&
             !anyModalOpen &&
-            !gestureGuideActive &&
             !isInPipMode
         ) {
             delay(state.controlsTimeoutSeconds.coerceAtLeast(3) * 1000L)
@@ -1210,7 +1202,6 @@ fun PlayerScreen(
             )
         },
         showFullscreenSuggestions = showFullscreenSuggestions,
-        showGestureTutorial = gestureGuideActive,
         onOpenFullscreenSuggestions = {
             controlsInteractionToken++
             showFullscreenSuggestions = true
@@ -1227,9 +1218,13 @@ fun PlayerScreen(
         onOpenSuggestionOptions = { rel ->
             optionsVideo = rel
         },
-        onFinishGestureTutorial = {
+        onOpenSettings = {
             controlsInteractionToken++
-            viewModel.markGestureTutorialSeen()
+            if (isHoldSpeedActive) {
+                isHoldSpeedActive = false
+                exoPlayer?.setPlaybackSpeed(speedBeforeHold)
+            }
+            showPlayerSettingsSheet = true
         }
     )
 
@@ -1316,7 +1311,15 @@ fun PlayerScreen(
                                 VideoInfoBlock(
                                     state = state,
                                     isSubscribed = isSubscribed,
-                                    onToggleSubscribe = subscribeClick
+                                    onToggleSubscribe = subscribeClick,
+                                    onPullDownFullscreen = if (!isControlsLocked && !state.autoFullscreenEnabled) {
+                                        {
+                                            controlsInteractionToken++
+                                            viewModel.setFullscreen(true)
+                                        }
+                                    } else {
+                                        null
+                                    }
                                 )
                                 VideoActionsRow(
                                     state = state,
@@ -1489,7 +1492,15 @@ fun PlayerScreen(
                                     VideoInfoBlock(
                                         state = state,
                                         isSubscribed = isSubscribed,
-                                        onToggleSubscribe = subscribeClick
+                                        onToggleSubscribe = subscribeClick,
+                                        onPullDownFullscreen = if (!isControlsLocked && !state.autoFullscreenEnabled) {
+                                            {
+                                                controlsInteractionToken++
+                                                viewModel.setFullscreen(true)
+                                            }
+                                        } else {
+                                            null
+                                        }
                                     )
                                 }
                                 item(key = "actions_row") {
@@ -1674,15 +1685,67 @@ fun PlayerScreen(
         )
     }
 
-    GestureTutorialOverlay(
-        visible = gestureGuideActive,
-        seekIntervalSeconds = state.seekIntervalSeconds,
-        holdSpeedLabel = com.hamp.vid.data.PlaybackPreferences.formatHoldSpeedLabel(state.holdSpeed),
-        onFinish = {
-            controlsInteractionToken++
-            viewModel.markGestureTutorialSeen()
-        }
-    )
+    if (showPlayerSettingsSheet) {
+        PlayerSettingsSheet(
+            state = state,
+            showNativeVideo = exoPlayer != null && activeSource != null && state.playbackError == null,
+            onDismiss = { showPlayerSettingsSheet = false },
+            onSelectQualityOption = { option ->
+                controlsInteractionToken++
+                val chosen = state.allCandidates.getOrNull(option.candidateIndex)
+                val isAdaptiveStay = (activeSource?.contentType == ContentType.DASH ||
+                    activeSource?.contentType == ContentType.HLS) &&
+                    option.candidateIndex == state.candidateIndex
+                val needsReload = !isAdaptiveStay ||
+                    (!state.offlineOnly && chosen != null && !MediaSelection.isFreshRemoteSource(chosen))
+                if (needsReload) {
+                    val pos = if (exoPlayer?.playbackState == Player.STATE_ENDED) {
+                        0L
+                    } else {
+                        exoPlayer?.currentPosition ?: -1L
+                    }
+                    if (pos >= 0L) {
+                        HampVidPlaybackHost.requestRestoreAt(pos)
+                    }
+                }
+                viewModel.selectQualityOption(option)
+                triggerToast(Icons.Filled.Videocam, option.label)
+            },
+            onSelectSpeed = { selectedSpeed ->
+                controlsInteractionToken++
+                viewModel.setPlaybackSpeed(selectedSpeed)
+                exoPlayer?.setPlaybackSpeed(selectedSpeed)
+                triggerToast(Icons.Filled.FastForward, "${selectedSpeed}× Speed")
+            },
+            onSelectCaptionTrack = { trackId ->
+                controlsInteractionToken++
+                viewModel.selectCaptionTrack(trackId)
+            },
+            onRetryCaptions = { viewModel.retryCaptions() },
+            onRefreshCaptionTracks = { viewModel.refreshCaptionTracks() },
+            onSelectAudioTrack = { trackId ->
+                controlsInteractionToken++
+                val pos = if (exoPlayer?.playbackState == Player.STATE_ENDED) {
+                    0L
+                } else {
+                    exoPlayer?.currentPosition ?: -1L
+                }
+                if (pos >= 0L) {
+                    HampVidPlaybackHost.requestRestoreAt(pos)
+                }
+                viewModel.selectAudioTrack(trackId)
+            },
+            onToggleLock = {
+                isControlsLocked = true
+                showControls = false
+                if (isHoldSpeedActive) {
+                    isHoldSpeedActive = false
+                    exoPlayer?.setPlaybackSpeed(speedBeforeHold)
+                }
+                triggerToast(Icons.Outlined.Lock, "Screen locked")
+            }
+        )
+    }
 }
 
 private tailrec fun Context.findActivity(): Activity? = when (this) {
