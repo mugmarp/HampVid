@@ -464,7 +464,7 @@ internal fun BoxScope.PlayerControlsLayer(
                     }
                 }
 
-                if (!state.offlineOnly && showNativeVideo) {
+                if (showNativeVideo && (!state.offlineOnly || state.captionTracks.isNotEmpty())) {
                     PlayerControlPill(
                         onClick = props.onOpenCaptions,
                         testTag = "player_captions_button"

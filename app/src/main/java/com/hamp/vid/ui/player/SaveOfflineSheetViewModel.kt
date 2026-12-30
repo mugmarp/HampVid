@@ -114,7 +114,8 @@ internal fun cacheOfflineExtrasForDownload(
     existingStateCommentCount: Long? = null,
     existingStateDisabled: Boolean = false,
     extraCaptionTracks: List<CaptionTrack> = emptyList(),
-    clockMs: () -> Long = System::currentTimeMillis
+    clockMs: () -> Long = System::currentTimeMillis,
+    onCaptionsWarning: ((String) -> Unit)? = null
 ) {
     val availableCaptionTracks = (extraCaptionTracks + details.captionTracks).distinctBy { it.id }
     downloadRepository.launchBackgroundTask {
@@ -152,6 +153,14 @@ internal fun cacheOfflineExtrasForDownload(
             if (!cues.isNullOrEmpty()) {
                 cuesMap[track.id] = cues
             }
+        }
+        if (spec.includeCaptions && tracksToFetch.isNotEmpty() && cuesMap.size < tracksToFetch.size) {
+            val warning = if (cuesMap.isEmpty()) {
+                "Video queued, but captions could not be cached offline."
+            } else {
+                "Video queued (${cuesMap.size}/${tracksToFetch.size} caption tracks cached)."
+            }
+            onCaptionsWarning?.invoke(warning)
         }
 
         val merged = DownloadComposerLogic.mergeOfflineExtras(
@@ -481,7 +490,10 @@ internal class SaveOfflineSheetViewModel(
                         existingStateComments = if (reuseComments) preloadedComments else emptyList(),
                         existingStateCommentCount = if (reuseComments) preloadedCommentCount else null,
                         existingStateDisabled = if (reuseComments) preloadedCommentsDisabled else false,
-                        extraCaptionTracks = snapshot.captionTracks
+                        extraCaptionTracks = snapshot.captionTracks,
+                        onCaptionsWarning = { warning ->
+                            _feedbackEvent.value = DownloadFeedbackEvent(message = warning)
+                        }
                     )
                     _feedbackEvent.value = DownloadFeedbackEvent(
                         message = "Download queued: ${resolvedDetails.title.ifBlank { targetId }}",

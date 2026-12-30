@@ -41,7 +41,8 @@ class LibraryRepository(
         progress: Float,
         lastWatchedAtMs: Long
     ) -> Result<Unit>)? = null,
-    private val clockMs: () -> Long = { System.currentTimeMillis() }
+    private val clockMs: () -> Long = { System.currentTimeMillis() },
+    private val canQueueOfflineCloudHistory: () -> Boolean = isCloudSyncActive
 ) {
     private val cloudHistoryFlushMutex = Mutex()
     private val cloudHistoryNextRetryAtMs = ConcurrentHashMap<String, Long>()
@@ -385,10 +386,12 @@ class LibraryRepository(
         dao.upsertHistory(HistoryEntity(videoId, meta.title, meta.channel, meta.thumbnail, safeProgress, now))
         dao.pruneHistory()
         dao.pruneVideoCatalog()
-        if (hasCloudHistoryWriter() && isCloudSyncActive()) {
+        val syncActiveNow = isCloudSyncActive()
+        val offlineNow = isOffline()
+        if (hasCloudHistoryWriter() && (syncActiveNow || (offlineNow && canQueueOfflineCloudHistory()))) {
             val uid = activeCloudUid()?.takeIf { it.isNotBlank() } ?: return
             val key = CloudHistoryQueueLogic.mutationKey(uid, videoId)
-            if (isOffline()) {
+            if (offlineNow || !syncActiveNow) {
                 val existingPending = dao.getPendingMutationByKey(key)
                 val attempts = if (existingPending?.secondaryId == uid) existingPending.attempts else 0
                 dao.upsertPendingMutation(

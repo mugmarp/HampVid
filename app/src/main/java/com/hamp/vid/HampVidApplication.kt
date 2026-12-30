@@ -106,7 +106,11 @@ class HampVidApplication : Application(), ImageLoaderFactory {
             },
             activeCloudUid = { googleAuthManager.currentFirebaseUid() },
             isOffline = { networkMonitor.isOffline.value },
-            backgroundScope = applicationScope
+            backgroundScope = applicationScope,
+            canQueueOfflineCloudHistory = {
+                googleAuthManager.cloudSessionActive.value &&
+                    !googleAuthManager.currentFirebaseUid().isNullOrBlank()
+            }
         )
     }
     val downloadRepository: DownloadRepository by lazy {

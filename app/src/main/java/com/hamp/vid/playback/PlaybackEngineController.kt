@@ -277,6 +277,15 @@ internal object PlaybackEngineController {
         memory: TrackSelectorMemory
     ): TrackSelectorUpdateResult {
         val activeSource = state.activeSource
+        if (activeSource?.contentType == ContentType.AUDIO) {
+            return TrackSelectorUpdateResult(
+                memory = memory.copy(
+                    hasAppliedOnce = true,
+                    lastNonce = state.playbackSessionNonce,
+                    lastAudioOnly = true
+                )
+            )
+        }
         val isAdaptive = activeSource?.contentType == ContentType.DASH || activeSource?.contentType == ContentType.HLS
         val hasSeparateAudioTrack = isAdaptive || !activeSource?.audioUri.isNullOrBlank()
         val audioOnly = state.audioOnlyMode
@@ -409,7 +418,7 @@ internal object PlaybackEngineController {
                 val switchingDownward = qualitySelectionChanged &&
                     targetHeight != null &&
                     (prevManualHeight == null || targetHeight < prevManualHeight)
-                if (switchingDownward || (audioOnlyTurnedOn && bufferedAheadMs > 4_000L) || bufferedAheadMs > 8_000L) {
+                if (switchingDownward || (audioOnlyTurnedOn && bufferedAheadMs > 4_000L) || bufferedAheadMs > 12_000L) {
                     flushSeekPos = curPos
                 }
             }

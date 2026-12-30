@@ -30,9 +30,12 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -86,6 +89,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -159,7 +163,13 @@ fun LibraryScreen(
     val context = LocalContext.current
     val snackbarHostState = remember { SnackbarHostState() }
     val pullToRefreshState = rememberPullToRefreshState()
-    val listState = rememberLazyListState()
+    val playlistDetailListState = rememberLazyListState()
+    val tabRowState = rememberLazyListState()
+    val tabListStates = remember { LibraryTab.entries.associateWith { LazyListState() } }
+    val pagerState = rememberPagerState(
+        initialPage = state.activeTab.ordinal,
+        pageCount = { LibraryTab.entries.size }
+    )
 
     var playlistToDelete by remember { mutableStateOf<PlaylistModel?>(null) }
     var downloadToDeleteId by rememberSaveable { mutableStateOf<Int?>(null) }
@@ -251,20 +261,34 @@ fun LibraryScreen(
         viewModel.selectPlaylist(null)
     }
 
-    var lastScrollKey by rememberSaveable { mutableStateOf("${state.activeTab.key}:${selectedPlaylist?.id.orEmpty()}") }
-    LaunchedEffect(state.activeTab, selectedPlaylist?.id) {
-        val currentKey = "${state.activeTab.key}:${selectedPlaylist?.id.orEmpty()}"
-        if (currentKey != lastScrollKey) {
-            lastScrollKey = currentKey
-            listState.scrollToItem(0)
+    val currentActiveTab by androidx.compose.runtime.rememberUpdatedState(state.activeTab)
+    LaunchedEffect(pagerState) {
+        snapshotFlow { pagerState.settledPage }.collect { page ->
+            val targetTab = LibraryTab.entries.getOrNull(page) ?: return@collect
+            if (targetTab != currentActiveTab) {
+                viewModel.selectTab(targetTab)
+            }
+        }
+    }
+    LaunchedEffect(state.activeTab) {
+        val targetPage = state.activeTab.ordinal
+        if (pagerState.currentPage != targetPage) {
+            pagerState.animateScrollToPage(targetPage)
+        }
+        tabRowState.animateScrollToItem(targetPage)
+    }
+    LaunchedEffect(selectedPlaylist?.id) {
+        if (selectedPlaylist != null) {
+            playlistDetailListState.scrollToItem(0)
         }
     }
     LaunchedEffect(reselectToken) {
         if (reselectToken > 0L) {
+            val activeListState = tabListStates[state.activeTab]
             if (selectedPlaylist != null) {
                 viewModel.selectPlaylist(null)
-            } else if (listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 0) {
-                listState.animateScrollToItem(0)
+            } else if (activeListState != null && (activeListState.firstVisibleItemIndex > 0 || activeListState.firstVisibleItemScrollOffset > 0)) {
+                activeListState.animateScrollToItem(0)
             } else if (authState.hasYouTubeScope && state.activeTab == LibraryTab.PLAYLISTS) {
                 viewModel.syncYouTubeLibrary()
             } else if (state.activeTab == LibraryTab.OFFLINE) {
@@ -499,6 +523,7 @@ fun LibraryScreen(
 
             if (selectedPlaylist == null) {
                 LazyRow(
+                    state = tabRowState,
                     contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
                     horizontalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
@@ -551,14 +576,14 @@ fun LibraryScreen(
                     contentAlignment = Alignment.TopCenter
                 ) {
                     val isTwoColumn = maxWidth >= 840.dp
+                    if (activePlaylist != null) {
                     LazyColumn(
-                        state = listState,
+                        state = playlistDetailListState,
                         modifier = Modifier
                             .fillMaxSize()
                             .widthIn(max = if (isTwoColumn) 1040.dp else 720.dp),
                         contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp)
                     ) {
-                    if (activePlaylist != null) {
                         if (!activePlaylist.isSyncedWithYouTube && authState.hasYouTubeScope) {
                             item(key = "playlist_upload_banner") {
                                 Row(
@@ -708,8 +733,24 @@ fun LibraryScreen(
                                 }
                             }
                         }
+                    }
                     } else {
-                        when (state.activeTab) {
+                        HorizontalPager(
+                            state = pagerState,
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .testTag("library_tab_pager")
+                        ) { pageIndex ->
+                            val pageTab = LibraryTab.entries[pageIndex]
+                            val pageListState = tabListStates.getValue(pageTab)
+                            LazyColumn(
+                                state = pageListState,
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .widthIn(max = if (isTwoColumn) 1040.dp else 720.dp),
+                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp)
+                            ) {
+                            when (pageTab) {
                             LibraryTab.OFFLINE -> {
                                 if (downloads.isEmpty()) {
                                     item(key = "offline_empty") {
@@ -1086,7 +1127,7 @@ fun LibraryScreen(
                             }
 
                             LibraryTab.SAVED, LibraryTab.LIKED -> {
-                                val isLikedTab = state.activeTab == LibraryTab.LIKED
+                                val isLikedTab = pageTab == LibraryTab.LIKED
                                 val rawIds = if (isLikedTab) likedIds else savedIds
                                 val (savedShortIds, regularIds) = if (isLikedTab) {
                                     emptyList<String>() to rawIds
@@ -1171,10 +1212,11 @@ fun LibraryScreen(
                                     }
                                 }
                             }
+                            }
+                            }
                         }
                     }
                 }
-            }
             }
 
             if (pullRefreshEnabled) {

@@ -281,19 +281,24 @@ internal class PlayerTrackAndRecoveryController(
         val active = state.activeSource
         val stayOnAdaptiveContainer = (active?.contentType == ContentType.DASH || active?.contentType == ContentType.HLS) &&
             option.candidateIndex == state.candidateIndex
+        val nextActiveSource = state.allCandidates.getOrNull(option.candidateIndex)
+        val isNextAdaptive = nextActiveSource?.contentType == ContentType.DASH || nextActiveSource?.contentType == ContentType.HLS
         if (!option.isAuto) {
-            val nextActiveSource = state.allCandidates.getOrNull(option.candidateIndex)
-            val isNextAdaptive = nextActiveSource?.contentType == ContentType.DASH || nextActiveSource?.contentType == ContentType.HLS
             manualCandidatePinActive = !stayOnAdaptiveContainer && !isNextAdaptive
         }
         uiState.update { cur ->
             val nextCandidates = cur.allCandidates
             val nextActive = nextCandidates.getOrNull(option.candidateIndex)
-            val nextCeiling = if (option.isAuto) initialAutoCeiling() else null
+            val nextCeiling = if (option.isAuto) effectiveAutoCeiling() else null
             val nextAvailableHeights = if (stayOnAdaptiveContainer) cur.availableAdaptiveHeights else emptyList()
+            val preservedManualHeight = when {
+                option.isAuto -> null
+                stayOnAdaptiveContainer || isNextAdaptive -> option.targetHeight
+                else -> null
+            }
             cur.copy(
                 candidateIndex = option.candidateIndex,
-                selectedQualityHeight = if (stayOnAdaptiveContainer) option.targetHeight else null,
+                selectedQualityHeight = preservedManualHeight,
                 autoMaxHeightCeiling = nextCeiling,
                 maxAudioBitrateBps = networkProfile.maxAudioBitrateBps,
                 availableAdaptiveHeights = nextAvailableHeights,
@@ -517,15 +522,20 @@ internal class PlayerTrackAndRecoveryController(
 
         val manualHeight = state.selectedQualityHeight ?: if (manualCandidatePinActive) active.height else null
         val isManualLocked = state.selectedQualityHeight != null || manualCandidatePinActive
-        if (isManualLocked && manualQualityLockStallCount == 0) {
-            manualQualityLockStallCount = 1
-            lastStallStepAtMs = now
-            val qualityText = manualHeight?.let { "${it}p" } ?: active.qualityLabel.ifBlank { "Selected quality" }
-            uiState.update { cur ->
-                cur.copy(
-                    feedbackMessage = "$qualityText is buffering slowly — tap Quality to switch to Auto",
-                    feedbackError = null
-                )
+        if (isManualLocked) {
+            if (manualQualityLockStallCount == 0 ||
+                lastStallStepAtMs == Long.MIN_VALUE ||
+                now - lastStallStepAtMs >= AUTO_STEP_COOLDOWN_MS
+            ) {
+                manualQualityLockStallCount++
+                lastStallStepAtMs = now
+                val qualityText = manualHeight?.let { "${it}p" } ?: active.qualityLabel.ifBlank { "Selected quality" }
+                uiState.update { cur ->
+                    cur.copy(
+                        feedbackMessage = "$qualityText is buffering slowly — tap Quality to switch to Auto",
+                        feedbackError = null
+                    )
+                }
             }
             return false
         }

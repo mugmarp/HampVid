@@ -350,18 +350,21 @@ class CaptionsAndPlaybackLogicTest {
             assertEquals(192_000L, vm.uiState.value.maxAudioBitrateBps)
             assertEquals(720, vm.uiState.value.autoMaxHeightCeiling)
 
-            // Manual lock at 720p survives the first stall warning, then steps down only on repeated stall after cooldown
+            // Manual lock at 720p stays pinned across repeated stalls (never silently overridden to Auto)
             vm.onActiveVideoTrackChanged(720)
             val opt720 = vm.uiState.value.qualityOptions.first { it.targetHeight == 720 }
             vm.selectQualityOption(opt720)
             assertFalse(vm.onPlaybackStalled())
             assertEquals(720, vm.uiState.value.selectedQualityHeight)
             nowMs += 13_000L
+            assertFalse(vm.onPlaybackStalled())
+            assertEquals(720, vm.uiState.value.selectedQualityHeight)
+
+            // Explicitly returning to Auto allows stall step-down and fallback to progressive 360p
+            val autoAgain = vm.uiState.value.qualityOptions.first { it.isAuto }
+            vm.selectQualityOption(autoAgain)
             assertTrue(vm.onPlaybackStalled())
             assertEquals(360, vm.uiState.value.autoMaxHeightCeiling)
-            assertEquals(null, vm.uiState.value.selectedQualityHeight)
-
-            // After cooldown, stalling at lowest DASH track falls back to progressive 360p
             nowMs += 13_000L
             assertTrue(vm.onPlaybackStalled())
             assertEquals(com.hamp.vid.domain.ContentType.PROGRESSIVE, vm.uiState.value.activeSource?.contentType)

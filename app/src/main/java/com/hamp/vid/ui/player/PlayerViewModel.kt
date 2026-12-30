@@ -16,6 +16,7 @@ import com.hamp.vid.data.db.LocalVideoMetadata
 import com.hamp.vid.data.db.PlaylistModel
 import com.hamp.vid.data.download.DownloadRepository
 import com.hamp.vid.data.download.OfflineDownloadItem
+import com.hamp.vid.domain.ContentType
 import com.hamp.vid.domain.DownloadFormat
 import com.hamp.vid.domain.DownloadRequestSpec
 import com.hamp.vid.domain.LiveState
@@ -711,12 +712,46 @@ class PlayerViewModel(
         var next = false
         _uiState.update { cur ->
             next = !cur.audioOnlyMode
+            if (!next) {
+                return@update cur.copy(
+                    audioOnlyMode = false,
+                    audioOnlyOverrideSource = null,
+                    feedbackMessage = "Switched back to video",
+                    feedbackError = null
+                )
+            }
+            val currentSrc = cur.allCandidates.getOrNull(cur.candidateIndex)
+            val currentAlreadySavesData = currentSrc != null && (
+                currentSrc.contentType == ContentType.DASH ||
+                    currentSrc.contentType == ContentType.HLS ||
+                    currentSrc.contentType == ContentType.AUDIO ||
+                    !currentSrc.audioUri.isNullOrBlank()
+                )
+            val audioOverride = if (!cur.offlineOnly && !currentAlreadySavesData) {
+                val freshAudio = cur.details?.nativePlaybackCandidates.orEmpty().filter {
+                    it.contentType == ContentType.AUDIO && MediaSelection.isFreshRemoteSource(it)
+                }
+                val matchingTrack = cur.selectedAudioTrackId?.let { targetKey ->
+                    freshAudio.filter { cand ->
+                        com.hamp.vid.domain.AudioTrackSupport.trackKey(cand) == targetKey
+                    }.ifEmpty { freshAudio }
+                } ?: freshAudio
+                val maxBps = cur.maxAudioBitrateBps
+                matchingTrack
+                    .filter { (it.bitrate ?: Long.MAX_VALUE) <= maxBps }
+                    .maxByOrNull { it.bitrate ?: 0L }
+                    ?: matchingTrack.minByOrNull { it.bitrate ?: Long.MAX_VALUE }
+            } else {
+                null
+            }
+            val savesData = currentAlreadySavesData || audioOverride != null
             cur.copy(
-                audioOnlyMode = next,
-                feedbackMessage = when {
-                    !next -> "Switched back to video"
-                    cur.audioOnlySavesData -> "Audio only · video data paused"
-                    else -> "Audio only · same data for this format"
+                audioOnlyMode = true,
+                audioOnlyOverrideSource = audioOverride,
+                feedbackMessage = if (savesData) {
+                    "Audio only · video data paused"
+                } else {
+                    "Audio only · same data for this format"
                 },
                 feedbackError = null
             )
@@ -726,7 +761,11 @@ class PlayerViewModel(
 
     fun setAudioOnlyMode(enabled: Boolean) {
         _uiState.update { cur ->
-            if (cur.audioOnlyMode == enabled) cur else cur.copy(audioOnlyMode = enabled)
+            if (cur.audioOnlyMode == enabled && (enabled || cur.audioOnlyOverrideSource == null)) cur
+            else cur.copy(
+                audioOnlyMode = enabled,
+                audioOnlyOverrideSource = if (enabled) cur.audioOnlyOverrideSource else null
+            )
         }
     }
 
@@ -758,7 +797,7 @@ class PlayerViewModel(
             thumbnail = newThumbnail.orEmpty(),
             localUri = newLocalUri
         )
-        _uiState.update { it.copy(audioOnlyMode = false, isFullscreen = false) }
+        _uiState.update { it.copy(audioOnlyMode = false, audioOnlyOverrideSource = null, isFullscreen = false) }
         switchToQueueItem(
             target = item,
             nextQueue = listOf(item),
@@ -805,6 +844,7 @@ class PlayerViewModel(
                 detailsErrorDetail = null,
                 allCandidates = emptyList(),
                 candidateIndex = 0,
+                audioOnlyOverrideSource = null,
                 playbackError = null,
                 playbackErrorDetail = null,
                 selectedQualityHeight = null,
@@ -903,6 +943,7 @@ class PlayerViewModel(
                 detailsErrorDetail = null,
                 allCandidates = nextOfflineCandidates,
                 candidateIndex = 0,
+                audioOnlyOverrideSource = null,
                 playbackError = null,
                 playbackErrorDetail = null,
                 selectedQualityHeight = null,

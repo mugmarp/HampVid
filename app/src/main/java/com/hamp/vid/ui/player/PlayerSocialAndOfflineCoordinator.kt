@@ -134,6 +134,18 @@ internal class PlayerSocialAndOfflineCoordinator(
                     captionTracks = cachedTracks
                 )
             }
+            val hydratedTitle = entity.title.trim()
+            if (hydratedTitle.isNotEmpty()) {
+                libraryRepository.recordHistory(
+                    targetId,
+                    LocalVideoMetadata(
+                        title = hydratedTitle,
+                        channel = entity.channel,
+                        thumbnail = entity.thumbnail
+                    ),
+                    progress = null
+                )
+            }
         }
     }
 
@@ -199,7 +211,9 @@ internal class PlayerSocialAndOfflineCoordinator(
         latestPlaybackPosMs = clampedPos
         latestPlaybackDurMs = durationMs
         val state = uiState.value
-        if (!isResolvedVideoTitle(state.title)) {
+        val hasUsableTitle = isResolvedVideoTitle(state.title) ||
+            (state.offlineOnly && state.title.isNotBlank())
+        if (!hasUsableTitle) {
             return
         }
         if (lastHistorySavedPositionMs >= 0L && abs(clampedPos - lastHistorySavedPositionMs) < 1_000L) {
@@ -514,7 +528,10 @@ internal class PlayerSocialAndOfflineCoordinator(
             existingStateCommentCount = existingStateCommentCount,
             existingStateDisabled = existingStateDisabled,
             extraCaptionTracks = extraCaptions,
-            clockMs = clockMs
+            clockMs = clockMs,
+            onCaptionsWarning = { warning ->
+                uiState.update { it.copy(feedbackMessage = warning, feedbackError = null) }
+            }
         )
     }
 

@@ -116,6 +116,7 @@ data class PlayerUiState(
     val isFullscreen: Boolean = false,
     val fillScreen: Boolean = false,
     val audioOnlyMode: Boolean = false,
+    val audioOnlyOverrideSource: PlaybackSource? = null,
     val localUri: String? = null,
     val playlistId: String? = null,
     val playlistName: String? = null,
@@ -138,12 +139,18 @@ data class PlayerUiState(
     val playbackSessionNonce: Int = 0,
     val historyResumedFromMs: Long? = null
 ) {
-    val activeSource: PlaybackSource? get() = allCandidates.getOrNull(candidateIndex)
+    val activeSource: PlaybackSource?
+        get() = if (audioOnlyMode && audioOnlyOverrideSource != null) {
+            audioOnlyOverrideSource
+        } else {
+            allCandidates.getOrNull(candidateIndex)
+        }
     val audioOnlySavesData: Boolean
         get() {
             val src = activeSource ?: return false
             return src.contentType == ContentType.DASH ||
                 src.contentType == ContentType.HLS ||
+                src.contentType == ContentType.AUDIO ||
                 !src.audioUri.isNullOrBlank()
         }
     val hasPrevious: Boolean
