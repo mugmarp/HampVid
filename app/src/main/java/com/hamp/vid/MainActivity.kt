@@ -20,8 +20,12 @@ import androidx.activity.enableEdgeToEdge
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.EnterTransition
 import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -85,9 +89,13 @@ import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
@@ -783,20 +791,59 @@ private fun HampVidAppShell(
     val showFloatingMiniPlayer = isMinimizedInApp && !isAudioOnlyMinimized
     val showDockedAudioBar = isMinimizedInApp && isAudioOnlyMinimized
     val showBottomNav = isTopLevel && !useNavigationRail && !isInPipMode
+    var bottomNavVisible by remember { mutableStateOf(true) }
+    val currentRouteKey = currentDest?.route
+    LaunchedEffect(currentRouteKey, showBottomNav) {
+        bottomNavVisible = true
+    }
     val navBarInsetBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
     val statusBarInsetTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
     val density = LocalDensity.current
+    val hideThresholdPx = with(density) { 56.dp.toPx() }
+    val showThresholdPx = with(density) { 16.dp.toPx() }
+    val bottomNavScrollConnection = remember(showBottomNav, hideThresholdPx, showThresholdPx) {
+        var accumulatedDeltaY = 0f
+        object : NestedScrollConnection {
+            override fun onPostScroll(
+                consumed: Offset,
+                available: Offset,
+                source: NestedScrollSource
+            ): Offset {
+                if (!showBottomNav) return Offset.Zero
+                val dy = consumed.y
+                if (kotlin.math.abs(dy) < 1f) return Offset.Zero
+                if ((dy < 0f && accumulatedDeltaY > 0f) || (dy > 0f && accumulatedDeltaY < 0f)) {
+                    accumulatedDeltaY = 0f
+                }
+                accumulatedDeltaY += dy
+                if (accumulatedDeltaY <= -hideThresholdPx && bottomNavVisible) {
+                    bottomNavVisible = false
+                    accumulatedDeltaY = 0f
+                } else if (accumulatedDeltaY >= showThresholdPx && !bottomNavVisible) {
+                    bottomNavVisible = true
+                    accumulatedDeltaY = 0f
+                }
+                return Offset.Zero
+            }
+        }
+    }
+    val bottomNavShowing = showBottomNav && bottomNavVisible
     var bottomBarHeightPx by remember { mutableIntStateOf(0) }
     var dockedBarHeightPx by remember { mutableIntStateOf(0) }
     val measuredBottomBarHeightDp = with(density) { bottomBarHeightPx.toDp() }
     val measuredDockedBarHeightDp = with(density) { dockedBarHeightPx.toDp() }
-    val bottomClearanceDp = if (showBottomNav) {
-        if (measuredBottomBarHeightDp > 0.dp) measuredBottomBarHeightDp else navBarInsetBottom + 66.dp
+    val targetBottomClearanceDp = if (bottomNavShowing) {
+        if (measuredBottomBarHeightDp > 0.dp) measuredBottomBarHeightDp else navBarInsetBottom + 54.dp
     } else {
         navBarInsetBottom
     }
+    val bottomClearanceDp by animateDpAsState(
+        targetValue = targetBottomClearanceDp,
+        animationSpec = tween(durationMillis = 180),
+        label = "bottom_nav_clearance"
+    )
     val snackbarBottomClearanceDp = when {
-        showDockedAudioBar && !showBottomNav -> {
+        showDockedAudioBar && !bottomNavShowing -> {
             if (measuredDockedBarHeightDp > 0.dp) measuredDockedBarHeightDp else navBarInsetBottom + 64.dp
         }
         showDockedAudioBar -> {
@@ -827,84 +874,76 @@ private fun HampVidAppShell(
 
     Box(modifier = Modifier.fillMaxSize()) {
         Scaffold(
+            modifier = Modifier.nestedScroll(bottomNavScrollConnection),
             containerColor = MaterialTheme.colorScheme.background,
             contentWindowInsets = WindowInsets(0, 0, 0, 0),
             bottomBar = {
-                if (showBottomNav) {
+                AnimatedVisibility(
+                    visible = bottomNavShowing,
+                    enter = slideInVertically(animationSpec = tween(180)) { it },
+                    exit = slideOutVertically(animationSpec = tween(180)) { it }
+                ) {
                     com.hamp.vid.ui.components.HampVidBottomBarSurface(
                         containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.98f),
                         modifier = Modifier.onSizeChanged { bottomBarHeightPx = it.height }
                     ) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .navigationBarsPadding()
-                                    .heightIn(min = 56.dp)
-                                    .padding(horizontal = 12.dp, vertical = 4.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                topLevelTabs.forEach { tab ->
-                                    val selected = when (tab.route) {
-                                        is HomeRoute -> currentDest?.hasRoute<HomeRoute>() == true
-                                        is LibraryRoute -> currentDest?.hasRoute<LibraryRoute>() == true
-                                        is ProfileRoute -> currentDest?.hasRoute<ProfileRoute>() == true
-                                        else -> false
-                                    }
-                                    val label = stringResource(tab.labelResId)
-                                    val contentTint = if (selected) {
-                                        MaterialTheme.colorScheme.primary
-                                    } else {
-                                        HampVidSemantic.colors.foregroundMuted
-                                    }
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .navigationBarsPadding()
+                                .heightIn(min = 50.dp)
+                                .padding(horizontal = 16.dp, vertical = 2.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            topLevelTabs.forEach { tab ->
+                                val selected = when (tab.route) {
+                                    is HomeRoute -> currentDest?.hasRoute<HomeRoute>() == true
+                                    is LibraryRoute -> currentDest?.hasRoute<LibraryRoute>() == true
+                                    is ProfileRoute -> currentDest?.hasRoute<ProfileRoute>() == true
+                                    else -> false
+                                }
+                                val label = stringResource(tab.labelResId)
+                                val contentTint = if (selected) {
+                                    MaterialTheme.colorScheme.primary
+                                } else {
+                                    HampVidSemantic.colors.foregroundMuted
+                                }
+                                Box(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .heightIn(min = 48.dp)
+                                        .clip(RoundedCornerShape(14.dp))
+                                        .clickable(role = Role.Tab) {
+                                            bottomNavVisible = true
+                                            navigateTopLevel(tab.route)
+                                        }
+                                        .testTag(tab.testTag),
+                                    contentAlignment = Alignment.Center
+                                ) {
                                     Box(
                                         modifier = Modifier
-                                            .weight(1f)
-                                            .heightIn(min = 48.dp)
                                             .clip(RoundedCornerShape(14.dp))
-                                            .clickable(role = Role.Tab) { navigateTopLevel(tab.route) }
-                                            .testTag(tab.testTag),
+                                            .background(
+                                                if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)
+                                                else Color.Transparent
+                                            )
+                                            .padding(horizontal = 20.dp, vertical = 6.dp),
                                         contentAlignment = Alignment.Center
                                     ) {
-                                        Column(
-                                            modifier = Modifier
-                                                .padding(horizontal = 6.dp, vertical = 2.dp),
-                                            horizontalAlignment = Alignment.CenterHorizontally,
-                                            verticalArrangement = Arrangement.spacedBy(2.dp)
-                                        ) {
-                                            Box(
-                                                modifier = Modifier
-                                                    .clip(RoundedCornerShape(14.dp))
-                                                    .background(
-                                                        if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)
-                                                        else Color.Transparent
-                                                    )
-                                                    .padding(horizontal = 16.dp, vertical = 4.dp),
-                                                contentAlignment = Alignment.Center
-                                            ) {
-                                                Icon(
-                                                    imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
-                                                    contentDescription = label,
-                                                    tint = contentTint,
-                                                    modifier = Modifier.size(22.dp)
-                                                )
-                                            }
-                                            Text(
-                                                text = label,
-                                                color = contentTint,
-                                                style = MaterialTheme.typography.labelSmall,
-                                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                                                maxLines = 1,
-                                                softWrap = false,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
-                                        }
+                                        Icon(
+                                            imageVector = if (selected) tab.selectedIcon else tab.unselectedIcon,
+                                            contentDescription = label,
+                                            tint = contentTint,
+                                            modifier = Modifier.size(24.dp)
+                                        )
                                     }
                                 }
                             }
                         }
                     }
                 }
+            }
         ) { innerPadding ->
         Row(
             modifier = Modifier
@@ -1075,7 +1114,8 @@ private fun HampVidAppShell(
                                 }
                             },
                             externalSnackbarHostState = globalSnackbarHostState,
-                            reselectToken = homeReselectToken
+                            reselectToken = homeReselectToken,
+                            onRevealBottomNav = { bottomNavVisible = true }
                         )
                     }
 
@@ -1345,7 +1385,7 @@ private fun HampVidAppShell(
                     exit = shrinkVertically(shrinkTowards = Alignment.Bottom),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .then(if (!showBottomNav) Modifier.navigationBarsPadding() else Modifier)
+                        .then(if (!bottomNavShowing) Modifier.navigationBarsPadding() else Modifier)
                         .onSizeChanged { dockedBarHeightPx = it.height }
                 ) {
                     val vm = activePlayerVm

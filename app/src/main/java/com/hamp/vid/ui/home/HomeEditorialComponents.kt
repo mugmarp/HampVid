@@ -7,6 +7,7 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -58,11 +59,13 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
+import com.hamp.vid.R
 import com.hamp.vid.data.FeedMode
 import com.hamp.vid.data.db.HistoryEntity
 import com.hamp.vid.domain.LiveVideo
@@ -71,7 +74,7 @@ import com.hamp.vid.ui.theme.HampVidColors
 import com.hamp.vid.ui.theme.HampVidSemantic
 
 /**
- * Compact brand emblem paired with the wordmark on Home and the tablet NavigationRail.
+ * Compact brand emblem using the actual HampVid launcher icon art.
  */
 @Composable
 fun HampBrandMark(
@@ -81,22 +84,20 @@ fun HampBrandMark(
     Box(
         modifier = modifier
             .size(size.dp)
-            .clip(RoundedCornerShape((size * 0.3f).dp))
-            .background(
-                Brush.linearGradient(
-                    colors = listOf(
-                        MaterialTheme.colorScheme.primary,
-                        MaterialTheme.colorScheme.primary.copy(alpha = 0.78f)
-                    )
-                )
-            ),
+            .clip(RoundedCornerShape((size * 0.26f).dp)),
         contentAlignment = Alignment.Center
     ) {
-        Icon(
-            imageVector = Icons.Filled.PlayArrow,
+        Image(
+            painter = painterResource(R.drawable.ic_launcher_background),
             contentDescription = null,
-            tint = MaterialTheme.colorScheme.onPrimary,
-            modifier = Modifier.size((size * 0.66f).dp)
+            contentScale = ContentScale.Crop,
+            modifier = Modifier.fillMaxSize()
+        )
+        Image(
+            painter = painterResource(R.drawable.ic_launcher_foreground_art),
+            contentDescription = null,
+            contentScale = ContentScale.Fit,
+            modifier = Modifier.fillMaxSize()
         )
     }
 }

@@ -300,6 +300,8 @@ internal class PlayerTrackAndRecoveryController(
                 candidateIndex = option.candidateIndex,
                 selectedQualityHeight = preservedManualHeight,
                 autoMaxHeightCeiling = nextCeiling,
+                audioOnlyMode = if (!option.isAuto && cur.audioOnlyOverrideSource != null) false else cur.audioOnlyMode,
+                audioOnlyOverrideSource = null,
                 maxAudioBitrateBps = networkProfile.maxAudioBitrateBps,
                 availableAdaptiveHeights = nextAvailableHeights,
                 playbackError = null,
@@ -331,6 +333,7 @@ internal class PlayerTrackAndRecoveryController(
             cur.copy(
                 candidateIndex = index,
                 selectedQualityHeight = null,
+                audioOnlyOverrideSource = null,
                 autoMaxHeightCeiling = if (chosen.contentType == ContentType.DASH || chosen.contentType == ContentType.HLS) initialAutoCeiling() else cur.autoMaxHeightCeiling,
                 maxAudioBitrateBps = networkProfile.maxAudioBitrateBps,
                 availableAdaptiveHeights = nextAvailable,
@@ -440,6 +443,7 @@ internal class PlayerTrackAndRecoveryController(
             cur.copy(
                 allCandidates = combined,
                 candidateIndex = preferredIdx,
+                audioOnlyOverrideSource = null,
                 selectedAudioTrackId = matched.id,
                 feedbackMessage = "Audio: ${matched.label}",
                 feedbackError = null,
@@ -497,6 +501,7 @@ internal class PlayerTrackAndRecoveryController(
             it.copy(
                 allCandidates = combined,
                 candidateIndex = 0,
+                audioOnlyOverrideSource = null,
                 selectedQualityHeight = null,
                 autoMaxHeightCeiling = initialAutoCeiling(),
                 maxAudioBitrateBps = networkProfile.maxAudioBitrateBps,
@@ -690,6 +695,23 @@ internal class PlayerTrackAndRecoveryController(
         val state = uiState.value
         val current = state.activeSource
         val now = clockMs()
+        if (state.audioOnlyOverrideSource != null) {
+            uiState.update { cur ->
+                cur.copy(
+                    audioOnlyOverrideSource = null,
+                    audioOnlyMode = cur.allCandidates.getOrNull(cur.candidateIndex)?.let { src ->
+                        src.contentType == ContentType.DASH ||
+                            src.contentType == ContentType.HLS ||
+                            !src.audioUri.isNullOrBlank()
+                    } ?: false,
+                    playbackError = null,
+                    playbackErrorDetail = null,
+                    feedbackMessage = "Audio-only stream unavailable — switched back to video",
+                    feedbackError = null
+                )
+            }
+            return true
+        }
         val looksExpiredError = errorMessage?.contains("403") == true ||
             errorMessage?.contains("410") == true ||
             errorMessage?.contains("expired", ignoreCase = true) == true
