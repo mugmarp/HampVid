@@ -67,7 +67,8 @@ data class PlaybackSource(
     val audioTrackDisplayName: String? = null,
     val audioLanguage: String? = null,
     val audioIsDefault: Boolean = false,
-    val isDescriptiveAudio: Boolean = false
+    val isDescriptiveAudio: Boolean = false,
+    val clientName: String? = null
 )
 
 data class QualityOption(

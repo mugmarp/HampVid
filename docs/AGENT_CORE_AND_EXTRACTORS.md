@@ -123,10 +123,10 @@ Zero native `.so` libraries—100% Kotlin + Android platform `MediaExtractor`/`M
 Exact `defaultPlayerClientOrder` in `PlayerExtractor.kt:120-129`:
 1. **`ANDROID_VR`** (`1.71.26`, code `"28"`, Oculus Quest 3, Android 12L) — non-web, no web PoToken needed.
 2. **`VISIONOS`** (`0.1`, code `"101"`, visionOS 1.0, `isWebLike = true`).
-3. **`MWEB`** (`2.20260708.00.00`, code `"2"`, iPadOS Safari, `isWebLike = true`, `origin = https://m.youtube.com`).
+3. **`MWEB`** (`2.20260708.05.00`, code `"2"`, iPadOS Safari, `isWebLike = true`, `origin = https://m.youtube.com`).
 4. **`TVHTML5`** (`7.20260707.07.00`, code `"7"`, Tizen Smart TV, `isWebLike = true`).
-5. **`IOS`** (`20.10.4`, code `"5"`, iPhone16,2, iOS 18.3.1) — non-web.
-6. **`ANDROID`** (`20.10.38`, code `"3"`, Pixel 9, Android 15) — non-web.
+5. **`IOS`** (`21.26.4`, code `"5"`, iPhone16,2, iPhone 18.3.2.22D82) — non-web.
+6. **`ANDROID`** (`21.26.364`, code `"3"`, Pixel 9, Android 15) — non-web.
 7. **`WEB_SAFARI`** (`clientName = "WEB"`, `2.20260708.00.00`, code `"1"`, macOS Safari, `isWebLike = true`, `diagnosticName = "WEB_SAFARI"`).
 8. **`WEB`** (`2.20260708.00.00`, code `"1"`, Windows Chrome 136, `isWebLike = true`).
 

@@ -531,6 +531,7 @@ class InnerTubeClient(
         validator: suspend (JSONObject, InnerTubeClientConfig, String?) -> Boolean
     ): CascadeResult {
         val attempts = mutableListOf<InnerTubeAttemptFailure>()
+        var refreshedWebSessionOnLoginRequired = false
         for (config in clientOrder) {
             try {
                 val awaitClientVisitor = awaitVisitorForClient(config)
@@ -563,6 +564,10 @@ class InnerTubeClient(
                         message = "Client ${config.diagnosticName} returned unplayable data${providerStatus?.let { " ($it)" } ?: ""}: $reason"
                     )
                 )
+                if (config.isWebLike && providerStatus == "LOGIN_REQUIRED" && !refreshedWebSessionOnLoginRequired) {
+                    refreshedWebSessionOnLoginRequired = true
+                    invalidateWebSession(region)
+                }
             } catch (e: InnerTubeRequestException) {
                 attempts.add(
                     InnerTubeAttemptFailure(

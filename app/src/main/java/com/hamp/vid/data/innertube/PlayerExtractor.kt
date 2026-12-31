@@ -316,7 +316,10 @@ object PlayerExtractor {
                 poToken = activePoToken
             )
             val sources = resolved.map { src ->
-                src.copy(headers = streamHeaders + src.headers)
+                src.copy(
+                    headers = streamHeaders + src.headers,
+                    clientName = clientConfig.diagnosticName
+                )
             }.filter { MediaSelection.isFreshRemoteSource(it) }
 
             val hasPairedAdaptive = sources.any { it.contentType == ContentType.ADAPTIVE_VIDEO } &&

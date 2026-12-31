@@ -187,10 +187,10 @@ object CipherDecipherer {
             if (effectivePlayerId == null) {
                 effectivePlayerId = PlayerScriptRepository.getOrFetchPlayerId(httpClient, playerResponse)
             }
-            val pid = effectivePlayerId ?: return if (isCiphered) null else attachPoToken(rawUri)
+            val pid = effectivePlayerId ?: return null
             val cache = playerCacheEntry ?: runCatching {
                 PlayerScriptRepository.loadPlayerCache(httpClient, pid).also { playerCacheEntry = it }
-            }.getOrNull() ?: return if (isCiphered) null else attachPoToken(rawUri)
+            }.getOrNull() ?: return null
 
             val builder = httpUrl.newBuilder()
             if (isCiphered) {

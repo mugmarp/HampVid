@@ -502,7 +502,8 @@ object MediaSelection {
             height = null,
             isAdaptive = true,
             approxDurationMs = durationMs,
-            dashManifestXml = xml
+            dashManifestXml = xml,
+            clientName = representative.clientName
         )
     }
 

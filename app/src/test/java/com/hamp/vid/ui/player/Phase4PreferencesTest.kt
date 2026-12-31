@@ -120,7 +120,7 @@ class Phase4PreferencesTest {
             activeLocalUriProvider = { null },
             isOfflineOnlyProvider = { false },
             latestPlaybackPosMsProvider = { 0L },
-            onRetryDetails = { _, _ -> }
+            onRetryDetails = { _, _, _ -> }
         )
         assertEquals(PlaybackPreferences.DATA_SAVER_MAX_HEIGHT, meteredController.initialAutoCeiling())
 
@@ -143,7 +143,7 @@ class Phase4PreferencesTest {
             activeLocalUriProvider = { null },
             isOfflineOnlyProvider = { false },
             latestPlaybackPosMsProvider = { 0L },
-            onRetryDetails = { _, _ -> }
+            onRetryDetails = { _, _, _ -> }
         )
         assertEquals(1080, wifiController.initialAutoCeiling())
     }

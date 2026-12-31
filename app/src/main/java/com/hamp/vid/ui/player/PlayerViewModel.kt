@@ -207,7 +207,13 @@ class PlayerViewModel(
         activeLocalUriProvider = { activeLocalUri },
         isOfflineOnlyProvider = { activeOfflineOnly },
         latestPlaybackPosMsProvider = { socialCoordinator.latestPlaybackPosMs },
-        onRetryDetails = { force, preserveQuality -> retryDetails(force = force, preserveQuality = preserveQuality) }
+        onRetryDetails = { force, preserveQuality, excludedClients ->
+            retryDetailsWithExclusions(
+                force = force,
+                preserveQuality = preserveQuality,
+                excludeClients = excludedClients
+            )
+        }
     )
 
     private val sponsorBlockCoordinator = PlayerSponsorBlockCoordinator(
@@ -1085,6 +1091,14 @@ class PlayerViewModel(
     }
 
     override fun retryDetails(force: Boolean, preserveQuality: Boolean) {
+        retryDetailsWithExclusions(force = force, preserveQuality = preserveQuality, excludeClients = emptySet())
+    }
+
+    private fun retryDetailsWithExclusions(
+        force: Boolean,
+        preserveQuality: Boolean,
+        excludeClients: Set<String>
+    ) {
         if (activeOfflineOnly) return
         if (!force && detailsJob?.isActive == true) return
         val targetId = activeVideoId
@@ -1103,7 +1117,7 @@ class PlayerViewModel(
         }
         detailsJob?.cancel()
         detailsJob = viewModelScope.launch {
-            loadDetailsInternal(targetId, forceRefresh = force)
+            loadDetailsInternal(targetId, forceRefresh = force, excludeClients = excludeClients)
         }
         val curState = _uiState.value
         val shouldRetryRelated = curState.relatedVideos.isEmpty() && curState.relatedError != null
@@ -1397,7 +1411,11 @@ class PlayerViewModel(
     }
 
     // --- Details, related & comments loading ---
-    private suspend fun loadDetailsInternal(targetVideoId: String, forceRefresh: Boolean = false) {
+    private suspend fun loadDetailsInternal(
+        targetVideoId: String,
+        forceRefresh: Boolean = false,
+        excludeClients: Set<String> = emptySet()
+    ) {
         if (!YOUTUBE_VIDEO_ID_REGEX.matches(targetVideoId)) {
             if (targetVideoId == activeVideoId) {
                 _uiState.update { it.copy(detailsLoading = false, detailsError = "This video link is invalid.") }
@@ -1411,7 +1429,8 @@ class PlayerViewModel(
             val details = youTubeRepository.fetchYouTubeVideo(
                 id = targetVideoId,
                 purpose = ResolutionPurpose.PLAYBACK,
-                forceRefresh = forceRefresh
+                forceRefresh = forceRefresh,
+                excludeClients = excludeClients
             )
             val candidates = MediaSelection.selectPlaybackCandidates(
                 sources = details.nativePlaybackCandidates,

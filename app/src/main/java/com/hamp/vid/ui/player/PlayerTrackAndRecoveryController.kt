@@ -23,7 +23,7 @@ internal class PlayerTrackAndRecoveryController(
     private val activeLocalUriProvider: () -> String?,
     private val isOfflineOnlyProvider: () -> Boolean,
     private val latestPlaybackPosMsProvider: () -> Long,
-    private val onRetryDetails: (force: Boolean, preserveQuality: Boolean) -> Unit
+    private val onRetryDetails: (force: Boolean, preserveQuality: Boolean, excludeClients: Set<String>) -> Unit
 ) {
     companion object {
         private const val AUTO_STEP_COOLDOWN_MS = 12_000L
@@ -42,6 +42,7 @@ internal class PlayerTrackAndRecoveryController(
     private var manualQualityLockStallCount: Int = 0
     private var lastStallStepAtMs: Long = Long.MIN_VALUE
     private val triedCandidateIndices = mutableSetOf<Int>()
+    private val failedPlaybackClients = mutableSetOf<String>()
 
     fun initialAutoCeiling(): Int? {
         val decoderCap = if (preferSafeAvc) 720 else 1080
@@ -67,6 +68,7 @@ internal class PlayerTrackAndRecoveryController(
     fun resetSessionState(resetExpiryCooldown: Boolean = false) {
         if (resetExpiryCooldown) {
             lastExpiryRecoveryAt = 0L
+            failedPlaybackClients.clear()
         }
         stallLoweredCeiling = null
         stalledOffAdaptive = false
@@ -250,7 +252,7 @@ internal class PlayerTrackAndRecoveryController(
         if (reconnectedFromOffline && !isOfflineOnlyProvider()) {
             val curState = uiState.value
             if (curState.playbackError != null || curState.detailsError != null) {
-                onRetryDetails(true, true)
+                onRetryDetails(true, true, emptySet())
             }
         }
     }
@@ -263,7 +265,7 @@ internal class PlayerTrackAndRecoveryController(
             uiState.update {
                 it.copy(feedbackMessage = "Refreshing stream URL for ${option.label}…", feedbackError = null)
             }
-            onRetryDetails(false, false)
+            onRetryDetails(false, false, emptySet())
             return
         }
         if (option.isAuto) {
@@ -322,7 +324,7 @@ internal class PlayerTrackAndRecoveryController(
         val candidates = uiState.value.allCandidates
         val chosen = candidates.getOrNull(index) ?: return
         if (!uiState.value.offlineOnly && !MediaSelection.isFreshRemoteSource(chosen)) {
-            onRetryDetails(false, false)
+            onRetryDetails(false, false, emptySet())
             return
         }
         resetSessionState(resetExpiryCooldown = false)
@@ -709,7 +711,10 @@ internal class PlayerTrackAndRecoveryController(
             (!MediaSelection.isFreshRemoteSource(current, now) || (latestPlaybackPosMsProvider() > 15_000L && looksExpiredError))
         if (shouldRefreshBeforeFallback) {
             lastExpiryRecoveryAt = now
-            onRetryDetails(true, true)
+            if (looksExpiredError) {
+                current.clientName?.takeIf { it.isNotBlank() }?.let { failedPlaybackClients.add(it) }
+            }
+            onRetryDetails(true, true, if (looksExpiredError) failedPlaybackClients.toSet() else emptySet())
             return true
         }
         triedCandidateIndices.add(state.candidateIndex)
@@ -777,7 +782,10 @@ internal class PlayerTrackAndRecoveryController(
         }
         if (!state.offlineOnly && current != null && now - lastExpiryRecoveryAt >= 30_000L) {
             lastExpiryRecoveryAt = now
-            onRetryDetails(true, false)
+            if (looksExpiredError) {
+                current.clientName?.takeIf { it.isNotBlank() }?.let { failedPlaybackClients.add(it) }
+            }
+            onRetryDetails(true, false, if (looksExpiredError) failedPlaybackClients.toSet() else emptySet())
             return true
         }
         uiState.update {

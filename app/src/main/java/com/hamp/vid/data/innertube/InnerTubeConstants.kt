@@ -44,7 +44,7 @@ object InnerTubeConstants {
 
     val MWEB = InnerTubeClientConfig(
         clientName = "MWEB",
-        clientVersion = "2.20260708.00.00",
+        clientVersion = "2.20260708.05.00",
         osName = "iOS",
         osVersion = "17.4.1",
         platform = "MOBILE",
@@ -68,19 +68,19 @@ object InnerTubeConstants {
 
     val IOS = InnerTubeClientConfig(
         clientName = "IOS",
-        clientVersion = "20.10.4",
+        clientVersion = "21.26.4",
         deviceMake = "Apple",
         deviceModel = "iPhone16,2",
-        osName = "iOS",
-        osVersion = "18.3.1",
+        osName = "iPhone",
+        osVersion = "18.3.2.22D82",
         platform = "MOBILE",
         clientScreen = "WATCH",
-        userAgent = "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_1 like Mac OS X; en_US)"
+        userAgent = "com.google.ios.youtube/21.26.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X; en_US)"
     )
 
     val ANDROID = InnerTubeClientConfig(
         clientName = "ANDROID",
-        clientVersion = "20.10.38",
+        clientVersion = "21.26.364",
         androidSdkVersion = 35,
         deviceMake = "Google",
         deviceModel = "Pixel 9",
@@ -88,7 +88,7 @@ object InnerTubeConstants {
         osVersion = "15",
         platform = "MOBILE",
         clientScreen = "WATCH",
-        userAgent = "com.google.android.youtube/20.10.38 (Linux; U; Android 15; US) gzip"
+        userAgent = "com.google.android.youtube/21.26.364 (Linux; U; Android 15; US) gzip"
     )
 
     val WEB_SAFARI = InnerTubeClientConfig(
