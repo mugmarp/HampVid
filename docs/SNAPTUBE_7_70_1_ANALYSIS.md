@@ -276,12 +276,12 @@ Verified against HampVid's current repo (`okhttp 4.12.0`, `mozilla-rhino 1.8.1`,
 
 #### 18. Testability & Verification Surface
 - **SnapTube:** logic spread across smali/obfuscated classes (`o/C7310sb`), static binary assets (`getpo_precoded`), WebView DOM hooks (`loader.js`), and ad SDKs — hard to verify deterministically offline.
-- **HampVid (33 JVM/Robolectric test files under `app/src/test/java/`):**
-  - **Account/Cloud:** `Phase3SyncTest`, `YouTubeAccountSyncTest`, `CloudSyncAndUiTest`, `DislikePersistenceTest`.
+- **HampVid (41 JVM/Robolectric test files under `app/src/test/java/`):**
+  - **Account/Cloud:** `Phase3SyncTest`, `YouTubeAccountSyncTest`, `CloudSyncAndUiTest`, `Phase4HistoryQueueAndIsolationTest`, `DislikePersistenceTest`.
   - **Downloads:** `DownloadPhase1FoundationTest`, `DownloadPhase1Test`, `DownloadPhase2ComposerTest`, `DownloadsHubLogicTest`, `TransferAndStoreTest`, `Phase5ControlsAndBackupTest`.
   - **InnerTube/PoToken:** `Batch2PoTokenAndSyncTest`, `BrowseExtractorMetadataTest`, `CaptionsAndPlaybackLogicTest`, `PlaybackExtractionPipelineTest`, `YouTubeRepositoryDiscoveryTest`.
   - **Domain/Error:** `AppErrorMapperTest`, `MediaSelectionTest`, `Phase2ResilienceTest`.
-  - **Player/UI/Settings/Theme:** `Batch1AuditFixesTest`, `Batch3SyncUiTest`, `DeepAuditFixesTest`, `FloatingMiniPlayerMathTest`, `Phase3PlaybackTest`, `Phase4OfflineAndExportTest`, `Phase4PreferencesTest`, `Phase4StructuredErrorTest`, `Phase6ThemeModeTest`, `Phase7FeaturesTest`, `Phase8SponsorBlockTest`, `Phase9AboutUpdateTest`, `PlayerGestureUtilsTest`, `PlayerPipAndBackgroundTest`, `PlayerQueueLogicTest`.
+  - **Player/UI/Nav/Shorts/Settings/Theme:** `AuditFixesQueueTest`, `AuditFixesFeedTest`, `Batch1AuditFixesTest`, `Batch3SyncUiTest`, `DeepAuditFixesTest`, `FloatingMiniPlayerMathTest`, `HampBrandMarkLaunchTest`, `Phase3CommentsAndLibraryTest`, `Phase3PlaybackTest`, `Phase4OfflineAndExportTest`, `Phase4PreferencesTest`, `Phase4StructuredErrorTest`, `Phase5EnhancementsTest`, `Phase5ShortsTest`, `Phase6ThemeModeTest`, `Phase7FeaturesTest`, `Phase8SponsorBlockTest`, `Phase9AboutUpdateTest`, `PlayerGestureUtilsTest`, `PlayerPipAndBackgroundTest`, `PlayerQueueLogicTest`, `SettingsGraphNavigationTest`.
   - **Additional gates:** opt-in live probes (`-Dhampvid.liveTests=true`) and Firestore emulator rules suite (`firebase emulators:exec --only firestore "node --test firestore.test.js"`).
 
 ---

@@ -4,14 +4,17 @@ A dark-first, privacy-focused Android YouTube client built natively with Kotlin,
 
 ## Features
 
-- **Cinematic Dark Interface**: Deep `#050507` canvas paired with `#E84A27` accents and bundled `Outfit` typography.
-- **Client-Side InnerTube Discovery**: Live home feed, category filtering, debounced search, related videos, comments, and in-process Rhino BotGuard PO token generation.
-- **Native Media3 ExoPlayer**: Adaptive HLS, progressive MP4, and paired video/audio playback with multi-client fallback, quality selection, playback speed (`0.25x`–`2.0x`), WebVTT closed captions, and aspect-ratio switching.
-- **Player Gestures & HUD**: Double-tap left/right seek (`-10s` / `+10s`), vertical drag brightness (left) and media volume (right) adjustments, and interactive scrubber.
-- **Persistent Offline Download Manager**: JobScheduler-backed resumable transfers (`TransferEngine` + SQLite journal), progressive MP4, AAC-to-M4A demuxing (`PlatformAudioProcessor`), separate video/audio muxing (`PlatformVideoAudioMuxer`), media validation, storage footprint tracking, and OS Share Sheet export via `FileProvider`.
-- **Local-First Room Library + Optional Cloud Firestore Sync**:
-  - **Anonymous Local Mode (Default)**: Watch history with resume progress, likes, saves, custom playlists, channel subscriptions, and offline downloads stay private on-device in Room SQLite (`HampVidDatabase`).
-  - **Optional Google Sign-In & Cloud Firestore Sync**: Authenticating via Android `CredentialManager` (`GoogleAuthManager`) signs into Firebase Auth and activates real-time sync of user profiles, library items, playlists, and subscriptions in a named Cloud Firestore database (`R.string.firestore_database_id`), plus optional YouTube Data API v3 subscription/playlist sync.
+- **Cinematic Dark Interface & Adaptive Shell**: Deep `#050507` canvas paired with `#E84A27` accents, bundled `Outfit` typography, rounded-top bottom navigation bar (`Compact`) / navigation rail (`Medium`/`Expanded`), and theme switching (`Dark` / `Light` / `System`).
+- **Client-Side InnerTube Discovery**: Live personalized home feed (`FeedMode`: `For you`, `Balanced`, `Explore`), category chips (including live `Subscriptions`), debounced search with autocomplete, channel pages, Shorts (2-column grid + vertical pager player), threaded comments (`Top`/`Newest`), related videos, and hybrid BotGuard PO token generation (`HybridPoTokenProvider`: headless WebView primary + in-process Rhino `1.8.1` fallback).
+- **Native Media3 ExoPlayer & Split Minimization**: Adaptive HLS, DASH, progressive MP4, and paired video/audio playback across an 8-client InnerTube cascade with safe AVC compatibility fallback, quality locks, playback speed (`0.25x`–`3.0x`), WebVTT closed captions, fullscreen-only aspect-ratio switching, SponsorBlock segment skipping, and global sleep timer.
+  - **Video:** Free-floating, resizable, edge-tuckable `FloatingMiniPlayer` (in-app) and OS Picture-in-Picture (background).
+  - **Audio-Only (Online & Offline):** Full-width docked `MiniPlayerBar` (in-app when minimized) and `HampVidPlaybackService` media notification (background, no PiP).
+- **Player Gestures & Controls**: Double-tap seek, widened center vertical swipe for brightness (left) / volume (right) HUDs, pull-down title gesture for fullscreen (gated at scroll-top), Current Chapter card, and fullscreen `"More videos"` carousel.
+- **Persistent Offline Download Manager**: JobScheduler-backed resumable transfers (`TransferEngine` + SQLite WAL journal `DownloadStore` v2), progressive MP4, AAC-to-M4A demuxing (`PlatformAudioProcessor`), separate video/audio muxing (`PlatformVideoAudioMuxer`), media validation, storage footprint tracking, and OS Share Sheet export via `FileProvider`.
+- **Local-First Room Library + Optional Cloud Sync**:
+  - **Anonymous Local Mode (Default)**: Swipeable Library tabs (`HorizontalPager`), History search/filters/date grouping, likes, dislikes, saves, custom playlists, channel subscriptions, and offline downloads stay private on-device in Room SQLite (`HampVidDatabase` v6).
+  - **Optional Google Sign-In & Cloud Sync**: Authenticating via Android `CredentialManager` (`GoogleAuthManager`) signs into Firebase Auth and activates owner-isolated Cloud Firestore sync (`R.string.firestore_database_id`) with cross-account merge gating and coalesced retry queuing (`CloudHistoryQueueLogic`), plus optional YouTube Data API v3 subscription/playlist sync.
+- **In-App Release Updates**: Opt-in GitHub release checks via `GitHubReleaseClient`.
 
 ## Architecture
 
@@ -20,50 +23,90 @@ app/src/main/java/com/hamp/vid/
 ├── HampVidApplication.kt
 ├── MainActivity.kt
 ├── domain/
-│   └── MediaModels.kt
+│   ├── AppUpdateModels.kt
+│   ├── AudioTrackSupport.kt
+│   ├── ChannelModels.kt
+│   ├── DownloadComposerLogic.kt
+│   ├── DownloadsHubLogic.kt
+│   ├── FeedPersonalizer.kt
+│   ├── MediaModels.kt
+│   ├── MediaSelection.kt
+│   ├── NetworkPolicy.kt
+│   ├── SponsorBlockModels.kt
+│   └── UserFacingError.kt
+├── playback/
+│   ├── GlobalQueueManager.kt
+│   ├── HampVidPlaybackHost.kt
+│   ├── HampVidPlaybackService.kt
+│   ├── HampVidSessionPlayer.kt
+│   ├── PlaybackContracts.kt
+│   └── PlaybackEngineController.kt
 ├── data/
+│   ├── AppErrorMapper.kt
+│   ├── GitHubReleaseClient.kt
+│   ├── PlaybackPreferences.kt
+│   ├── ShortsMetadataStore.kt
+│   ├── SponsorBlockClient.kt
+│   ├── SubscriptionBadgeTracker.kt
 │   ├── YouTubeRepository.kt
 │   ├── account/
 │   │   ├── GoogleAuthManager.kt
 │   │   ├── YouTubeAccountApi.kt
 │   │   └── YouTubeSyncRepository.kt
-│   ├── captions/
-│   │   └── CaptionsService.kt
+│   ├── cache/MediaPlaybackCache.kt
+│   ├── captions/CaptionsService.kt
 │   ├── cloud/
+│   │   ├── CloudHistoryQueueLogic.kt
 │   │   ├── CloudModels.kt
 │   │   ├── CloudSyncViewModel.kt
 │   │   ├── FirestoreErrorHandler.kt
 │   │   └── FirestoreLibraryRepository.kt
 │   ├── db/
-│   │   ├── HampVidEntities.kt
 │   │   ├── HampVidDao.kt
 │   │   ├── HampVidDatabase.kt
-│   │   └── LibraryRepository.kt
+│   │   ├── HampVidEntities.kt
+│   │   ├── LibraryRepository.kt
+│   │   ├── LocalBackupCodec.kt
+│   │   └── OfflineExtrasCodec.kt
+│   ├── device/AndroidVideoDecoderProbe.kt
 │   ├── download/
 │   │   ├── DownloadHelpers.kt
 │   │   ├── DownloadRepository.kt
 │   │   ├── DownloadStore.kt
+│   │   ├── DownloadTransferMetrics.kt
+│   │   ├── DownloadTransferPolicy.kt
 │   │   ├── MediaValidation.kt
 │   │   ├── NativeDownloadService.kt
 │   │   ├── NativeDownloads.kt
 │   │   ├── PlatformAudioProcessor.kt
 │   │   ├── PlatformVideoAudioMuxer.kt
 │   │   └── TransferEngine.kt
-│   └── innertube/
-│       ├── AndroidBotGuardPoTokenProvider.kt
-│       ├── BrowseExtractor.kt
-│       ├── CipherDecipherer.kt
-│       ├── InnerTubeClient.kt
-│       ├── InnerTubeConstants.kt
-│       ├── PlayerExtractor.kt
-│       └── PoTokenProvider.kt
+│   ├── innertube/
+│   │   ├── AndroidBotGuardPoTokenProvider.kt
+│   │   ├── BotGuardProtocol.kt
+│   │   ├── BotGuardRhinoRuntime.kt
+│   │   ├── BrowseExtractor.kt
+│   │   ├── CipherDecipherer.kt
+│   │   ├── HybridPoTokenProvider.kt
+│   │   ├── InnerTubeClient.kt
+│   │   ├── InnerTubeConstants.kt
+│   │   ├── PlayerExtractor.kt
+│   │   ├── PlayerJsEvaluator.kt
+│   │   ├── PlayerJsParser.kt
+│   │   ├── PlayerScriptRepository.kt
+│   │   ├── PoTokenProvider.kt
+│   │   ├── SearchSuggestionsClient.kt
+│   │   └── WebViewBotGuardPoTokenProvider.kt
+│   └── network/NetworkMonitor.kt
 └── ui/
     ├── HampVidViewModelFactory.kt
     ├── theme/
     ├── navigation/HampVidRoutes.kt
-    ├── components/HampVidComponents.kt
+    ├── components/
     ├── home/
-    ├── explore/
+    ├── search/
+    ├── channel/
+    ├── shorts/
     ├── library/
     ├── profile/
     ├── settings/
@@ -82,7 +125,7 @@ app/src/main/java/com/hamp/vid/
 ## Testing & Verification
 
 ### 1. Deterministic JVM & Robolectric Suite (Offline)
-Runs parsing/cipher tests, MediaSelection tests, Account API/Room migration tests (against local HTTP mock server), Download transfer/store tests, and Cloud/Compose UI Robolectric tests without network dependencies:
+Runs 41 test files covering InnerTube/BotGuard/cipher parsing, `MediaSelection`, Account API/Room/Cloud sync isolation, Download transfer/store/muxing, navigation, and Compose UI Robolectric tests (`@Config(sdk = [35])`) without network dependencies:
 
 ```bash
 ./gradlew :app:testDebugUnitTest
@@ -104,6 +147,6 @@ firebase emulators:exec --only firestore "node --test firestore.test.js"
 
 ## Documentation
 
-- [Roadmap & Open Work](docs/ROADMAP_AND_DECISIONS.md)
+- [AI Agent Guide — Core Implementations, Extractors & Signing](docs/AGENT_CORE_AND_EXTRACTORS.md)
+- [Roadmap & Decisions](docs/ROADMAP_AND_DECISIONS.md)
 - [SnapTube 7.70.1 APK Analysis & Notes](docs/SNAPTUBE_7_70_1_ANALYSIS.md)
-

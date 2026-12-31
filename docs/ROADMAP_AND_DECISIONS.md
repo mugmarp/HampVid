@@ -1,49 +1,33 @@
-# HampVid Roadmap & Open Work
+# HampVid Roadmap & Decisions
 
-Reference archive: [`SNAPTUBE_7_70_1_ANALYSIS.md`](SNAPTUBE_7_70_1_ANALYSIS.md).
+Reference docs: [`AGENT_CORE_AND_EXTRACTORS.md`](AGENT_CORE_AND_EXTRACTORS.md) · [`SNAPTUBE_7_70_1_ANALYSIS.md`](SNAPTUBE_7_70_1_ANALYSIS.md).
 
-## Phase 1 — Done & Audited
-- `PlayerGestureUtils.kt`: center vertical swipe zone widened `36/64` → `25/75`.
-- `PlayerGestureOverlays.kt`: opposite-side HUD preserved; fixed `tnum` width `maxOf(52.dp, (36f * fontScale + 16f).dp)`.
-- `PlayerControlsOverlay.kt`: removed duplicate bottom PiP; Autoplay pill switched to `Modifier.toggleable(role = Role.Switch)` with `contentDescription` / `stateDescription`.
-- `PlayerFeedSections.kt` / `PlayerSheets.kt` / `PlayerScreen.kt`: merged `Save` + `List` into `player_save_button` opening scrollable `Save to…` sheet (`navigationBarsPadding()`, pinned `Saved (Watch later)` row, long-press quick toggle).
-- `LibraryScreen.kt` / `LibraryViewModel.kt`: removed Liked-tab `X` button; deleted dead `removeLike()`; added `sawBackendRefreshing` + 600ms guard on `userPullPending`.
-- `MainActivity.kt`: dynamic bottom bar height via `onSizeChanged` for `FloatingMiniPlayer` and `SnackbarHost`.
-- `HampVidDao.kt` / `LibraryRepository.kt` / `YouTubeSyncRepository.kt` / `ProfileScreen.kt` / `SettingsAccountScreen.kt`: `clearSyncedLikes` option on sign-out + `pendingMutationCount > 0` warning + clarified `"all cached liked videos"` copy + `Log.w` on `upsertLibraryItemProgress` failure.
-- Verified: `compile_applet`, `PlayerGestureUtilsTest`, `Phase3SyncTest` (`clearSyncedLikes` false/true).
+## Completed & Verified
 
-## Verified Remaining Code Gaps
-- `MainActivity.kt:659`: `showFloatingMiniPlayer` ignores `audioOnlyMode`; `MiniPlayerBar.kt` (199 lines) is unused and lacks optional `onPrevious`/`onNext`.
-- `MainActivity.kt:527`: guard PiP entry when `audioOnlyMode == true`.
-- `PlayerScreen.kt:906–923`: `onVerticalSwipeUp` is a no-op in fullscreen; `onVerticalSwipeDown` exits fullscreen immediately without checking open overlays.
-- `CloudSyncViewModel.kt:123–147`: `init` pushes all local `history`, `likes`, `dislikes`, and `saves` into the newly signed-in UID. `HampVidEntities.kt` (Room v6) has no `ownerUid` or `source` on those tables.
-- `FirestoreLibraryRepository.kt:189–243`: `upsertLibraryItemProgress` uses `db.runTransaction` (fails immediately offline); `pending_sync_mutations` has no `CLOUD_HISTORY_PROGRESS` entry type.
-- `PlayerControlsOverlay.kt`: Autoplay hidden on narrow portrait with queue pill; manual PiP hidden when `isFullscreen`.
+### Phases 1–5 (Core Product & Parity)
+- **Phase 1 — Player Controls, Gestures & Sync Safety:** Widened center vertical swipe zone (`25/75`), fixed-width `tnum` brightness/volume HUDs, merged `Save`/`List` into `player_save_button` (`Save to…` sheet), removed duplicate PiP icon and Liked-tab `X` button, added `clearSyncedLikes` + `pendingMutationCount` warning on sign-out, and dynamic bottom-bar height measurement (`onSizeChanged`) for `FloatingMiniPlayer` and `SnackbarHost`.
+- **Phase 2 — Split Minimization & Player UX:** `MiniPlayerRouting.shouldUseDockedAudioBar` routes video to `FloatingMiniPlayer` / OS PiP and audio-only to docked `MiniPlayerBar` / notification (no PiP). Added Current Chapter card, streamlined Speed sheet, fullscreen `"More videos"` carousel, watch-screen loading skeleton, and gesture guide.
+- **Phase 3 — Comments & Library:** Preview card → threaded `ModalBottomSheet` (`Top`/`Newest` sorting), Library History search/filter chips/date grouping, distinct Signed-In vs Local states, and swipeable `HorizontalPager` tabs.
+- **Phase 4 — History Write-Back Queue & Account Isolation:** `CloudHistoryQueueLogic` with coalesced `"cloud_hist:$uid:$videoId"` keys and exponential backoff (`pending_sync_mutations`), `last_synced_uid` merge gate (`cloudMergeGateOpenForUid`), and opt-in sign-out checkboxes for `likes`, `history`, and `dislikes`.
+- **Phase 5 — YouTube Shorts:** Shorts parsing in `BrowseExtractor.kt` (`reelItemRenderer` / `shortsLockupViewModel`), 2-column Shorts cards on Home, and vertical pager `ShortsPlayerScreen`.
+- **Additional Features Shipped:** Channel pages (`ChannelScreen` / `ChannelViewModel`), `FeedMode` personalization (`For you` / `Balanced` / `Explore`), SponsorBlock skip segments (`SponsorBlockClient`), Theme modes (`Dark` / `Light` / `System`), and in-app GitHub release update checks (`GitHubReleaseClient`).
 
-## Phase 2 — Player & Minimization
-- **Split minimization (`MainActivity.kt`, `MiniPlayerBar.kt`):**
-  - Video → `FloatingMiniPlayer` (in-app) / OS PiP (background).
-  - Audio-only → stays on watch screen when toggled; docks `MiniPlayerBar` only on minimize/exit; background uses `HampVidPlaybackService` notification (no PiP).
-  - Add optional `onSkipPrevious` / `onSkipNext` queue controls to `MiniPlayerBar`.
-- **Current Chapter card (`PlayerFeedSections.kt`):** replace horizontal chapter chip `LazyRow` with single card (`N / Total · time · title`, progress bar, Prev/Next, tap → `showChaptersSheet`).
-- **Speed sheet (`PlayerSheets.kt`):** keep slider `0.25×–3.0×` + `−`/`+`; replace 4×3 grid with 1 row of 5 chips (`0.25`, `1.0`, `1.25`, `1.5`, `2.0`).
-- **Fullscreen `"More videos"` (`PlayerScreen.kt`, `PlayerControlsOverlay.kt`):** bottom-right pill + center swipe-up opens horizontal related carousel; swipe-down dismisses carousel before exiting fullscreen.
-- **`⋯` video menu:** `Play next`, `Play last`, `Save to Watch later`, `Save to playlist`, `Share` (no casting, no dead-end items).
-- **Polish:** watch-screen loading skeleton + DataStore one-time 4-step gesture guide (replay in Settings → Playback).
+### Audit & Polish Passes
+- **Pass 1 (Correctness):** Global `sleepTimerExpiredNonce` enforcement in `HampVidPlaybackHost` across player/mini-player/audio bar/background; active preset highlight in `PlayerSettingsSheet`; pull-down fullscreen unlocked regardless of `autoFullscreenEnabled`; `ShortsPlayerViewModel.resolveShort()` preserves real `channelId`; removed dead `manualTier` branch and surfaced toast when playback failure drops a manual quality lock; `ChannelViewModel` / `ChannelScreen` error snackbar, nav-bar clearance, and video option/download callbacks.
+- **Pass 2 (Profile Redesign & Bottom Nav Corners):** Redesigned `ProfileScreen` (`HampBrandMark`, status badge, 2×2 library grid with live download size, de-shouted `Account & Backup` card above the fold, horizontal `Subscriptions` avatar strip opening channels, grouped `Library & Quick Settings` rows), channel navigation in `SettingsSubscriptionsScreen`, and rounded-top `HampVidBottomBarSurface` (`14.dp`).
+- **Pass 3 (Stability, Safety & Tests):**
+  - Moved `PullToRefreshBox` inside `HorizontalPager` pages (`LibraryScreen`) so tab swiping never unmounts the pager.
+  - Added global snackbar feedback in `MainActivity` when the sleep timer expires outside `PlayerRoute`.
+  - Switched `HampVidBottomBarSurface` hairline border from `quadraticTo` to circular `arcTo`; removed unused `cornerRadius` param from `HampVidTopBarSurface`.
+  - Gated `VideoInfoBlock` pull-down fullscreen on scroll-at-top (portrait & landscape), enabled `"Play as audio"` for downloaded non-audio-only videos, and wrapped Share `startActivity` in `runCatching`.
+  - Added cycle icon + snackbar feedback on Profile's `Feed mode` row and removed empty-sheet click on the empty Subscriptions card.
+  - Added `SettingsGraphNavigationTest` verifying direct `ProfileRoute` → nested `SettingsGraph` child navigation resolves `getBackStackEntry<SettingsGraph>()` and pops cleanly.
 
-## Phase 3 — Comments & Library
-- **Comments:** compact preview card → `ModalBottomSheet` (`Top`/`Newest` sort + threaded replies & expanders).
-- **Library:** Signed-In (`History >` strip, `Recents`/`Playlists`, stacked 16:9 covers + corner badges; keep `"Islamphobia"` intact) vs Local/Offline (filter chips, date-grouped size/duration).
-- **History:** search bar, filter chips, date headers, progress bar, `⋯` menu.
-
-## Phase 4 — History Write-Back Queue & Account Isolation
-- Reuse `pending_sync_mutations` (Room v6) with coalesced key `"cloud_hist:$videoId"` (`TYPE_CLOUD_HISTORY_PROGRESS`) + `SetOptions.mergeFields` write + exponential backoff flush on reconnect/foreground.
-- Track `lastSyncedUid` in `GoogleAuthManager`: prompt before merging local `history`/`likes`/`dislikes`/`saves` when signing into a different UID.
-- Opt-in clear checkboxes on sign-out for `history` / `disliked_videos` alongside `likes`.
-
-## Phase 5 — YouTube Shorts
-- Parse `reelItemRenderer` / `shortsLockupViewModel` in `BrowseExtractor.kt`.
-- 2-column Shorts cards on Home, vertical pager Shorts player, History Shorts badge, `Saved Shorts` cover.
+## Open Optional Improvements
+- **Bottom bar translucent corner peek (`MainActivity.kt`):** Currently `Scaffold`'s `innerPadding` pushes content above the bottom bar, so its `14.dp` outer rounded corners show solid background rather than scrolling feed content behind them.
+- **Home `"Top"` pill vs. `FloatingMiniPlayer` (`HomeScreen.kt`):** When tucked bottom-right, `FloatingMiniPlayer` can overlap the `"Top"` pill anchored at `Alignment.BottomEnd`.
+- **Player channel avatar (`PlayerScreen.kt`, `PlayerFeedSections.kt`):** `VideoInfoBlock` renders initials only, and `PlayerScreen` still passes `""` for `channelAvatar` to `onOpenChannel`.
+- **Pull-down fullscreen affordance (`PlayerFeedSections.kt`):** Add a subtle visual hint when dragging down on the title is available.
 
 ## Do Not Touch
-- `debug.keystore*`, `signingConfigs`, `local.properties`, `metadata.json` (`name`/`majorCapabilities`), `/HampSVG.svg`, `/hampsvg.xml`, `firestore.rules`, Room schema v6 (`exportSchema = true`), `"Islamphobia"` playlist.
+- `debug.keystore*`, `signingConfigs` / `signingConfig` assignments in `app/build.gradle.kts`, `local.properties`, `metadata.json` (`name` / `majorCapabilities`), `/HampSVG.svg`, `/hampsvg.xml`, `firestore.rules`, Room schema v6 (`exportSchema = true`), `"Islamphobia"` playlist.
