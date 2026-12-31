@@ -64,6 +64,28 @@ object PlayerExtractor {
         return !hasStandardStreams
     }
 
+    private fun hasCipherOrNParamFormat(streaming: JSONObject): Boolean {
+        val arrays = listOfNotNull(
+            streaming.optJSONArray("formats"),
+            streaming.optJSONArray("adaptiveFormats")
+        )
+        for (arr in arrays) {
+            for (i in 0 until arr.length()) {
+                val fmt = arr.optJSONObject(i) ?: continue
+                if (fmt.optString("signatureCipher").isNotBlank() ||
+                    fmt.optString("cipher").isNotBlank()
+                ) {
+                    return true
+                }
+                val directUrl = fmt.optString("url")
+                if (directUrl.contains("?n=") || directUrl.contains("&n=")) {
+                    return true
+                }
+            }
+        }
+        return false
+    }
+
     internal fun hasUstreamerConfig(response: JSONObject, streaming: JSONObject?): Boolean {
         if (!streaming?.optString("videoPlaybackUstreamerConfig").isNullOrBlank()) return true
         return !response.optJSONObject("playerConfig")
@@ -165,6 +187,7 @@ object PlayerExtractor {
         var partialHeaders: Map<String, String> = emptyMap()
         var captionHeaders: Map<String, String> = emptyMap()
         var fallbackCaptionTracks: List<com.hamp.vid.domain.CaptionTrack> = emptyList()
+        var hadUnresolvedCipherOrN = false
 
         var bootstrap = client.cachedBootstrapSnapshot()
         if (!bootstrap.playerId.isNullOrBlank()) {
@@ -257,6 +280,11 @@ object PlayerExtractor {
             region = region,
             awaitVisitorBootstrap = false,
             awaitVisitorForClient = { it.isWebLike },
+            onWebSessionInvalidated = {
+                poTokenProvider?.invalidateSession()
+                poTokensByVisitor.clear()
+                poTokensByClient.clear()
+            },
             language = language
         ) { res, clientConfig, attemptVisitor ->
             val status = res.optJSONObject("playabilityStatus")?.optString("status")
@@ -321,6 +349,9 @@ object PlayerExtractor {
                     clientName = clientConfig.diagnosticName
                 )
             }.filter { MediaSelection.isFreshRemoteSource(it) }
+            if (sources.isEmpty() && hasCipherOrNParamFormat(streaming)) {
+                hadUnresolvedCipherOrN = true
+            }
 
             val hasPairedAdaptive = sources.any { it.contentType == ContentType.ADAPTIVE_VIDEO } &&
                 sources.any { it.contentType == ContentType.AUDIO }
@@ -413,28 +444,46 @@ object PlayerExtractor {
                             captionHeaders = partialHeaders
                             retrySaved
                         } else {
-                            val bgErr = poTokenProvider?.lastErrorMessage()
-                            if (!bgErr.isNullOrBlank()) {
+                            val extra = buildList {
+                                if (hadUnresolvedCipherOrN) {
+                                    add(
+                                        InnerTubeAttemptFailure(
+                                            client = "PLAYER_JS",
+                                            message = "Stream formats required signature or n-param solving, but player.js failed to resolve them."
+                                        )
+                                    )
+                                }
+                                poTokenProvider?.lastErrorMessage()?.takeIf { it.isNotBlank() }?.let { bgErr ->
+                                    add(InnerTubeAttemptFailure(client = "BOTGUARD", message = bgErr))
+                                }
+                            }
+                            if (extra.isNotEmpty()) {
                                 throw InnerTubeCascadeException(
                                     endpoint = retryError.endpoint,
-                                    attempts = retryError.attempts + InnerTubeAttemptFailure(
-                                        client = "BOTGUARD",
-                                        message = bgErr
-                                    )
+                                    attempts = retryError.attempts + extra
                                 )
                             }
                             throw retryError
                         }
                     }
                 } else {
-                    val bgErr = poTokenProvider?.lastErrorMessage()
-                    if (!bgErr.isNullOrBlank()) {
+                    val extra = buildList {
+                        if (hadUnresolvedCipherOrN) {
+                            add(
+                                InnerTubeAttemptFailure(
+                                    client = "PLAYER_JS",
+                                    message = "Stream formats required signature or n-param solving, but player.js failed to resolve them."
+                                )
+                            )
+                        }
+                        poTokenProvider?.lastErrorMessage()?.takeIf { it.isNotBlank() }?.let { bgErr ->
+                            add(InnerTubeAttemptFailure(client = "BOTGUARD", message = bgErr))
+                        }
+                    }
+                    if (extra.isNotEmpty()) {
                         throw InnerTubeCascadeException(
                             endpoint = error.endpoint,
-                            attempts = error.attempts + InnerTubeAttemptFailure(
-                                client = "BOTGUARD",
-                                message = bgErr
-                            )
+                            attempts = error.attempts + extra
                         )
                     }
                     throw error

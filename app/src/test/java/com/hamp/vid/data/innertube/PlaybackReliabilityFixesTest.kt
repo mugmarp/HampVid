@@ -276,6 +276,7 @@ class PlaybackReliabilityFixesTest {
             })
             .build()
 
+        var invalidatedCallbackCount = 0
         val client = InnerTubeClient(httpClient = mockHttp)
         val result = client.postWithVisitorCascade(
             endpoint = "player",
@@ -283,6 +284,7 @@ class PlaybackReliabilityFixesTest {
             clientOrder = listOf(InnerTubeConstants.WEB_SAFARI, InnerTubeConstants.MWEB),
             region = "US",
             awaitVisitorBootstrap = true,
+            onWebSessionInvalidated = { invalidatedCallbackCount++ },
             validator = { data, _, _ ->
                 data.optJSONObject("playabilityStatus")?.optString("status") == "OK"
             }
@@ -292,6 +294,105 @@ class PlaybackReliabilityFixesTest {
         assertEquals(2, seenPlayerVisitors.size)
         assertEquals("CgtInitialVisitor123456789", seenPlayerVisitors[0].second)
         assertEquals("CgtRefreshedVisitor987654321", seenPlayerVisitors[1].second)
+        assertEquals(1, invalidatedCallbackCount)
         assertTrue("Expected sw.js_data refresh after LOGIN_REQUIRED", swCalls.get() >= 2)
+    }
+
+    @Test
+    fun `InnerTubeClient does not poison cached visitorData from LOGIN_REQUIRED response`() = runBlocking {
+        val mockHttp = OkHttpClient.Builder()
+            .addInterceptor(Interceptor { chain ->
+                val req = chain.request()
+                val url = req.url.toString()
+                when {
+                    url.contains("sw.js_data") -> response(
+                        req,
+                        """{"INNERTUBE_API_KEY":"AIzaSyDummyKeyForUnitTest00001","visitorData":"CgtCleanVisitor1234567890"}"""
+                    )
+                    url.contains("/youtubei/v1/player") -> response(
+                        req,
+                        JSONObject()
+                            .put(
+                                "responseContext",
+                                JSONObject().put("visitorData", "CgtPoisonedVisitor999999")
+                            )
+                            .put(
+                                "playabilityStatus",
+                                JSONObject()
+                                    .put("status", "LOGIN_REQUIRED")
+                                    .put("reason", "Sign in to confirm you're not a bot")
+                            )
+                            .toString()
+                    )
+                    else -> response(req, "{}", code = 404)
+                }
+            })
+            .build()
+
+        val client = InnerTubeClient(httpClient = mockHttp)
+        client.post(
+            endpoint = "player",
+            body = JSONObject().put("videoId", "abc123def45"),
+            clientConfig = InnerTubeConstants.WEB,
+            region = "US",
+            awaitVisitorBootstrap = true
+        )
+
+        assertEquals("CgtCleanVisitor1234567890", client.currentWebVisitorData())
+    }
+
+    @Test
+    fun `CipherDecipherer drops signatureCipher format and PlayerExtractor emits PLAYER_JS diagnostic`() = runBlocking {
+        val mockHttp = OkHttpClient.Builder()
+            .addInterceptor(Interceptor { chain ->
+                val req = chain.request()
+                val url = req.url.toString()
+                val futureEpochSec = (System.currentTimeMillis() / 1000L) + 3600L
+                when {
+                    url.contains("sw.js_data") -> response(
+                        req,
+                        """{"INNERTUBE_API_KEY":"AIzaSyDummyKeyForUnitTest00001","visitorData":"CgtTestVisitor1234567890"}"""
+                    )
+                    url.contains("/youtubei/v1/player") -> response(
+                        req,
+                        JSONObject()
+                            .put("playabilityStatus", JSONObject().put("status", "OK"))
+                            .put(
+                                "streamingData",
+                                JSONObject().put(
+                                    "formats",
+                                    JSONArray().put(
+                                        JSONObject()
+                                            .put("itag", 18)
+                                            .put(
+                                                "signatureCipher",
+                                                "s=abcd&sp=sig&url=https%3A%2F%2Frr1.googlevideo.com%2Fvideoplayback%3Fexpire%3D$futureEpochSec%26n%3Dabc"
+                                            )
+                                            .put("mimeType", "video/mp4; codecs=\"avc1.42001E, mp4a.40.2\"")
+                                            .put("height", 360)
+                                    )
+                                )
+                            )
+                            .toString()
+                    )
+                    else -> response(req, "Not Found", code = 404, contentType = "text/plain")
+                }
+            })
+            .build()
+
+        val client = InnerTubeClient(httpClient = mockHttp)
+        val failure = runCatching {
+            PlayerExtractor.extractPlayer(
+                client = client,
+                videoId = "abc123def45",
+                region = "US"
+            )
+        }.exceptionOrNull() as? InnerTubeCascadeException
+
+        assertTrue("Expected InnerTubeCascadeException when player.js fails", failure != null)
+        assertTrue(
+            "Expected PLAYER_JS diagnostic in cascade exception, got: ${failure?.message}",
+            failure!!.attempts.any { it.client == "PLAYER_JS" }
+        )
     }
 }

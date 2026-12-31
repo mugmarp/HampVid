@@ -492,7 +492,10 @@ class InnerTubeClient(
             }
             val raw = response.body?.string() ?: throw IOException("Empty response from InnerTube $cleanEndpoint")
             val json = JSONObject(raw)
-            learnVisitor(clientConfig, session, json)
+            val playabilityStatus = json.optJSONObject("playabilityStatus")?.optString("status")
+            if (playabilityStatus != "LOGIN_REQUIRED" && playabilityStatus != "AGE_CHECK_REQUIRED") {
+                learnVisitor(clientConfig, session, json)
+            }
             json
         }
     }
@@ -528,6 +531,7 @@ class InnerTubeClient(
         awaitVisitorBootstrap: Boolean = false,
         language: String = InnerTubeConstants.defaultLanguage(),
         awaitVisitorForClient: (InnerTubeClientConfig) -> Boolean = { awaitVisitorBootstrap },
+        onWebSessionInvalidated: suspend () -> Unit = {},
         validator: suspend (JSONObject, InnerTubeClientConfig, String?) -> Boolean
     ): CascadeResult {
         val attempts = mutableListOf<InnerTubeAttemptFailure>()
@@ -567,6 +571,7 @@ class InnerTubeClient(
                 if (config.isWebLike && providerStatus == "LOGIN_REQUIRED" && !refreshedWebSessionOnLoginRequired) {
                     refreshedWebSessionOnLoginRequired = true
                     invalidateWebSession(region)
+                    onWebSessionInvalidated()
                 }
             } catch (e: InnerTubeRequestException) {
                 attempts.add(

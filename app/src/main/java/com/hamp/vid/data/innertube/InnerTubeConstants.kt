@@ -25,7 +25,7 @@ data class InnerTubeClientConfig(
 object InnerTubeConstants {
     const val INNERTUBE_BASE_URL = "https://www.youtube.com/youtubei/v1"
     const val WATCH_WEB_USER_AGENT =
-        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.0.0 Safari/537.36"
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Safari/537.36"
 
     private const val CPN_ALPHABET = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
     private val secureRandom = SecureRandom()

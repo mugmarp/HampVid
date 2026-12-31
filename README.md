@@ -4,7 +4,7 @@ A dark-first, privacy-focused Android YouTube client built natively with Kotlin,
 
 ## Features
 
-- **Cinematic Dark Interface & Adaptive Shell**: Deep `#050507` canvas paired with `#E84A27` accents, bundled `Outfit` typography, rounded-top bottom navigation bar (`Compact`) / navigation rail (`Medium`/`Expanded`), and theme switching (`Dark` / `Light` / `System`).
+- **Dark Interface & Adaptive Shell**: Deep `#050507` canvas paired with `#E84A27` accents, bundled `Outfit` typography, rounded-top bottom navigation bar (`Compact`) / navigation rail (`Medium`/`Expanded`), and theme switching (`Dark` / `Light` / `System`).
 - **Client-Side InnerTube Discovery**: Live personalized home feed (`FeedMode`: `For you`, `Balanced`, `Explore`), category chips (including live `Subscriptions`), debounced search with autocomplete, channel pages, Shorts (2-column grid + vertical pager player), threaded comments (`Top`/`Newest`), related videos, and hybrid BotGuard PO token generation (`HybridPoTokenProvider`: headless WebView primary + in-process Rhino `1.8.1` fallback).
 - **Native Media3 ExoPlayer & Split Minimization**: Adaptive HLS, DASH, progressive MP4, and paired video/audio playback across an 8-client InnerTube cascade with safe AVC compatibility fallback, quality locks, playback speed (`0.25x`–`3.0x`), WebVTT closed captions, fullscreen-only aspect-ratio switching, SponsorBlock segment skipping, and global sleep timer.
   - **Video:** Free-floating, resizable, edge-tuckable `FloatingMiniPlayer` (in-app) and OS Picture-in-Picture (background).
@@ -125,7 +125,7 @@ app/src/main/java/com/hamp/vid/
 ## Testing & Verification
 
 ### 1. Deterministic JVM & Robolectric Suite (Offline)
-Runs 41 test files covering InnerTube/BotGuard/cipher parsing, `MediaSelection`, Account API/Room/Cloud sync isolation, Download transfer/store/muxing, navigation, and Compose UI Robolectric tests (`@Config(sdk = [35])`) without network dependencies:
+Runs 42 test files covering InnerTube/BotGuard/cipher parsing, `MediaSelection`, Account API/Room/Cloud sync isolation, Download transfer/store/muxing, navigation, and Compose UI Robolectric tests (`@Config(sdk = [35])`) without network dependencies:
 
 ```bash
 ./gradlew :app:testDebugUnitTest

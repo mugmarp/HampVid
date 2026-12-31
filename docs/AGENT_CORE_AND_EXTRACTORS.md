@@ -64,7 +64,7 @@ app/src/main/java/com/hamp/vid/
     - **Audio-only:** Full-width docked `MiniPlayerBar` (in-app only when minimized; stays on watch screen while toggled) / `HampVidPlaybackService` notification (background, **never** auto-enters PiP).
   - `bottomNavVisible` reacts to `bottomNavScrollConnection` (`hideThresholdPx = 56.dp`, `showThresholdPx = 16.dp`).
   - `bottomClearanceDp` measures the actual bottom bar height via `onSizeChanged` and feeds both `FloatingMiniPlayer` and `SnackbarHost`.
-- **`PlayerTrackAndRecoveryController.kt`**: Quality selection, manual resolution locks, safe AVC compatibility fallback (`switchToSafeAvcFallback`), network adaptation, and playback failure recovery. When a failure drops a manual quality lock, surface a user toast.
+- **`PlayerTrackAndRecoveryController.kt`**: Quality selection, manual resolution locks, safe AVC compatibility fallback (`switchToSafeAvcFallback`), network adaptation, and playback failure recovery. Tracks `failedPlaybackClients` from `PlaybackSource.clientName` on `403`/`410`/expiry errors and invokes `onRetryDetails(force, preserveQuality, excludeClients)` (cleared on `resetSessionState(resetExpiryCooldown = true)`). When a failure drops a manual quality lock, surface a user toast.
 - **`PlayerViewModel.kt`**: Coordinates `PlayerQueueController`, `PlayerTrackAndRecoveryController`, `PlayerSocialAndOfflineCoordinator`, and `PlayerSponsorBlockCoordinator`.
   - `toggleAudioOnlyMode()` safely works for both online AND `offlineOnly` downloads: when `cur.offlineOnly == true`, it leaves `audioOverride = null` and flips `audioOnlyMode` without triggering online network requests.
   - `openExternalVideo()` reuses the active ViewModel if the requested `videoId` already matches (zero reload).
@@ -104,11 +104,11 @@ Zero native `.so` libraries—100% Kotlin + Android platform `MediaExtractor`/`M
 | File | Responsibility |
 |---|---|
 | `InnerTubeConstants.kt` | 8 client configs, `clientCode()`, `generateCpn()` (`SecureRandom` 16-char), `buildHeaders()`, `buildContext()` |
-| `InnerTubeClient.kt` | Stateless OkHttp `4.12.0` transport (shared `ConnectionPool`), bootstrap caching (`apiKey`, `visitorData`, `playerId`), `InnerTubeCascadeException` |
-| `PlayerExtractor.kt` | Multi-client `/player` extraction cascade, `LiveState` classification, login/age-gate retry logic, caption fallback extraction |
+| `InnerTubeClient.kt` | Stateless OkHttp `4.12.0` transport (shared `ConnectionPool`), bootstrap caching (`apiKey`, `visitorData`, `playerId`), skips `learnVisitor` on `LOGIN_REQUIRED`/`AGE_CHECK_REQUIRED`, mid-cascade `WEB_FAMILY` refresh + `onWebSessionInvalidated` hook, `InnerTubeCascadeException` |
+| `PlayerExtractor.kt` | Multi-client `/player` extraction cascade, `LiveState` classification, `clientName` tagging on resolved sources, mid-cascade PoToken invalidation on web `LOGIN_REQUIRED`, `PLAYER_JS` diagnostic on unresolved cipher/`n` streams, caption fallback extraction |
 | `BrowseExtractor.kt` | `extractBrowse()`, `extractSearch()`, `extractChannelPage()`, `parseBrowseResponse()` (including Shorts `reelItemRenderer` / `shortsLockupViewModel`) |
 | `SearchSuggestionsClient.kt` | Debounced autocomplete via `suggestqueries-clients6.youtube.com` |
-| `CipherDecipherer.kt` | Public facade, LRU-64 `nSolutionCache` (`nSolutionMutex`), `decipherForTest()` hook, `streamingData` → `PlaybackSource` mapping |
+| `CipherDecipherer.kt` | Public facade, LRU-64 `nSolutionCache` (`nSolutionMutex`), fail-closed `return null` when `playerId`/`player.js` fails for ciphered or `n`-param URLs, `decipherForTest()` hook, `streamingData` → `PlaybackSource` mapping |
 | `PlayerScriptRepository.kt` | Fetches & disk-caches YouTube `player.js`, extracts `playerId`, `signatureTimestamp`, and `WAA` API key |
 | `PlayerJsParser.kt` | Regex/AST extraction of `sigOps`, `modernSig`, `sigBody`, `modernN`, `nFnBody` |
 | `PlayerJsEvaluator.kt` | Fast-path Kotlin execution for `sigOps`; Mozilla Rhino `1.8.1` (`evaluateRhinoModernCall` / `evaluateRhinoTransform`) for modern JS transforms & `n`-parameter challenges |
@@ -120,7 +120,7 @@ Zero native `.so` libraries—100% Kotlin + Android platform `MediaExtractor`/`M
 | `BotGuardRhinoRuntime.kt` | Minimal DOM/crypto shim for running BotGuard JS inside Rhino on JVM/Android |
 
 ### 3.2 InnerTube Client Profiles & Fallback Cascade
-Exact `defaultPlayerClientOrder` in `PlayerExtractor.kt:120-129`:
+Exact `defaultPlayerClientOrder` in `PlayerExtractor.kt:142-151`:
 1. **`ANDROID_VR`** (`1.71.26`, code `"28"`, Oculus Quest 3, Android 12L) — non-web, no web PoToken needed.
 2. **`VISIONOS`** (`0.1`, code `"101"`, visionOS 1.0, `isWebLike = true`).
 3. **`MWEB`** (`2.20260708.05.00`, code `"2"`, iPadOS Safari, `isWebLike = true`, `origin = https://m.youtube.com`).
@@ -128,13 +128,14 @@ Exact `defaultPlayerClientOrder` in `PlayerExtractor.kt:120-129`:
 5. **`IOS`** (`21.26.4`, code `"5"`, iPhone16,2, iPhone 18.3.2.22D82) — non-web.
 6. **`ANDROID`** (`21.26.364`, code `"3"`, Pixel 9, Android 15) — non-web.
 7. **`WEB_SAFARI`** (`clientName = "WEB"`, `2.20260708.00.00`, code `"1"`, macOS Safari, `isWebLike = true`, `diagnosticName = "WEB_SAFARI"`).
-8. **`WEB`** (`2.20260708.00.00`, code `"1"`, Windows Chrome 136, `isWebLike = true`).
+8. **`WEB`** (`2.20260708.00.00`, code `"1"`, Windows Chrome 159, `isWebLike = true`).
 
 **Key Extractor Rules:**
 - **Video ID Validation:** `extractPlayer` enforces `VIDEO_ID_REGEX.matches(videoId)` via `require(...)`.
 - **Client Exclusions & Login Retries:**
-  - `selectClientOrder(excludeClients)` filters by both `clientName` and `diagnosticName` (case-insensitive).
+  - `selectClientOrder(excludeClients)` filters by both `clientName` and `diagnosticName` (case-insensitive); passing `"WEB"` intentionally excludes both `WEB` and `WEB_SAFARI` (`Batch2PoTokenAndSyncTest`).
   - `selectLoginRetryClientOrder(excludeClients)` prioritizes `isWebLike` clients distinct by `clientName`.
+  - `InnerTubeClient.post()` skips `learnVisitor` when `playabilityStatus.status` is `LOGIN_REQUIRED` or `AGE_CHECK_REQUIRED`. `postWithVisitorCascade()` calls `invalidateWebSession(region)` and `onWebSessionInvalidated()` once after the first web-like `LOGIN_REQUIRED` response so `PlayerExtractor` clears PoTokens mid-cascade.
 - **Header Discipline (`InnerTubeConstants.buildHeaders`):**
   - Always sends `X-YouTube-Client-Name` (numeric `clientCode`), `X-YouTube-Client-Version`, `X-Goog-Api-Format-Version: 2`, `Accept-Language`.
   - Sends `X-Goog-Visitor-Id` whenever `visitorData` is available.
@@ -149,10 +150,10 @@ Exact `defaultPlayerClientOrder` in `PlayerExtractor.kt:120-129`:
 - **`CipherDecipherer.nSolutionCache`**: LRU-64 guarded by `nSolutionMutex`, keyed by `"$playerId:$n"`.
 - **Sig resolution order:** fast-path Kotlin `sigOps` → Rhino `modernSig` → Rhino `sigBody` (`sigParam`).
 - **`n`-challenge resolution order:** Rhino `modernN` → Rhino `nFnBody` (defaults param to `"a"`).
-- **Guardrail:** Reject `n` results that are blank, start with `"enhanced_except_"`, or equal the unmodified input `n`.
+- **Guardrail:** Reject `n` results that are blank, start with `"enhanced_except_"`, or equal the unmodified input `n`. When `effectivePlayerId` is null or `loadPlayerCache()` fails for any ciphered or `n`-param URL, `CipherDecipherer` returns `null` (fail-closed) so the cascade advances, and `PlayerExtractor` appends a `PLAYER_JS` diagnostic entry if all clients fail.
 - **Testing:** `CipherDecipherer.decipherForTest(playerJs, s, n)` runs completely offline against captured `player.js` fixtures.
 
-### 3.4 Hybrid BotGuard PoToken Stack (No GmsCore Replay!)
+### 3.4 Hybrid BotGuard PoToken Stack (No GmsCore Replay)
 - **Architecture:** `HybridPoTokenProvider(primary = WebViewBotGuardPoTokenProvider, fallback = AndroidBotGuardPoTokenProvider)`.
   1. Tries headless WebView BotGuard first; if it returns null/empty, falls back to Rhino `1.8.1`.
   2. Cancellation (`CancellationException`) is **always rethrown**, never swallowed.
@@ -252,7 +253,7 @@ HampVid separates **identity** from **YouTube OAuth scope**:
 | Firestore rules | `firebase emulators:exec --only firestore "node --test firestore.test.js"` | Verifies owner isolation, immutability, deny-all |
 
 **High-Value Test Suites for Critical Paths:**
-- Extractors/PoToken/Captions: `Batch2PoTokenAndSyncTest`, `BrowseExtractorMetadataTest`, `CaptionsAndPlaybackLogicTest`, `PlaybackExtractionPipelineTest`, `YouTubeRepositoryDiscoveryTest`.
+- Extractors/PoToken/Captions: `Batch2PoTokenAndSyncTest`, `BrowseExtractorMetadataTest`, `CaptionsAndPlaybackLogicTest`, `PlaybackExtractionPipelineTest`, `PlaybackReliabilityFixesTest`, `YouTubeRepositoryDiscoveryTest`.
 - Auth/Sync/Cloud: `Phase3SyncTest`, `YouTubeAccountSyncTest`, `CloudSyncAndUiTest`, `Phase4HistoryQueueAndIsolationTest`, `DislikePersistenceTest`.
 - Downloads: `DownloadPhase1FoundationTest`, `DownloadPhase1Test`, `DownloadPhase2ComposerTest`, `DownloadsHubLogicTest`, `TransferAndStoreTest`, `Phase5ControlsAndBackupTest`.
 - Playback/UI/Nav: `SettingsGraphNavigationTest`, `AuditFixesQueueTest`, `Batch1AuditFixesTest`, `DeepAuditFixesTest`, `FloatingMiniPlayerMathTest`, `Phase3PlaybackTest`, `PlayerGestureUtilsTest`, `PlayerPipAndBackgroundTest`, `PlayerQueueLogicTest`.
