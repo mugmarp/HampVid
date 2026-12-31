@@ -27,6 +27,7 @@ internal class PlayerTrackAndRecoveryController(
 ) {
     companion object {
         private const val AUTO_STEP_COOLDOWN_MS = 12_000L
+        private const val MAX_CROSS_CLIENT_RETRIES = 4
     }
 
     var networkProfile: NetworkPlaybackProfile = initialNetworkProfile
@@ -705,14 +706,20 @@ internal class PlayerTrackAndRecoveryController(
         val looksExpiredError = errorMessage?.contains("403") == true ||
             errorMessage?.contains("410") == true ||
             errorMessage?.contains("expired", ignoreCase = true) == true
+        val currentClient = current?.clientName?.takeIf { it.isNotBlank() }
+        val cooldownElapsed = now - lastExpiryRecoveryAt >= 30_000L
+        val canAdvanceToNewClient = looksExpiredError &&
+            currentClient != null &&
+            currentClient !in failedPlaybackClients &&
+            failedPlaybackClients.size < MAX_CROSS_CLIENT_RETRIES
         val shouldRefreshBeforeFallback = !state.offlineOnly &&
             current != null &&
-            now - lastExpiryRecoveryAt >= 30_000L &&
+            (cooldownElapsed || canAdvanceToNewClient) &&
             (!MediaSelection.isFreshRemoteSource(current, now) || (latestPlaybackPosMsProvider() > 15_000L && looksExpiredError))
         if (shouldRefreshBeforeFallback) {
             lastExpiryRecoveryAt = now
             if (looksExpiredError) {
-                current.clientName?.takeIf { it.isNotBlank() }?.let { failedPlaybackClients.add(it) }
+                currentClient?.let { failedPlaybackClients.add(it) }
             }
             onRetryDetails(true, true, if (looksExpiredError) failedPlaybackClients.toSet() else emptySet())
             return true
@@ -780,10 +787,10 @@ internal class PlayerTrackAndRecoveryController(
             }
             return true
         }
-        if (!state.offlineOnly && current != null && now - lastExpiryRecoveryAt >= 30_000L) {
+        if (!state.offlineOnly && current != null && (cooldownElapsed || canAdvanceToNewClient)) {
             lastExpiryRecoveryAt = now
             if (looksExpiredError) {
-                current.clientName?.takeIf { it.isNotBlank() }?.let { failedPlaybackClients.add(it) }
+                currentClient?.let { failedPlaybackClients.add(it) }
             }
             onRetryDetails(true, false, if (looksExpiredError) failedPlaybackClients.toSet() else emptySet())
             return true

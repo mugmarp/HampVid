@@ -116,6 +116,28 @@ class PlaybackReliabilityFixesTest {
         nowMs += 31_000L
         assertTrue(controller.onPlaybackFailed("Codec initialization failed"))
         assertEquals(Triple(true, false, emptySet<String>()), retries.last())
+
+        // Rapid cross-client 403 failover within the 30s cooldown advances up to MAX_CROSS_CLIENT_RETRIES (4)
+        controller.resetSessionState(resetExpiryCooldown = true)
+        retries.clear()
+        val rapidClients = listOf("ANDROID_VR", "VISIONOS", "MWEB", "TVHTML5", "IOS")
+        for (idx in 0 until 4) {
+            nowMs += 2_000L // well inside 30_000L cooldown
+            state.value = state.value.copy(
+                allCandidates = listOf(state.value.allCandidates.first().copy(clientName = rapidClients[idx]))
+            )
+            assertTrue("Expected rapid failover on ${rapidClients[idx]}", controller.onPlaybackFailed("HTTP 403 Forbidden"))
+        }
+        assertEquals(4, retries.size)
+        assertEquals(setOf("ANDROID_VR", "VISIONOS", "MWEB", "TVHTML5"), retries.last().third)
+
+        // 5th rapid 403 inside 30s respects the cooldown cap and does not retry yet
+        nowMs += 2_000L
+        state.value = state.value.copy(
+            allCandidates = listOf(state.value.allCandidates.first().copy(clientName = rapidClients[4]))
+        )
+        assertFalse(controller.onPlaybackFailed("HTTP 403 Forbidden"))
+        assertEquals(4, retries.size)
     }
 
     @Test

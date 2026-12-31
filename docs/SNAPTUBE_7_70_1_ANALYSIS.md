@@ -252,7 +252,7 @@ Verified against HampVid's current repo (`okhttp 4.12.0`, `mozilla-rhino 1.8.1`,
 | `quotaExceeded` / `dailyLimitExceeded` | `YouTubeAccountApi.kt:671`, `AppErrorMapper.kt:248, 492` | Surfaces structured quota-exceeded `UserFacingError`. |
 | `subscriptionDuplicate` | `YouTubeSyncRepository.kt:324, 546`, `AppErrorMapper.kt:500` | Fetches existing `subscriptionId` and reconciles Room without failing sync. |
 | `channelNotFound` / `404` | `YouTubeSyncRepository.kt:320` | Stops retrying missing channel; treats `404` on unsubscribe as success. |
-| `LOGIN_REQUIRED` / `AGE_CHECK_REQUIRED` | `PlayerExtractor.kt:283, 429`, `InnerTubeClient.kt:495–498, 565`, `AppErrorMapper.kt:426–434` | Avoids poisoning `visitorData`, refreshes `WEB_FAMILY` + PoTokens mid-cascade, and maps structured verification/age-gate errors. |
+| `LOGIN_REQUIRED` / `AGE_CHECK_REQUIRED` | `PlayerExtractor.kt:283, 429`, `InnerTubeClient.kt:497, 572`, `AppErrorMapper.kt:426–434` | Avoids poisoning `visitorData`, refreshes `WEB_FAMILY` + PoTokens mid-cascade, and maps structured verification/age-gate errors. |
 | `HTTP 403` (WebView sub-resource) | `WebViewBotGuardPoTokenProvider.kt:336–342, 625–626` | Intentionally blocks unrelated network requests inside headless BotGuard WebView. |
 
 #### 16. CI, Signing & Supply-Chain Comparison

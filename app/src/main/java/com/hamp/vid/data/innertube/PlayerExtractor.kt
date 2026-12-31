@@ -614,7 +614,8 @@ object PlayerExtractor {
                             region = region,
                             language = language
                         )
-                    }.getOrNull()
+                    }.onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }
+                        .getOrNull()
                     val initial = continued?.let {
                         withContext(Dispatchers.Default) { runCatching { parseCommentsPage(it) }.getOrNull() }
                     }
@@ -629,10 +630,12 @@ object PlayerExtractor {
                 if (resolvedComments != null) comments = resolvedComments
                 true
             }
-        }
+        }.onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }
 
         if (related.isEmpty()) {
-            related = runCatching { extractRelatedVideos(client, videoId, region, language) }.getOrDefault(emptyList())
+            related = runCatching { extractRelatedVideos(client, videoId, region, language) }
+                .onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }
+                .getOrDefault(emptyList())
         }
         val commentsErr = if (comments == null) "Comments could not be loaded." else null
         return WatchNextResult(relatedVideos = related, comments = comments, commentsError = commentsErr)
@@ -831,7 +834,8 @@ object PlayerExtractor {
                         region = region,
                         language = language
                     )
-                }.getOrNull() ?: return@postWithCascade false
+                }.onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }
+                    .getOrNull() ?: return@postWithCascade false
                 val initial = withContext(Dispatchers.Default) { runCatching { parseCommentsPage(continued) }.getOrNull() }
                     ?: return@postWithCascade false
                 resolvedPage = initial.copy(

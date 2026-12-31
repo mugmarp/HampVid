@@ -190,7 +190,8 @@ object CipherDecipherer {
             val pid = effectivePlayerId ?: return null
             val cache = playerCacheEntry ?: runCatching {
                 PlayerScriptRepository.loadPlayerCache(httpClient, pid).also { playerCacheEntry = it }
-            }.getOrNull() ?: return null
+            }.onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }
+                .getOrNull() ?: return null
 
             val builder = httpUrl.newBuilder()
             if (isCiphered) {
@@ -221,7 +222,9 @@ object CipherDecipherer {
                 builder.setQueryParameter(cipher.sp, signature)
             }
             if (nParam != null) {
-                val solved = runCatching { solveNParam(pid, nParam, cache) }.getOrNull() ?: return null
+                val solved = runCatching { solveNParam(pid, nParam, cache) }
+                    .onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }
+                    .getOrNull() ?: return null
                 builder.setQueryParameter("n", solved)
             }
             if (!poToken.isNullOrBlank() && httpUrl.queryParameter("pot") == null) {
