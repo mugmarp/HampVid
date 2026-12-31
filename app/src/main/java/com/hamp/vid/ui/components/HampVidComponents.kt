@@ -399,14 +399,36 @@ fun HampVidBottomBarSurface(
     borderColor: Color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.75f),
     content: @Composable () -> Unit
 ) {
+    val shape = RoundedCornerShape(topStart = cornerRadius, topEnd = cornerRadius)
     Surface(
         color = containerColor,
         tonalElevation = 2.dp,
-        modifier = modifier.fillMaxWidth()
+        shape = shape,
+        modifier = modifier
+            .fillMaxWidth()
+            .drawWithContent {
+                drawContent()
+                val r = cornerRadius.toPx().coerceAtMost(minOf(size.width / 2f, size.height))
+                val strokeWidth = 0.75.dp.toPx()
+                val half = strokeWidth / 2f
+                val path = Path().apply {
+                    moveTo(half, r)
+                    if (r > 0f) {
+                        quadraticTo(half, half, r, half)
+                        lineTo(size.width - r, half)
+                        quadraticTo(size.width - half, half, size.width - half, r)
+                    } else {
+                        moveTo(0f, half)
+                        lineTo(size.width, half)
+                    }
+                }
+                drawPath(
+                    path = path,
+                    color = borderColor,
+                    style = Stroke(width = strokeWidth)
+                )
+            }
     ) {
-        Column(modifier = Modifier.fillMaxWidth()) {
-            HorizontalDivider(color = borderColor, thickness = 0.5.dp)
-            content()
-        }
+        content()
     }
 }

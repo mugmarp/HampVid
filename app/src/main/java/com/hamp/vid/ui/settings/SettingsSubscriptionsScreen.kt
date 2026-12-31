@@ -36,6 +36,7 @@ import com.hamp.vid.ui.theme.HampVidSemantic
 fun SettingsSubscriptionsScreen(
     viewModel: ProfileSettingsViewModel,
     onBack: () -> Unit,
+    onOpenChannel: (String, String, String) -> Unit = { _, _, _ -> },
     modifier: Modifier = Modifier
 ) {
     val subscriptions by viewModel.subscriptions.collectAsStateWithLifecycle()
@@ -114,7 +115,10 @@ fun SettingsSubscriptionsScreen(
                             actionLabel = "Unsubscribe",
                             isDestructiveStyle = true,
                             hasNewBadge = hasNew,
-                            onRowClick = if (hasNew) ({ viewModel.markChannelSeen(sub.channelId) }) else null,
+                            onRowClick = {
+                                if (hasNew) viewModel.markChannelSeen(sub.channelId)
+                                onOpenChannel(sub.channelId, sub.name, sub.thumbnail)
+                            },
                             onAction = { unsubscribeTarget = sub }
                         )
                         if (idx < subscriptions.lastIndex) {

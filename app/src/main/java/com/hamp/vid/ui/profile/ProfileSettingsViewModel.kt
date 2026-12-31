@@ -46,6 +46,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
@@ -502,6 +503,10 @@ class ProfileSettingsViewModel(
 
     val storageUsedMB: StateFlow<Double?> = downloadRepository.storageUsedMB
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
+
+    val completedDownloadCount: StateFlow<Int> = downloadRepository.downloads
+        .map { items -> items.count { it.status == "completed" } }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 0)
 
     fun signInAndAuthorize(
         activity: Activity,

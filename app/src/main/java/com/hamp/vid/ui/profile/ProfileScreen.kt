@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.ContextWrapper
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -24,6 +25,7 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -34,23 +36,31 @@ import androidx.compose.material.icons.automirrored.outlined.List
 import androidx.compose.material.icons.filled.AccountCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CloudDone
-import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Sync
+import androidx.compose.material.icons.outlined.BookmarkBorder
+import androidx.compose.material.icons.outlined.CloudQueue
+import androidx.compose.material.icons.outlined.DownloadForOffline
+import androidx.compose.material.icons.outlined.Explore
+import androidx.compose.material.icons.outlined.FastForward
+import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.Info
+import androidx.compose.material.icons.outlined.Palette
 import androidx.compose.material.icons.outlined.PeopleOutline
 import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material.icons.outlined.ThumbUp
+import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
@@ -63,6 +73,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -75,10 +86,21 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
 import com.hamp.vid.R
+import com.hamp.vid.data.AppErrorMapper
+import com.hamp.vid.data.FeedMode
+import com.hamp.vid.data.SubscriptionChannelStatus
 import com.hamp.vid.data.db.SubscriptionEntity
+import com.hamp.vid.domain.ErrorContext
+import com.hamp.vid.ui.components.FriendlyErrorCard
+import com.hamp.vid.ui.components.HampVidTopBarSurface
+import com.hamp.vid.ui.components.SignOutConfirmDialog
+import com.hamp.vid.ui.components.mutedAvatarColor
+import com.hamp.vid.ui.home.HampBrandMark
+import com.hamp.vid.ui.theme.HampVidColors
 import com.hamp.vid.ui.theme.HampVidSemantic
 import java.text.DateFormat
 import java.util.Date
+import java.util.Locale
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -87,7 +109,11 @@ fun ProfileScreen(
     onOpenSettings: () -> Unit,
     onOpenLibraryTab: (String) -> Unit,
     modifier: Modifier = Modifier,
-    cloudSyncError: String? = null
+    cloudSyncError: String? = null,
+    onOpenChannel: (String, String, String) -> Unit = { _, _, _ -> },
+    onOpenAppearanceSettings: () -> Unit = onOpenSettings,
+    onOpenPlaybackSettings: () -> Unit = onOpenSettings,
+    onOpenSponsorBlockSettings: () -> Unit = onOpenSettings
 ) {
     val authState by viewModel.authState.collectAsStateWithLifecycle()
     val history by viewModel.history.collectAsStateWithLifecycle()
@@ -96,12 +122,37 @@ fun ProfileScreen(
     val savedIds by viewModel.savedVideoIds.collectAsStateWithLifecycle()
     val playlists by viewModel.playlists.collectAsStateWithLifecycle()
     val subscriptions by viewModel.subscriptions.collectAsStateWithLifecycle()
+    val completedDownloads by viewModel.completedDownloadCount.collectAsStateWithLifecycle()
+    val storageUsedMB by viewModel.storageUsedMB.collectAsStateWithLifecycle()
     val pendingMutationCount by viewModel.pendingMutationCount.collectAsStateWithLifecycle()
     val showSubscriptionBadges by viewModel.showSubscriptionBadges.collectAsStateWithLifecycle()
     val subscriptionStatuses by viewModel.subscriptionStatuses.collectAsStateWithLifecycle()
+    val themeMode by viewModel.themeMode.collectAsStateWithLifecycle()
+    val feedMode by viewModel.feedMode.collectAsStateWithLifecycle()
+    val dataSaverMode by viewModel.dataSaverMode.collectAsStateWithLifecycle()
+    val maxAutoQualityHeight by viewModel.maxAutoQualityHeight.collectAsStateWithLifecycle()
+    val sponsorBlockEnabled by viewModel.sponsorBlockEnabled.collectAsStateWithLifecycle()
+
     val unreadSubCount = if (showSubscriptionBadges) {
         subscriptions.count { subscriptionStatuses[it.channelId]?.hasNewVideo == true }
     } else 0
+
+    val downloadsSubtitle = remember(storageUsedMB, completedDownloads) {
+        val mb = storageUsedMB
+        when {
+            mb != null && mb >= 1024.0 -> String.format(Locale.US, "%.1f GB used", mb / 1024.0)
+            mb != null && mb >= 0.1 -> String.format(Locale.US, "%.0f MB used", mb)
+            completedDownloads > 0 -> "Available offline"
+            else -> "Offline videos"
+        }
+    }
+    val qualitySummary = remember(dataSaverMode, maxAutoQualityHeight) {
+        when {
+            dataSaverMode -> "Data saver"
+            maxAutoQualityHeight > 0 -> "${maxAutoQualityHeight}p max"
+            else -> "Auto"
+        }
+    }
 
     val context = LocalContext.current
     val activity = remember(context) { context.findActivity() }
@@ -128,7 +179,7 @@ fun ProfileScreen(
             .background(MaterialTheme.colorScheme.background),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        com.hamp.vid.ui.components.HampVidTopBarSurface {
+        HampVidTopBarSurface {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -138,57 +189,106 @@ fun ProfileScreen(
                 horizontalArrangement = Arrangement.spacedBy(14.dp)
             ) {
                 val avatarUrl = authState.avatarUrl
-                if (authState.isSignedIn && !avatarUrl.isNullOrBlank()) {
-                    AsyncImage(
-                        model = avatarUrl,
-                        contentDescription = authState.displayName ?: "Google account avatar",
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier
-                            .size(54.dp)
-                            .clip(CircleShape)
-                            .background(MaterialTheme.colorScheme.surfaceVariant)
-                    )
-                } else {
-                    Box(
-                        modifier = Modifier
-                            .size(54.dp)
-                            .clip(CircleShape)
-                            .background(MaterialTheme.colorScheme.primary),
-                        contentAlignment = Alignment.Center
-                    ) {
+                when {
+                    authState.isSignedIn && !avatarUrl.isNullOrBlank() -> {
+                        AsyncImage(
+                            model = avatarUrl,
+                            contentDescription = authState.displayName ?: "Google account avatar",
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier
+                                .size(48.dp)
+                                .clip(CircleShape)
+                                .background(MaterialTheme.colorScheme.surfaceVariant)
+                                .border(0.75.dp, MaterialTheme.colorScheme.outlineVariant, CircleShape)
+                        )
+                    }
+                    authState.isSignedIn -> {
                         val initial = authState.displayName
-                            ?.takeIf { authState.isSignedIn && it.isNotBlank() }
+                            ?.takeIf { it.isNotBlank() }
                             ?.take(1)
                             ?.uppercase()
                             ?: "H"
-                        Text(
-                            text = initial,
-                            color = MaterialTheme.colorScheme.onPrimary,
-                            style = MaterialTheme.typography.displaySmall,
-                            fontWeight = FontWeight.Bold
-                        )
+                        Box(
+                            modifier = Modifier
+                                .size(48.dp)
+                                .clip(CircleShape)
+                                .background(MaterialTheme.colorScheme.surfaceVariant)
+                                .border(0.75.dp, MaterialTheme.colorScheme.outlineVariant, CircleShape),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = initial,
+                                color = MaterialTheme.colorScheme.onBackground,
+                                style = MaterialTheme.typography.titleLarge,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+                    else -> {
+                        Box(
+                            modifier = Modifier
+                                .size(48.dp)
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(MaterialTheme.colorScheme.surfaceVariant)
+                                .border(0.75.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(14.dp)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            HampBrandMark(size = 38)
+                        }
                     }
                 }
-                Column(modifier = Modifier.weight(1f)) {
+
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(3.dp)
+                ) {
                     Text(
                         text = authState.displayName?.takeIf { authState.isSignedIn && it.isNotBlank() }
                             ?: stringResource(R.string.profile_title_anonymous),
-                        style = MaterialTheme.typography.headlineSmall,
+                        style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.Bold,
                         color = MaterialTheme.colorScheme.onBackground,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
-                    authState.email?.takeIf { authState.isSignedIn && it.isNotBlank() }?.let { email ->
-                        Spacer(modifier = Modifier.height(2.dp))
-                        Text(
-                            text = email,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        val isSynced = authState.hasYouTubeScope || authState.isCloudSynced
+                        val statusLabel = when {
+                            pendingMutationCount > 0 && isSynced -> "Sync pending"
+                            isSynced -> "Synced"
+                            else -> "Local mode"
+                        }
+                        val statusColor = when {
+                            isSynced -> HampVidSemantic.colors.success
+                            else -> HampVidSemantic.colors.foregroundMuted
+                        }
+                        Surface(
+                            color = statusColor.copy(alpha = 0.14f),
+                            shape = RoundedCornerShape(6.dp)
+                        ) {
+                            Text(
+                                text = statusLabel,
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = statusColor,
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                            )
+                        }
+                        authState.email?.takeIf { authState.isSignedIn && it.isNotBlank() }?.let { email ->
+                            Text(
+                                text = email,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = HampVidSemantic.colors.foregroundMuted,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
                     }
                 }
+
                 IconButton(
                     onClick = onOpenSettings,
                     modifier = Modifier.testTag("profile_settings_button")
@@ -207,87 +307,120 @@ fun ProfileScreen(
                 .weight(1f)
                 .fillMaxWidth()
                 .widthIn(max = 840.dp),
-            contentPadding = PaddingValues(top = 14.dp, bottom = 28.dp)
+            contentPadding = PaddingValues(top = 14.dp, bottom = 32.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
-            item(key = "stats_row") {
-                Row(
+            // 2×2 Library Grid — generous targets, tabular numerals, zero clipping
+            item(key = "library_grid") {
+                Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 14.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        .padding(horizontal = 16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    StatPill(
-                        label = "History",
-                        value = history.size.toString(),
-                        onClick = { onOpenLibraryTab("history") },
-                        testTag = "profile_stat_history",
-                        modifier = Modifier.weight(1f)
-                    )
-                    StatPill(
-                        label = "Liked",
-                        value = likedIds.size.toString(),
-                        onClick = { onOpenLibraryTab("liked") },
-                        testTag = "profile_stat_liked",
-                        modifier = Modifier.weight(1f)
-                    )
-                    StatPill(
-                        label = "Saved",
-                        value = savedIds.size.toString(),
-                        onClick = { onOpenLibraryTab("saved") },
-                        testTag = "profile_stat_saved",
-                        modifier = Modifier.weight(1f)
-                    )
-                    StatPill(
-                        label = "Subscriptions",
-                        value = subscriptions.size.toString(),
-                        onClick = { showSubscriptionsSheet = true },
-                        testTag = "profile_stat_following",
-                        modifier = Modifier.weight(1f)
-                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        LibraryTileCard(
+                            icon = Icons.Outlined.History,
+                            title = "History",
+                            subtitle = "Watch history",
+                            count = history.size.toString(),
+                            onClick = { onOpenLibraryTab("history") },
+                            testTag = "profile_stat_history",
+                            modifier = Modifier.weight(1f)
+                        )
+                        LibraryTileCard(
+                            icon = Icons.Outlined.ThumbUp,
+                            title = "Liked",
+                            subtitle = "Liked videos",
+                            count = likedIds.size.toString(),
+                            onClick = { onOpenLibraryTab("liked") },
+                            testTag = "profile_stat_liked",
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        LibraryTileCard(
+                            icon = Icons.Outlined.BookmarkBorder,
+                            title = "Saved",
+                            subtitle = "Watch later",
+                            count = savedIds.size.toString(),
+                            onClick = { onOpenLibraryTab("saved") },
+                            testTag = "profile_stat_saved",
+                            modifier = Modifier.weight(1f)
+                        )
+                        LibraryTileCard(
+                            icon = Icons.Outlined.DownloadForOffline,
+                            title = "Downloads",
+                            subtitle = downloadsSubtitle,
+                            count = completedDownloads.toString(),
+                            onClick = { onOpenLibraryTab("offline") },
+                            testTag = "profile_stat_downloads",
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
                 }
             }
 
+            // De-shouted Account & Backup card — calm tonal surface, restrained action
             item(key = "account_bridge") {
-                Column(modifier = Modifier.padding(horizontal = 14.dp, vertical = 20.dp)) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
                     Text(
-                        text = "YouTube Account Sync (Optional)",
+                        text = "Account & Backup",
                         style = MaterialTheme.typography.titleSmall,
                         fontWeight = FontWeight.Bold,
                         color = MaterialTheme.colorScheme.onBackground
                     )
-                    Spacer(modifier = Modifier.height(10.dp))
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(14.dp))
+                            .clip(RoundedCornerShape(16.dp))
                             .background(HampVidSemantic.colors.cardBackground)
-                            .border(0.5.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(14.dp))
+                            .border(0.5.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(16.dp))
                             .padding(14.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
+                            val isCloud = authState.hasYouTubeScope || authState.isCloudSynced
                             Box(
                                 modifier = Modifier
                                     .size(36.dp)
                                     .clip(RoundedCornerShape(10.dp))
-                                    .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.15f)),
+                                    .background(
+                                        if (isCloud) HampVidSemantic.colors.success.copy(alpha = 0.14f)
+                                        else MaterialTheme.colorScheme.surfaceVariant
+                                    ),
                                 contentAlignment = Alignment.Center
                             ) {
                                 Icon(
                                     imageVector = when {
                                         authState.hasYouTubeScope -> Icons.Filled.CloudDone
                                         authState.isSignedIn -> Icons.Filled.AccountCircle
-                                        else -> Icons.Filled.Lock
+                                        else -> Icons.Outlined.CloudQueue
                                     },
                                     contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.primary,
+                                    tint = if (isCloud) HampVidSemantic.colors.success
+                                    else MaterialTheme.colorScheme.onSurfaceVariant,
                                     modifier = Modifier.size(18.dp)
                                 )
                             }
-                            Column(modifier = Modifier.weight(1f)) {
+                            Column(
+                                modifier = Modifier.weight(1f),
+                                verticalArrangement = Arrangement.spacedBy(2.dp)
+                            ) {
                                 Text(
                                     text = when {
                                         authState.hasYouTubeScope -> "Cloud + YouTube Sync"
@@ -296,36 +429,23 @@ fun ProfileScreen(
                                         else -> "Local Library"
                                     },
                                     style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.SemiBold,
                                     color = MaterialTheme.colorScheme.onBackground
                                 )
                                 val lastSyncedAt = authState.lastSyncedAt
                                 val subtitleText = when {
                                     lastSyncedAt != null ->
                                         "Synced ${DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT).format(Date(lastSyncedAt))}"
+                                    pendingMutationCount > 0 && isCloud ->
+                                        "$pendingMutationCount change${if (pendingMutationCount == 1) "" else "s"} waiting to sync"
                                     authState.isCloudSynced -> "Backed up privately"
                                     authState.isSignedIn -> "Authorize to sync YouTube"
                                     else -> "Optional backup & YouTube sync"
                                 }
                                 Text(
                                     text = subtitleText,
-                                    style = MaterialTheme.typography.labelMedium,
+                                    style = MaterialTheme.typography.bodySmall,
                                     color = HampVidSemantic.colors.foregroundMuted
-                                )
-                            }
-                            Box(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(6.dp))
-                                    .background(HampVidSemantic.colors.success.copy(alpha = 0.15f))
-                                    .padding(horizontal = 8.dp, vertical = 4.dp)
-                            ) {
-                                Text(
-                                    text = when {
-                                        authState.hasYouTubeScope || authState.isCloudSynced -> "Cloud"
-                                        else -> "Local"
-                                    },
-                                    style = MaterialTheme.typography.labelMedium,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = HampVidSemantic.colors.success
                                 )
                             }
                         }
@@ -382,21 +502,22 @@ fun ProfileScreen(
                                 }
                             }
                         }
+
                         val profileErrorRaw = authState.errorMessage ?: cloudSyncError
                         if (!profileErrorRaw.isNullOrBlank()) {
                             val profileErrorContext = if (authState.errorMessage != null) {
-                                com.hamp.vid.domain.ErrorContext.AUTH
+                                ErrorContext.AUTH
                             } else {
-                                com.hamp.vid.domain.ErrorContext.CLOUD_SYNC
+                                ErrorContext.CLOUD_SYNC
                             }
                             val authErrorDetail = authState.errorDetail.takeIf { authState.errorMessage != null }
                             val mapped = remember(authErrorDetail, profileErrorRaw, profileErrorContext) {
-                                authErrorDetail ?: com.hamp.vid.data.AppErrorMapper.fromMessage(
+                                authErrorDetail ?: AppErrorMapper.fromMessage(
                                     rawMessage = profileErrorRaw,
                                     context = profileErrorContext
                                 )
                             }
-                            com.hamp.vid.ui.components.FriendlyErrorCard(
+                            FriendlyErrorCard(
                                 error = mapped,
                                 compact = true,
                                 testTagPrefix = "profile_error"
@@ -404,7 +525,7 @@ fun ProfileScreen(
                         }
 
                         if (!authState.isSignedIn) {
-                            Button(
+                            OutlinedButton(
                                 onClick = {
                                     activity?.let { act ->
                                         viewModel.signInAndAuthorize(
@@ -415,21 +536,30 @@ fun ProfileScreen(
                                     }
                                 },
                                 enabled = !authState.isAuthorizing && activity != null,
-                                colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary),
+                                border = BorderStroke(0.75.dp, MaterialTheme.colorScheme.outlineVariant),
+                                colors = ButtonDefaults.outlinedButtonColors(
+                                    contentColor = MaterialTheme.colorScheme.onBackground
+                                ),
+                                shape = RoundedCornerShape(12.dp),
                                 modifier = Modifier
                                     .fillMaxWidth()
+                                    .heightIn(min = 48.dp)
                                     .testTag("profile_google_signin_button")
                             ) {
                                 if (authState.isAuthorizing) {
                                     CircularProgressIndicator(
                                         modifier = Modifier.size(16.dp),
                                         strokeWidth = 2.dp,
-                                        color = MaterialTheme.colorScheme.onPrimary
+                                        color = MaterialTheme.colorScheme.onBackground
                                     )
                                     Spacer(Modifier.width(8.dp))
                                     Text("Connecting…")
                                 } else {
-                                    Icon(Icons.Filled.AccountCircle, contentDescription = null)
+                                    Icon(
+                                        imageVector = Icons.Filled.AccountCircle,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(18.dp)
+                                    )
                                     Spacer(Modifier.width(8.dp))
                                     Text("Sign in with Google")
                                 }
@@ -440,7 +570,7 @@ fun ProfileScreen(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
                                 if (!authState.hasYouTubeScope) {
-                                    Button(
+                                    FilledTonalButton(
                                         onClick = {
                                             activity?.let { act ->
                                                 viewModel.authorizeYouTube(act) { req ->
@@ -449,44 +579,44 @@ fun ProfileScreen(
                                             }
                                         },
                                         enabled = !authState.isAuthorizing && activity != null,
-                                        colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary),
+                                        shape = RoundedCornerShape(12.dp),
                                         modifier = Modifier
                                             .weight(1f)
+                                            .heightIn(min = 48.dp)
                                             .testTag("profile_authorize_youtube_button")
                                     ) {
                                         if (authState.isAuthorizing) {
                                             CircularProgressIndicator(
                                                 modifier = Modifier.size(16.dp),
-                                                strokeWidth = 2.dp,
-                                                color = MaterialTheme.colorScheme.onPrimary
+                                                strokeWidth = 2.dp
                                             )
                                             Spacer(Modifier.width(6.dp))
                                             Text("Authorizing…")
                                         } else {
-                                            Icon(Icons.Filled.Sync, contentDescription = null)
+                                            Icon(Icons.Filled.Sync, contentDescription = null, modifier = Modifier.size(18.dp))
                                             Spacer(Modifier.width(6.dp))
                                             Text("Authorize YouTube")
                                         }
                                     }
                                 } else {
-                                    Button(
+                                    FilledTonalButton(
                                         onClick = { viewModel.syncNow() },
                                         enabled = !authState.isSyncing,
-                                        colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary),
+                                        shape = RoundedCornerShape(12.dp),
                                         modifier = Modifier
                                             .weight(1f)
+                                            .heightIn(min = 48.dp)
                                             .testTag("profile_sync_now_button")
                                     ) {
                                         if (authState.isSyncing) {
                                             CircularProgressIndicator(
                                                 modifier = Modifier.size(16.dp),
-                                                strokeWidth = 2.dp,
-                                                color = MaterialTheme.colorScheme.onPrimary
+                                                strokeWidth = 2.dp
                                             )
                                             Spacer(Modifier.width(6.dp))
                                             Text("Syncing…")
                                         } else {
-                                            Icon(Icons.Filled.Sync, contentDescription = null)
+                                            Icon(Icons.Filled.Sync, contentDescription = null, modifier = Modifier.size(18.dp))
                                             Spacer(Modifier.width(6.dp))
                                             Text("Sync now")
                                         }
@@ -494,9 +624,16 @@ fun ProfileScreen(
                                 }
                                 OutlinedButton(
                                     onClick = { confirmSignOut = true },
-                                    modifier = Modifier.testTag("profile_sign_out_button")
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier
+                                        .heightIn(min = 48.dp)
+                                        .testTag("profile_sign_out_button")
                                 ) {
-                                    Icon(Icons.AutoMirrored.Filled.Logout, contentDescription = null)
+                                    Icon(
+                                        imageVector = Icons.AutoMirrored.Filled.Logout,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(18.dp)
+                                    )
                                     Spacer(Modifier.width(6.dp))
                                     Text("Sign out")
                                 }
@@ -506,41 +643,52 @@ fun ProfileScreen(
                 }
             }
 
-            if (subscriptions.isNotEmpty()) {
-                item(key = "followed_channels") {
-                    Column(modifier = Modifier.padding(horizontal = 14.dp)) {
+            // Subscriptions section — horizontal avatar strip when active, calm prompt when empty
+            item(key = "subscriptions_section") {
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
                         Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                Text(
-                                    text = "Subscriptions",
-                                    style = MaterialTheme.typography.titleSmall,
-                                    fontWeight = FontWeight.Bold,
-                                    color = MaterialTheme.colorScheme.onBackground
-                                )
-                                if (unreadSubCount > 0) {
-                                    Box(
-                                        modifier = Modifier
-                                            .clip(RoundedCornerShape(999.dp))
-                                            .background(MaterialTheme.colorScheme.primary)
-                                            .padding(horizontal = 7.dp, vertical = 2.dp)
-                                            .testTag("profile_subs_new_badge")
-                                    ) {
-                                        Text(
-                                            text = "$unreadSubCount new",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            fontWeight = FontWeight.SemiBold,
-                                            color = MaterialTheme.colorScheme.onPrimary
-                                        )
-                                    }
+                            Text(
+                                text = "Subscriptions",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onBackground
+                            )
+                            Text(
+                                text = subscriptions.size.toString(),
+                                style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
+                                color = HampVidSemantic.colors.foregroundMuted
+                            )
+                            if (unreadSubCount > 0) {
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(999.dp))
+                                        .background(MaterialTheme.colorScheme.primary)
+                                        .padding(horizontal = 7.dp, vertical = 2.dp)
+                                        .testTag("profile_subs_new_badge")
+                                ) {
+                                    Text(
+                                        text = "$unreadSubCount new",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = MaterialTheme.colorScheme.onPrimary
+                                    )
                                 }
                             }
+                        }
+                        if (subscriptions.isNotEmpty()) {
                             Box(
                                 modifier = Modifier
                                     .minimumInteractiveComponentSize()
@@ -551,85 +699,158 @@ fun ProfileScreen(
                                 contentAlignment = Alignment.Center
                             ) {
                                 Text(
-                                    text = "Manage (${subscriptions.size})",
+                                    text = "Manage",
                                     style = MaterialTheme.typography.labelLarge,
-                                    color = MaterialTheme.colorScheme.primary
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                             }
                         }
-                        Spacer(modifier = Modifier.height(8.dp))
-                        Column(
+                    }
+
+                    if (subscriptions.isEmpty()) {
+                        Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clip(RoundedCornerShape(14.dp))
+                                .padding(horizontal = 16.dp)
+                                .clip(RoundedCornerShape(16.dp))
                                 .background(MaterialTheme.colorScheme.surface)
-                                .border(0.5.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(14.dp))
+                                .border(0.5.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(16.dp))
+                                .clickable(role = Role.Button) { showSubscriptionsSheet = true }
+                                .padding(horizontal = 14.dp, vertical = 12.dp)
+                                .testTag("profile_stat_following"),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
-                            val preview = subscriptions.take(4)
-                            preview.forEachIndexed { idx, sub ->
-                                val hasNew = showSubscriptionBadges && subscriptionStatuses[sub.channelId]?.hasNewVideo == true
-                                SubscriptionRow(
-                                    sub = sub,
-                                    actionLabel = "Subscribed",
-                                    isDestructiveStyle = false,
-                                    hasNewBadge = hasNew,
-                                    onRowClick = if (hasNew) ({ viewModel.markChannelSeen(sub.channelId) }) else null,
-                                    onAction = { unsubscribeTarget = sub }
+                            Box(
+                                modifier = Modifier
+                                    .size(34.dp)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(MaterialTheme.colorScheme.surfaceVariant),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.PeopleOutline,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(18.dp)
                                 )
-                                if (idx < preview.lastIndex) {
-                                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant, thickness = 0.5.dp)
-                                }
+                            }
+                            Text(
+                                text = "Follow creators from any video or channel page to see them here.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = HampVidSemantic.colors.foregroundMuted,
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                    } else {
+                        LazyRow(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("profile_stat_following"),
+                            contentPadding = PaddingValues(horizontal = 16.dp),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            items(subscriptions, key = { it.channelId }) { sub ->
+                                val hasNew = showSubscriptionBadges && subscriptionStatuses[sub.channelId]?.hasNewVideo == true
+                                SubscriptionAvatarChip(
+                                    sub = sub,
+                                    hasNewBadge = hasNew,
+                                    onClick = {
+                                        if (hasNew) viewModel.markChannelSeen(sub.channelId)
+                                        onOpenChannel(sub.channelId, sub.name, sub.thumbnail)
+                                    }
+                                )
                             }
                         }
-                        Spacer(modifier = Modifier.height(16.dp))
                     }
                 }
             }
 
-            item(key = "playlists_link") {
-                Row(
+            // Grouped Library & Quick Preferences card — replaces lonely Playlists row & dead space
+            item(key = "quick_preferences_group") {
+                Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 14.dp)
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(MaterialTheme.colorScheme.surface)
-                        .border(0.5.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(14.dp))
-                        .clickable(role = Role.Button) { onOpenLibraryTab("playlists") }
-                        .padding(horizontal = 14.dp, vertical = 12.dp)
-                        .testTag("profile_local_playlists_link"),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        .padding(horizontal = 16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    Box(
+                    Text(
+                        text = "Library & Quick Settings",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onBackground
+                    )
+                    Column(
                         modifier = Modifier
-                            .size(36.dp)
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)),
-                        contentAlignment = Alignment.Center
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(MaterialTheme.colorScheme.surface)
+                            .border(0.5.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(16.dp))
                     ) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Outlined.List,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(18.dp)
+                        ProfilePreferenceRow(
+                            icon = Icons.AutoMirrored.Outlined.List,
+                            label = "Playlists",
+                            value = playlists.size.toString(),
+                            onClick = { onOpenLibraryTab("playlists") },
+                            testTag = "profile_local_playlists_link"
+                        )
+                        HorizontalDivider(
+                            color = MaterialTheme.colorScheme.outlineVariant,
+                            thickness = 0.5.dp,
+                            modifier = Modifier.padding(horizontal = 14.dp)
+                        )
+                        ProfilePreferenceRow(
+                            icon = Icons.Outlined.Palette,
+                            label = "Appearance",
+                            value = themeMode.label,
+                            onClick = onOpenAppearanceSettings,
+                            testTag = "profile_pref_appearance"
+                        )
+                        HorizontalDivider(
+                            color = MaterialTheme.colorScheme.outlineVariant,
+                            thickness = 0.5.dp,
+                            modifier = Modifier.padding(horizontal = 14.dp)
+                        )
+                        ProfilePreferenceRow(
+                            icon = Icons.Outlined.Explore,
+                            label = "Feed mode",
+                            value = feedMode.label,
+                            onClick = {
+                                val next = when (feedMode) {
+                                    FeedMode.FOR_YOU -> FeedMode.BALANCED
+                                    FeedMode.BALANCED -> FeedMode.EXPLORE
+                                    FeedMode.EXPLORE -> FeedMode.FOR_YOU
+                                }
+                                viewModel.setFeedMode(next)
+                            },
+                            showChevron = false,
+                            testTag = "profile_pref_feed_mode"
+                        )
+                        HorizontalDivider(
+                            color = MaterialTheme.colorScheme.outlineVariant,
+                            thickness = 0.5.dp,
+                            modifier = Modifier.padding(horizontal = 14.dp)
+                        )
+                        ProfilePreferenceRow(
+                            icon = Icons.Outlined.Tune,
+                            label = "Quality & data saver",
+                            value = qualitySummary,
+                            onClick = onOpenPlaybackSettings,
+                            testTag = "profile_pref_quality"
+                        )
+                        HorizontalDivider(
+                            color = MaterialTheme.colorScheme.outlineVariant,
+                            thickness = 0.5.dp,
+                            modifier = Modifier.padding(horizontal = 14.dp)
+                        )
+                        ProfilePreferenceRow(
+                            icon = Icons.Outlined.FastForward,
+                            label = "SponsorBlock",
+                            value = if (sponsorBlockEnabled) "On" else "Off",
+                            onClick = onOpenSponsorBlockSettings,
+                            testTag = "profile_pref_sponsorblock"
                         )
                     }
-                    Text(
-                        text = "Playlists",
-                        style = MaterialTheme.typography.bodyLarge,
-                        color = MaterialTheme.colorScheme.onBackground,
-                        modifier = Modifier.weight(1f)
-                    )
-                    Text(
-                        text = playlists.size.toString(),
-                        style = MaterialTheme.typography.bodyMedium.copy(fontFeatureSettings = "tnum"),
-                        color = HampVidSemantic.colors.foregroundMuted
-                    )
-                    Icon(
-                        imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                        contentDescription = null,
-                        tint = HampVidSemantic.colors.foregroundMuted
-                    )
                 }
             }
         }
@@ -641,6 +862,10 @@ fun ProfileScreen(
             showBadges = showSubscriptionBadges,
             statuses = subscriptionStatuses,
             onMarkChannelSeen = { viewModel.markChannelSeen(it) },
+            onOpenChannel = { channelId, name, thumbnail ->
+                showSubscriptionsSheet = false
+                onOpenChannel(channelId, name, thumbnail)
+            },
             onDismiss = { showSubscriptionsSheet = false },
             onUnsubscribe = { unsubscribeTarget = it }
         )
@@ -671,7 +896,7 @@ fun ProfileScreen(
     }
 
     if (confirmSignOut) {
-        com.hamp.vid.ui.components.SignOutConfirmDialog(
+        SignOutConfirmDialog(
             pendingMutationCount = pendingMutationCount,
             likedCount = likedIds.size,
             historyCount = history.size,
@@ -697,36 +922,202 @@ private tailrec fun Context?.findActivity(): Activity? = when (this) {
 }
 
 @Composable
-private fun StatPill(
-    label: String,
-    value: String,
+private fun LibraryTileCard(
+    icon: ImageVector,
+    title: String,
+    subtitle: String,
+    count: String,
     onClick: () -> Unit,
     testTag: String,
     modifier: Modifier = Modifier
 ) {
     Column(
         modifier = modifier
-            .heightIn(min = 48.dp)
-            .clip(RoundedCornerShape(12.dp))
+            .heightIn(min = 84.dp)
+            .clip(RoundedCornerShape(16.dp))
             .background(MaterialTheme.colorScheme.surface)
-            .border(0.5.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(12.dp))
+            .border(0.5.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(16.dp))
             .clickable(role = Role.Button, onClick = onClick)
-            .padding(vertical = 12.dp, horizontal = 4.dp)
+            .padding(12.dp)
             .testTag(testTag),
-        horizontalAlignment = Alignment.CenterHorizontally
+        verticalArrangement = Arrangement.SpaceBetween
     ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(30.dp)
+                    .clip(RoundedCornerShape(9.dp))
+                    .background(MaterialTheme.colorScheme.surfaceVariant),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(17.dp)
+                )
+            }
+            Text(
+                text = count,
+                style = MaterialTheme.typography.titleLarge.copy(fontFeatureSettings = "tnum"),
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.onBackground,
+                maxLines = 1
+            )
+        }
+        Spacer(modifier = Modifier.height(6.dp))
+        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.onBackground,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                text = subtitle,
+                style = MaterialTheme.typography.labelSmall,
+                color = HampVidSemantic.colors.foregroundMuted,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+}
+
+@Composable
+private fun SubscriptionAvatarChip(
+    sub: SubscriptionEntity,
+    hasNewBadge: Boolean,
+    onClick: () -> Unit
+) {
+    val initials = remember(sub.name) {
+        sub.name.trim().take(2).uppercase().ifEmpty { "CH" }
+    }
+    val fallbackColor = remember(sub.name) { mutedAvatarColor(sub.name) }
+    Column(
+        modifier = Modifier
+            .width(68.dp)
+            .minimumInteractiveComponentSize()
+            .clip(RoundedCornerShape(12.dp))
+            .clickable(role = Role.Button, onClick = onClick)
+            .padding(vertical = 4.dp, horizontal = 2.dp)
+            .testTag("profile_sub_chip_${sub.channelId}"),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        Box(modifier = Modifier.size(52.dp)) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .clip(CircleShape)
+                    .background(fallbackColor)
+                    .border(0.5.dp, MaterialTheme.colorScheme.outlineVariant, CircleShape),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = initials,
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.Bold,
+                    color = HampVidColors.PlayerOverlayForeground
+                )
+                if (sub.thumbnail.isNotBlank()) {
+                    AsyncImage(
+                        model = sub.thumbnail,
+                        contentDescription = sub.name,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                }
+            }
+            if (hasNewBadge) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .size(12.dp)
+                        .clip(CircleShape)
+                        .background(MaterialTheme.colorScheme.background)
+                        .padding(2.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .clip(CircleShape)
+                            .background(MaterialTheme.colorScheme.primary)
+                    )
+                }
+            }
+        }
         Text(
-            text = value,
-            style = MaterialTheme.typography.titleLarge.copy(fontFeatureSettings = "tnum"),
-            color = MaterialTheme.colorScheme.onBackground
+            text = sub.name,
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            textAlign = TextAlign.Center
         )
-        Spacer(modifier = Modifier.height(2.dp))
+    }
+}
+
+@Composable
+private fun ProfilePreferenceRow(
+    icon: ImageVector,
+    label: String,
+    value: String,
+    onClick: () -> Unit,
+    testTag: String,
+    showChevron: Boolean = true
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 52.dp)
+            .clickable(role = Role.Button, onClick = onClick)
+            .padding(horizontal = 14.dp, vertical = 10.dp)
+            .testTag(testTag),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Box(
+            modifier = Modifier
+                .size(34.dp)
+                .clip(RoundedCornerShape(9.dp))
+                .background(MaterialTheme.colorScheme.surfaceVariant),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(18.dp)
+            )
+        }
         Text(
             text = label,
-            style = MaterialTheme.typography.labelMedium,
+            style = MaterialTheme.typography.bodyLarge,
+            color = MaterialTheme.colorScheme.onBackground,
+            modifier = Modifier.weight(1f),
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+        Text(
+            text = value,
+            style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
             color = HampVidSemantic.colors.foregroundMuted,
             maxLines = 1
         )
+        if (showChevron) {
+            Icon(
+                imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                contentDescription = null,
+                tint = HampVidSemantic.colors.foregroundMuted
+            )
+        }
     }
 }
 
@@ -746,7 +1137,7 @@ fun SubscriptionRow(
                 if (onRowClick != null) {
                     Modifier.clickable(
                         role = Role.Button,
-                        onClickLabel = if (hasNewBadge) "Mark as seen" else null,
+                        onClickLabel = "Open channel",
                         onClick = onRowClick
                     )
                 } else Modifier
@@ -858,8 +1249,9 @@ fun SubscriptionRow(
 fun SubscriptionsModalSheet(
     subscriptions: List<SubscriptionEntity>,
     showBadges: Boolean = false,
-    statuses: Map<String, com.hamp.vid.data.SubscriptionChannelStatus> = emptyMap(),
+    statuses: Map<String, SubscriptionChannelStatus> = emptyMap(),
     onMarkChannelSeen: (String) -> Unit = {},
+    onOpenChannel: (String, String, String) -> Unit = { _, _, _ -> },
     onDismiss: () -> Unit,
     onUnsubscribe: (SubscriptionEntity) -> Unit
 ) {
@@ -930,7 +1322,10 @@ fun SubscriptionsModalSheet(
                             actionLabel = "Unsubscribe",
                             isDestructiveStyle = true,
                             hasNewBadge = hasNew,
-                            onRowClick = if (hasNew) ({ onMarkChannelSeen(sub.channelId) }) else null,
+                            onRowClick = {
+                                if (hasNew) onMarkChannelSeen(sub.channelId)
+                                onOpenChannel(sub.channelId, sub.name, sub.thumbnail)
+                            },
                             onAction = { onUnsubscribe(sub) }
                         )
                         HorizontalDivider(

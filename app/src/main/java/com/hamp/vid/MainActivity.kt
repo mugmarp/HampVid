@@ -887,6 +887,7 @@ private fun HampVidAppShell(
                     exit = slideOutVertically(animationSpec = tween(180)) { it }
                 ) {
                     com.hamp.vid.ui.components.HampVidBottomBarSurface(
+                        cornerRadius = 14.dp,
                         containerColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.98f),
                         modifier = Modifier.onSizeChanged { bottomBarHeightPx = it.height }
                     ) {
@@ -1227,7 +1228,15 @@ private fun HampVidAppShell(
                             viewModel = vm,
                             cloudSyncError = cloudSyncError,
                             onOpenSettings = { navController.navigate(SettingsGraph) },
-                            onOpenLibraryTab = { tabKey -> openLibraryTab(tabKey) }
+                            onOpenLibraryTab = { tabKey -> openLibraryTab(tabKey) },
+                            onOpenChannel = { channelId, channelName, channelAvatar ->
+                                navController.navigate(ChannelRoute(channelId, channelName, channelAvatar)) {
+                                    launchSingleTop = true
+                                }
+                            },
+                            onOpenAppearanceSettings = { navController.navigate(SettingsAppearanceRoute) },
+                            onOpenPlaybackSettings = { navController.navigate(SettingsPlaybackRoute) },
+                            onOpenSponsorBlockSettings = { navController.navigate(SettingsSponsorBlockRoute) }
                         )
                     }
 
@@ -1268,7 +1277,12 @@ private fun HampVidAppShell(
                         composable<SettingsSubscriptionsRoute> { entry ->
                             SettingsSubscriptionsScreen(
                                 viewModel = sharedSettingsViewModel(entry),
-                                onBack = { navController.popBackStack() }
+                                onBack = { navController.popBackStack() },
+                                onOpenChannel = { channelId, channelName, channelAvatar ->
+                                    navController.navigate(ChannelRoute(channelId, channelName, channelAvatar)) {
+                                        launchSingleTop = true
+                                    }
+                                }
                             )
                         }
                         composable<SettingsAppearanceRoute> { entry ->
