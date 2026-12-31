@@ -371,7 +371,6 @@ val HampVidBarCornerRadius: Dp = 24.dp
 @Composable
 fun HampVidTopBarSurface(
     modifier: Modifier = Modifier,
-    cornerRadius: Dp = HampVidBarCornerRadius,
     containerColor: Color = MaterialTheme.colorScheme.background.copy(alpha = 0.94f),
     borderColor: Color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f),
     content: @Composable () -> Unit
@@ -412,11 +411,26 @@ fun HampVidBottomBarSurface(
                 val strokeWidth = 0.75.dp.toPx()
                 val half = strokeWidth / 2f
                 val path = Path().apply {
-                    moveTo(half, r)
-                    if (r > 0f) {
-                        quadraticTo(half, half, r, half)
+                    if (r > half) {
+                        val d = (r - half) * 2f
+                        arcTo(
+                            rect = Rect(left = half, top = half, right = half + d, bottom = half + d),
+                            startAngleDegrees = 180f,
+                            sweepAngleDegrees = 90f,
+                            forceMoveTo = true
+                        )
                         lineTo(size.width - r, half)
-                        quadraticTo(size.width - half, half, size.width - half, r)
+                        arcTo(
+                            rect = Rect(
+                                left = size.width - half - d,
+                                top = half,
+                                right = size.width - half,
+                                bottom = half + d
+                            ),
+                            startAngleDegrees = 270f,
+                            sweepAngleDegrees = 90f,
+                            forceMoveTo = false
+                        )
                     } else {
                         moveTo(0f, half)
                         lineTo(size.width, half)

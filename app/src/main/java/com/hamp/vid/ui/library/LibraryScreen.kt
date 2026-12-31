@@ -577,7 +577,8 @@ fun LibraryScreen(
                 ) {
                     val isTwoColumn = maxWidth >= 840.dp
                     if (activePlaylist != null) {
-                    LazyColumn(
+                        val playlistList: @Composable () -> Unit = {
+                            LazyColumn(
                         state = playlistDetailListState,
                         modifier = Modifier
                             .fillMaxSize()
@@ -733,7 +734,31 @@ fun LibraryScreen(
                                 }
                             }
                         }
-                    }
+                            }
+                        }
+                        if (canPullSyncYouTube) {
+                            PullToRefreshBox(
+                                isRefreshing = isPullRefreshing,
+                                onRefresh = onPullRefresh,
+                                state = pullToRefreshState,
+                                indicator = {
+                                    PullToRefreshDefaults.Indicator(
+                                        state = pullToRefreshState,
+                                        isRefreshing = isPullRefreshing,
+                                        containerColor = MaterialTheme.colorScheme.surfaceVariant,
+                                        color = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.align(Alignment.TopCenter)
+                                    )
+                                },
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .testTag("library_pull_to_refresh")
+                            ) {
+                                playlistList()
+                            }
+                        } else {
+                            playlistList()
+                        }
                     } else {
                         HorizontalPager(
                             state = pagerState,
@@ -743,13 +768,18 @@ fun LibraryScreen(
                         ) { pageIndex ->
                             val pageTab = LibraryTab.entries[pageIndex]
                             val pageListState = tabListStates.getValue(pageTab)
-                            LazyColumn(
-                                state = pageListState,
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .widthIn(max = if (isTwoColumn) 1040.dp else 720.dp),
-                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp)
-                            ) {
+                            val pagePullEnabled = pageTab == LibraryTab.OFFLINE ||
+                                (pageTab == LibraryTab.PLAYLISTS && authState.hasYouTubeScope)
+                            val pagePullState = rememberPullToRefreshState()
+                            val pageRefreshing = isPullRefreshing && state.activeTab == pageTab
+                            val pageLazyList: @Composable () -> Unit = {
+                                LazyColumn(
+                                    state = pageListState,
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .widthIn(max = if (isTwoColumn) 1040.dp else 720.dp),
+                                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp)
+                                ) {
                             when (pageTab) {
                             LibraryTab.OFFLINE -> {
                                 if (downloads.isEmpty()) {
@@ -1214,34 +1244,46 @@ fun LibraryScreen(
                             }
                             }
                             }
+                            }
+                            if (pagePullEnabled) {
+                                PullToRefreshBox(
+                                    isRefreshing = pageRefreshing,
+                                    onRefresh = {
+                                        userPullPending = true
+                                        if (pageTab == LibraryTab.OFFLINE) {
+                                            viewModel.refreshOfflineDownloads()
+                                        } else {
+                                            viewModel.syncYouTubeLibrary()
+                                        }
+                                    },
+                                    state = pagePullState,
+                                    indicator = {
+                                        PullToRefreshDefaults.Indicator(
+                                            state = pagePullState,
+                                            isRefreshing = pageRefreshing,
+                                            containerColor = MaterialTheme.colorScheme.surfaceVariant,
+                                            color = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.align(Alignment.TopCenter)
+                                        )
+                                    },
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .then(
+                                            if (state.activeTab == pageTab) Modifier.testTag("library_pull_to_refresh")
+                                            else Modifier
+                                        )
+                                ) {
+                                    pageLazyList()
+                                }
+                            } else {
+                                pageLazyList()
+                            }
                         }
                     }
                 }
             }
 
-            if (pullRefreshEnabled) {
-                PullToRefreshBox(
-                    isRefreshing = isPullRefreshing,
-                    onRefresh = onPullRefresh,
-                    state = pullToRefreshState,
-                    indicator = {
-                        PullToRefreshDefaults.Indicator(
-                            state = pullToRefreshState,
-                            isRefreshing = isPullRefreshing,
-                            containerColor = MaterialTheme.colorScheme.surfaceVariant,
-                            color = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.align(Alignment.TopCenter)
-                        )
-                    },
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .testTag("library_pull_to_refresh")
-                ) {
-                    listContent()
-                }
-            } else {
-                listContent()
-            }
+            listContent()
         }
     }
 

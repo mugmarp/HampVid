@@ -856,6 +856,21 @@ private fun HampVidAppShell(
     }
 
     val globalErrorSnackbarController = com.hamp.vid.ui.components.rememberErrorSnackbarController(globalSnackbarHostState)
+    var lastSeenGlobalSleepTimerNonce by remember(activePlayerVm) {
+        mutableIntStateOf(activeMiniState?.sleepTimerExpiredNonce ?: 0)
+    }
+    LaunchedEffect(activeMiniState?.sleepTimerExpiredNonce, activePlayerVm) {
+        val nonce = activeMiniState?.sleepTimerExpiredNonce ?: return@LaunchedEffect
+        if (nonce > lastSeenGlobalSleepTimerNonce) {
+            lastSeenGlobalSleepTimerNonce = nonce
+            if (!isOnPlayerRoute) {
+                globalSnackbarHostState.showSnackbar(
+                    message = "Sleep timer ended — paused",
+                    duration = SnackbarDuration.Short
+                )
+            }
+        }
+    }
     LaunchedEffect(saveOfflineFeedback) {
         val event = saveOfflineFeedback ?: return@LaunchedEffect
         saveOfflineSheetVm.consumeFeedback()

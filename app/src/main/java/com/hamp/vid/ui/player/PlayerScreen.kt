@@ -1296,6 +1296,7 @@ fun PlayerScreen(
                                     videoProps.copy(isWideLandscape = true)
                                 )
                             }
+                            val landscapeScrollState = rememberScrollState()
                             Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -1305,7 +1306,7 @@ fun PlayerScreen(
                                             WindowInsetsSides.Start + WindowInsetsSides.Bottom
                                         )
                                     )
-                                    .verticalScroll(rememberScrollState())
+                                    .verticalScroll(landscapeScrollState)
                             ) {
                                 VideoInfoBlock(
                                     state = state,
@@ -1321,7 +1322,8 @@ fun PlayerScreen(
                                     },
                                     onOpenChannel = {
                                         onOpenChannel(state.details?.channelId.orEmpty(), state.channel, "")
-                                    }
+                                    },
+                                    canPullDownFullscreen = { landscapeScrollState.value == 0 }
                                 )
                                 VideoActionsRow(
                                     state = state,
@@ -1505,6 +1507,10 @@ fun PlayerScreen(
                                         },
                                         onOpenChannel = {
                                             onOpenChannel(state.details?.channelId.orEmpty(), state.channel, "")
+                                        },
+                                        canPullDownFullscreen = {
+                                            detailsListState.firstVisibleItemIndex == 0 &&
+                                                detailsListState.firstVisibleItemScrollOffset == 0
                                         }
                                     )
                                 }

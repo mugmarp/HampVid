@@ -83,7 +83,8 @@ internal fun VideoInfoBlock(
     isSubscribed: Boolean,
     onToggleSubscribe: () -> Unit,
     onPullDownFullscreen: (() -> Unit)? = null,
-    onOpenChannel: (() -> Unit)? = null
+    onOpenChannel: (() -> Unit)? = null,
+    canPullDownFullscreen: () -> Boolean = { true }
 ) {
     val density = LocalDensity.current
     val pullThresholdPx = remember(density) { with(density) { 48.dp.toPx() } }
@@ -92,6 +93,7 @@ internal fun VideoInfoBlock(
             val touchSlop = viewConfiguration.touchSlop
             awaitEachGesture {
                 val down = awaitFirstDown(requireUnconsumed = false)
+                if (!canPullDownFullscreen()) return@awaitEachGesture
                 var totalDy = 0f
                 var totalDx = 0f
                 var fired = false
@@ -106,6 +108,7 @@ internal fun VideoInfoBlock(
                         break
                     }
                     if (!fired && totalDy >= pullThresholdPx) {
+                        if (!canPullDownFullscreen()) break
                         fired = true
                         change.consume()
                         onPullDownFullscreen()
@@ -250,7 +253,8 @@ internal fun VideoActionsRow(
 ) {
     val rawLikes = state.details?.likes?.takeIf { it.isNotBlank() && it != "0" }
     val likeContentDescription = if (rawLikes != null) "Like ($rawLikes)" else "Like"
-    val showAudioAction = state.activeSource != null && !state.offlineOnly
+    val showAudioAction = state.activeSource != null &&
+        !com.hamp.vid.playback.isLikelyAudioOnlyUri(state.localUri)
 
     val actions = buildList {
         add(
@@ -282,7 +286,9 @@ internal fun VideoActionsRow(
                         type = "text/plain"
                         putExtra(Intent.EXTRA_TEXT, state.watchUrl)
                     }
-                    context.startActivity(Intent.createChooser(share, state.title))
+                    runCatching {
+                        context.startActivity(Intent.createChooser(share, state.title))
+                    }
                 }
             )
         )

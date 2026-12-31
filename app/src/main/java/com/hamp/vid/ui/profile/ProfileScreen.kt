@@ -37,6 +37,7 @@ import androidx.compose.material.icons.filled.AccountCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CloudDone
 import androidx.compose.material.icons.filled.Sync
+import androidx.compose.material.icons.outlined.Autorenew
 import androidx.compose.material.icons.outlined.BookmarkBorder
 import androidx.compose.material.icons.outlined.CloudQueue
 import androidx.compose.material.icons.outlined.DownloadForOffline
@@ -60,6 +61,9 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.SnackbarDuration
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -69,7 +73,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -172,9 +178,12 @@ fun ProfileScreen(
     var showSubscriptionsSheet by remember { mutableStateOf(false) }
     var unsubscribeTarget by remember { mutableStateOf<SubscriptionEntity?>(null) }
     var confirmSignOut by remember { mutableStateOf(false) }
+    val snackbarHostState = remember { SnackbarHostState() }
+    val snackbarScope = rememberCoroutineScope()
 
+    Box(modifier = modifier.fillMaxSize()) {
     Column(
-        modifier = modifier
+        modifier = Modifier
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background),
         horizontalAlignment = Alignment.CenterHorizontally
@@ -715,7 +724,6 @@ fun ProfileScreen(
                                 .clip(RoundedCornerShape(16.dp))
                                 .background(MaterialTheme.colorScheme.surface)
                                 .border(0.5.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(16.dp))
-                                .clickable(role = Role.Button) { showSubscriptionsSheet = true }
                                 .padding(horizontal = 14.dp, vertical = 12.dp)
                                 .testTag("profile_stat_following"),
                             verticalAlignment = Alignment.CenterVertically,
@@ -822,8 +830,16 @@ fun ProfileScreen(
                                     FeedMode.EXPLORE -> FeedMode.FOR_YOU
                                 }
                                 viewModel.setFeedMode(next)
+                                snackbarScope.launch {
+                                    snackbarHostState.currentSnackbarData?.dismiss()
+                                    snackbarHostState.showSnackbar(
+                                        message = "Feed mode: ${next.label}",
+                                        duration = SnackbarDuration.Short
+                                    )
+                                }
                             },
                             showChevron = false,
+                            trailingIcon = Icons.Outlined.Autorenew,
                             testTag = "profile_pref_feed_mode"
                         )
                         HorizontalDivider(
@@ -854,6 +870,13 @@ fun ProfileScreen(
                 }
             }
         }
+    }
+    SnackbarHost(
+        hostState = snackbarHostState,
+        modifier = Modifier
+            .align(Alignment.BottomCenter)
+            .padding(horizontal = 16.dp, vertical = 12.dp)
+    )
     }
 
     if (showSubscriptionsSheet) {
@@ -1071,7 +1094,8 @@ private fun ProfilePreferenceRow(
     value: String,
     onClick: () -> Unit,
     testTag: String,
-    showChevron: Boolean = true
+    showChevron: Boolean = true,
+    trailingIcon: ImageVector? = null
 ) {
     Row(
         modifier = Modifier
@@ -1111,7 +1135,14 @@ private fun ProfilePreferenceRow(
             color = HampVidSemantic.colors.foregroundMuted,
             maxLines = 1
         )
-        if (showChevron) {
+        if (trailingIcon != null) {
+            Icon(
+                imageVector = trailingIcon,
+                contentDescription = null,
+                tint = HampVidSemantic.colors.foregroundMuted,
+                modifier = Modifier.size(18.dp)
+            )
+        } else if (showChevron) {
             Icon(
                 imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
                 contentDescription = null,
