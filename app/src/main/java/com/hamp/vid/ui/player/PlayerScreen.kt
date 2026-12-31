@@ -48,6 +48,7 @@ import androidx.compose.material.icons.outlined.AspectRatio
 import androidx.compose.material.icons.outlined.Bedtime
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.PauseCircle
+import androidx.compose.material.icons.outlined.ScreenRotation
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
@@ -389,11 +390,20 @@ fun PlayerScreen(
         }
     }
 
+    val resolvedFullscreenPortraitLock = PlayerGestureMath.resolveFullscreenPortraitLock(
+        overrideOrientation = state.fullscreenOrientationOverride,
+        defaultOrientation = state.defaultOrientation,
+        videoWidth = runtime.videoWidth,
+        videoHeight = runtime.videoHeight,
+        lastAutoLock = lastFullscreenPortraitLock
+    )
+
     // Sync fullscreen & default screen orientation and system bars
     DisposableEffect(
         activity,
         state.isFullscreen,
         state.defaultOrientation,
+        state.fullscreenOrientationOverride,
         isInPipMode,
         runtime.videoWidth,
         runtime.videoHeight
@@ -402,21 +412,13 @@ fun PlayerScreen(
         val window = activity?.window
         val insetsController = window?.let { WindowCompat.getInsetsController(it, it.decorView) }
         if (state.isFullscreen && activity != null && insetsController != null) {
-            val lockPortrait = when (state.defaultOrientation) {
-                com.hamp.vid.data.DefaultScreenOrientation.PORTRAIT -> true
-                com.hamp.vid.data.DefaultScreenOrientation.LANDSCAPE -> false
-                com.hamp.vid.data.DefaultScreenOrientation.AUTO -> {
-                    val hasKnownSize = runtime.videoWidth > 0 && runtime.videoHeight > 0
-                    if (hasKnownSize) {
-                        PlayerGestureMath.shouldLockPortraitForFullscreen(runtime.videoWidth, runtime.videoHeight).also {
-                            lastFullscreenPortraitLock = it
-                        }
-                    } else {
-                        lastFullscreenPortraitLock ?: false
-                    }
-                }
+            val effectiveMode = state.fullscreenOrientationOverride ?: state.defaultOrientation
+            if (effectiveMode == com.hamp.vid.data.DefaultScreenOrientation.AUTO &&
+                runtime.videoWidth > 0 && runtime.videoHeight > 0
+            ) {
+                lastFullscreenPortraitLock = resolvedFullscreenPortraitLock
             }
-            activity.requestedOrientation = if (lockPortrait) {
+            activity.requestedOrientation = if (resolvedFullscreenPortraitLock) {
                 ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
             } else {
                 ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
@@ -919,6 +921,15 @@ fun PlayerScreen(
             triggerToast(
                 Icons.Outlined.AspectRatio,
                 if (nextFill) "Fill screen" else "Fit to screen"
+            )
+        },
+        isFullscreenPortrait = resolvedFullscreenPortraitLock,
+        onToggleFullscreenOrientation = {
+            controlsInteractionToken++
+            val nextPortrait = viewModel.toggleFullscreenOrientation(resolvedFullscreenPortraitLock)
+            triggerToast(
+                Icons.Outlined.ScreenRotation,
+                if (nextPortrait) "Portrait fullscreen" else "Landscape fullscreen"
             )
         },
         onPinchFillScreen = { fill ->
@@ -1430,11 +1441,11 @@ fun PlayerScreen(
                                 val flickingUp = available.y < -300f
                                 val shouldMinimize = !isControlsLocked && !flickingUp &&
                                     (pullDownOffsetPx >= minimizeThresholdPx || (pullDownOffsetPx > minimizeThresholdPx * 0.45f && available.y > 900f))
-                                pullDownOffsetPx = 0f
                                 if (shouldMinimize) {
                                     onBack()
                                     return available
                                 }
+                                pullDownOffsetPx = 0f
                                 return Velocity.Zero
                             }
 
@@ -1707,6 +1718,17 @@ fun PlayerScreen(
                 } else {
                     triggerToast(Icons.Outlined.Bedtime, "Sleep timer: ${mins} min")
                 }
+            },
+            onSelectFullscreenOrientation = { orientation ->
+                controlsInteractionToken++
+                viewModel.setFullscreenOrientationOverride(orientation)
+                val label = when (orientation) {
+                    com.hamp.vid.data.DefaultScreenOrientation.PORTRAIT -> "Portrait fullscreen"
+                    com.hamp.vid.data.DefaultScreenOrientation.LANDSCAPE -> "Landscape fullscreen"
+                    com.hamp.vid.data.DefaultScreenOrientation.AUTO -> "Auto fullscreen orientation"
+                    null -> "Using default orientation"
+                }
+                triggerToast(Icons.Outlined.ScreenRotation, label)
             },
             onToggleLock = {
                 isControlsLocked = true

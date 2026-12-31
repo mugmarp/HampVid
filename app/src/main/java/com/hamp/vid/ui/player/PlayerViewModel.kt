@@ -3,6 +3,7 @@ package com.hamp.vid.ui.player
 import androidx.annotation.VisibleForTesting
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.hamp.vid.data.DefaultScreenOrientation
 import com.hamp.vid.data.InMemoryPlaybackPreferences
 import com.hamp.vid.data.PlaybackPreferences
 import com.hamp.vid.data.SponsorBlockApi
@@ -798,7 +799,14 @@ class PlayerViewModel(
             thumbnail = newThumbnail.orEmpty(),
             localUri = newLocalUri
         )
-        _uiState.update { it.copy(audioOnlyMode = false, audioOnlyOverrideSource = null, isFullscreen = false) }
+        _uiState.update {
+            it.copy(
+                audioOnlyMode = false,
+                audioOnlyOverrideSource = null,
+                isFullscreen = false,
+                fullscreenOrientationOverride = null
+            )
+        }
         switchToQueueItem(
             target = item,
             nextQueue = listOf(item),
@@ -1066,6 +1074,21 @@ class PlayerViewModel(
 
     fun toggleFullscreen() {
         _uiState.update { it.copy(isFullscreen = !it.isFullscreen) }
+    }
+
+    fun setFullscreenOrientationOverride(orientation: DefaultScreenOrientation?) {
+        _uiState.update { it.copy(fullscreenOrientationOverride = orientation) }
+    }
+
+    fun toggleFullscreenOrientation(currentlyPortrait: Boolean): Boolean {
+        val nextPortrait = !currentlyPortrait
+        val target = if (nextPortrait) {
+            DefaultScreenOrientation.PORTRAIT
+        } else {
+            DefaultScreenOrientation.LANDSCAPE
+        }
+        _uiState.update { it.copy(fullscreenOrientationOverride = target) }
+        return nextPortrait
     }
 
     fun toggleFillScreen(): Boolean {

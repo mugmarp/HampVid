@@ -56,6 +56,7 @@ interface PlaybackPreferences {
     val themeMode: StateFlow<AppThemeMode>
     val defaultOrientation: StateFlow<DefaultScreenOrientation>
     val autoFullscreen: StateFlow<Boolean>
+    val shortsAutoAdvance: StateFlow<Boolean>
     /** Temporary speed used when pressing and holding on the video player (1.0x..3.0x, default 2.0x). */
     val holdSpeed: StateFlow<Float>
     /** Custom double-tap and transport seek jump interval in seconds (5, 10, 15, 20, 30, or 60). */
@@ -89,6 +90,7 @@ interface PlaybackPreferences {
     fun setThemeMode(mode: AppThemeMode)
     fun setDefaultOrientation(orientation: DefaultScreenOrientation)
     fun setAutoFullscreen(enabled: Boolean)
+    fun setShortsAutoAdvance(enabled: Boolean)
     fun setHoldSpeed(speed: Float)
     fun setSeekIntervalSeconds(seconds: Int)
     fun setAccessibilityPlayerEnabled(enabled: Boolean)
@@ -235,6 +237,11 @@ class SharedPrefsPlaybackPreferences(
         prefs.getBoolean(KEY_AUTO_FULLSCREEN, false)
     )
     override val autoFullscreen: StateFlow<Boolean> = _autoFullscreen.asStateFlow()
+
+    private val _shortsAutoAdvance = MutableStateFlow(
+        prefs.getBoolean(KEY_SHORTS_AUTO_ADVANCE, false)
+    )
+    override val shortsAutoAdvance: StateFlow<Boolean> = _shortsAutoAdvance.asStateFlow()
 
     private val _holdSpeed = MutableStateFlow(
         PlaybackPreferences.sanitizeHoldSpeed(
@@ -386,6 +393,11 @@ class SharedPrefsPlaybackPreferences(
         prefs.edit().putBoolean(KEY_AUTO_FULLSCREEN, enabled).apply()
     }
 
+    override fun setShortsAutoAdvance(enabled: Boolean) {
+        _shortsAutoAdvance.value = enabled
+        prefs.edit().putBoolean(KEY_SHORTS_AUTO_ADVANCE, enabled).apply()
+    }
+
     override fun setHoldSpeed(speed: Float) {
         val sanitized = PlaybackPreferences.sanitizeHoldSpeed(speed)
         _holdSpeed.value = sanitized
@@ -512,6 +524,7 @@ class SharedPrefsPlaybackPreferences(
         private const val KEY_THEME_MODE = "theme_mode"
         private const val KEY_DEFAULT_ORIENTATION = "default_orientation"
         private const val KEY_AUTO_FULLSCREEN = "auto_fullscreen"
+        private const val KEY_SHORTS_AUTO_ADVANCE = "shorts_auto_advance"
         private const val KEY_HOLD_SPEED = "hold_speed"
         private const val KEY_SEEK_INTERVAL_SECONDS = "seek_interval_seconds"
         private const val KEY_ACCESSIBILITY_PLAYER_ENABLED = "accessibility_player_enabled"
@@ -549,6 +562,7 @@ class InMemoryPlaybackPreferences(
     initialThemeMode: AppThemeMode = AppThemeMode.SYSTEM,
     initialDefaultOrientation: DefaultScreenOrientation = DefaultScreenOrientation.AUTO,
     initialAutoFullscreen: Boolean = false,
+    initialShortsAutoAdvance: Boolean = false,
     initialHoldSpeed: Float = PlaybackPreferences.DEFAULT_HOLD_SPEED,
     initialSeekIntervalSeconds: Int = PlaybackPreferences.DEFAULT_SEEK_INTERVAL_SECONDS,
     initialAccessibilityPlayerEnabled: Boolean = false,
@@ -609,6 +623,9 @@ class InMemoryPlaybackPreferences(
 
     private val _autoFullscreen = MutableStateFlow(initialAutoFullscreen)
     override val autoFullscreen: StateFlow<Boolean> = _autoFullscreen.asStateFlow()
+
+    private val _shortsAutoAdvance = MutableStateFlow(initialShortsAutoAdvance)
+    override val shortsAutoAdvance: StateFlow<Boolean> = _shortsAutoAdvance.asStateFlow()
 
     private val _holdSpeed = MutableStateFlow(PlaybackPreferences.sanitizeHoldSpeed(initialHoldSpeed))
     override val holdSpeed: StateFlow<Float> = _holdSpeed.asStateFlow()
@@ -708,6 +725,10 @@ class InMemoryPlaybackPreferences(
 
     override fun setAutoFullscreen(enabled: Boolean) {
         _autoFullscreen.value = enabled
+    }
+
+    override fun setShortsAutoAdvance(enabled: Boolean) {
+        _shortsAutoAdvance.value = enabled
     }
 
     override fun setHoldSpeed(speed: Float) {

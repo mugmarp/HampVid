@@ -9,6 +9,8 @@ import android.view.ViewGroup
 import android.widget.FrameLayout
 import androidx.annotation.OptIn
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.snap
@@ -61,6 +63,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.toAndroidRectF
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
@@ -151,14 +154,36 @@ fun FloatingMiniPlayer(
 
         var targetWidthPx by remember { mutableFloatStateOf(defaultWidthPx) }
         var initializedPosition by remember { mutableStateOf(false) }
-        var targetXPx by remember { mutableFloatStateOf(safeMaxX - defaultWidthPx) }
-        var targetYPx by remember { mutableFloatStateOf(safeMaxY - FloatingMiniPlayerMath.computeHeightPx(defaultWidthPx, videoWidth, videoHeight)) }
+        val initialHeightPx = FloatingMiniPlayerMath.computeHeightPx(defaultWidthPx, videoWidth, videoHeight)
+        val (initialXPx, initialYPx) = remember(containerWidthPx, containerHeightPx, safeMaxY) {
+            FloatingMiniPlayerMath.clampPosition(
+                xPx = safeMaxX - defaultWidthPx,
+                yPx = safeMaxY - initialHeightPx,
+                widthPx = defaultWidthPx,
+                heightPx = initialHeightPx,
+                minX = safeMinX,
+                maxX = safeMaxX,
+                minY = safeMinY,
+                maxY = safeMaxY
+            )
+        }
+        var targetXPx by remember { mutableFloatStateOf(initialXPx) }
+        var targetYPx by remember { mutableFloatStateOf(initialYPx) }
         var tuckedEdge by remember { mutableStateOf(MiniPlayerEdge.NONE) }
         var isDragging by remember { mutableStateOf(false) }
+        var useSpringMotion by remember { mutableStateOf(false) }
         var isDismissing by remember { mutableStateOf(false) }
         var controlsVisible by remember { mutableStateOf(true) }
         var controlsToken by remember { mutableIntStateOf(0) }
         var singleTapCancelToken by remember { mutableIntStateOf(0) }
+
+        val enterProgress = remember { Animatable(0f) }
+        LaunchedEffect(Unit) {
+            enterProgress.animateTo(
+                targetValue = 1f,
+                animationSpec = tween(durationMillis = 200, easing = FastOutSlowInEasing)
+            )
+        }
 
         val clampedWidthPx = targetWidthPx.coerceIn(minWidthPx, maxWidthPx)
         val targetHeightPx = FloatingMiniPlayerMath.computeHeightPx(clampedWidthPx, videoWidth, videoHeight)
@@ -182,6 +207,8 @@ fun FloatingMiniPlayer(
                 targetYPx = cy
                 initializedPosition = true
             } else if (!isDragging && !isDismissing) {
+                // Keep inset/aspect re-clamps smooth & non-bouncy; reserve spring for user gestures.
+                useSpringMotion = false
                 val (cx, cy) = if (tuckedEdge != MiniPlayerEdge.NONE) {
                     val tx = FloatingMiniPlayerMath.computeTuckedX(
                         edge = tuckedEdge,
@@ -220,10 +247,11 @@ fun FloatingMiniPlayer(
             targetValue = clampedWidthPx,
             animationSpec = when {
                 !initializedPosition || isDragging -> snap()
-                else -> spring(
+                useSpringMotion -> spring(
                     dampingRatio = Spring.DampingRatioLowBouncy,
                     stiffness = Spring.StiffnessMedium
                 )
+                else -> tween(durationMillis = 160, easing = FastOutSlowInEasing)
             },
             label = "floating_mini_width"
         )
@@ -233,10 +261,12 @@ fun FloatingMiniPlayer(
             targetValue = targetXPx,
             animationSpec = when {
                 !initializedPosition || isDragging -> snap()
-                else -> spring(
+                isDismissing -> tween(durationMillis = 160, easing = FastOutSlowInEasing)
+                useSpringMotion -> spring(
                     dampingRatio = Spring.DampingRatioLowBouncy,
                     stiffness = Spring.StiffnessMediumLow
                 )
+                else -> tween(durationMillis = 160, easing = FastOutSlowInEasing)
             },
             label = "floating_mini_x"
         )
@@ -244,10 +274,12 @@ fun FloatingMiniPlayer(
             targetValue = targetYPx,
             animationSpec = when {
                 !initializedPosition || isDragging -> snap()
-                else -> spring(
+                isDismissing -> tween(durationMillis = 160, easing = FastOutSlowInEasing)
+                useSpringMotion -> spring(
                     dampingRatio = Spring.DampingRatioLowBouncy,
                     stiffness = Spring.StiffnessMediumLow
                 )
+                else -> tween(durationMillis = 160, easing = FastOutSlowInEasing)
             },
             label = "floating_mini_y"
         )
@@ -285,6 +317,9 @@ fun FloatingMiniPlayer(
         val windowHeightDp = with(density) { animatedHeightPx.toDp() }
         val shape = RoundedCornerShape(14.dp)
 
+        val enterSlidePx = with(density) { 18.dp.toPx() }
+        val progress = enterProgress.value
+
         Box(
             modifier = Modifier
                 .offset {
@@ -295,7 +330,13 @@ fun FloatingMiniPlayer(
                 }
                 .width(windowWidthDp)
                 .height(windowHeightDp)
-                .alpha(dismissAlpha)
+                .graphicsLayer {
+                    val scale = 0.90f + 0.10f * progress
+                    scaleX = scale
+                    scaleY = scale
+                    translationY = (1f - progress) * enterSlidePx
+                    alpha = progress * dismissAlpha
+                }
                 .shadow(elevation = 10.dp, shape = shape, clip = false)
                 .clip(shape)
                 .background(Color.Black)
@@ -316,6 +357,7 @@ fun FloatingMiniPlayer(
         ) {
             // 1) Live TextureView video surface (respects rounded corners & floating Z-order)
             var textureFrameReady by remember(exoPlayer) { mutableStateOf(false) }
+            val latestExoPlayer by rememberUpdatedState(exoPlayer)
             if (exoPlayer != null) {
                 AndroidView(
                     factory = { ctx ->
@@ -360,15 +402,28 @@ fun FloatingMiniPlayer(
                                     }
                                 }
                             }
-                            player = exoPlayer
                             layoutParams = ViewGroup.LayoutParams(
                                 ViewGroup.LayoutParams.MATCH_PARENT,
                                 ViewGroup.LayoutParams.MATCH_PARENT
                             )
+                            // Defer attaching by one UI frame so PlayerScreen's PlayerView.onRelease
+                            // finishes releasing the surface first during route pop.
+                            val pendingAttach = object : Runnable {
+                                override fun run() {
+                                    if (tag === this) {
+                                        tag = null
+                                    }
+                                    if (isAttachedToWindow && player !== latestExoPlayer) {
+                                        player = latestExoPlayer
+                                    }
+                                }
+                            }
+                            tag = pendingAttach
+                            post(pendingAttach)
                         }
                     },
                     update = { view ->
-                        if (view.player !== exoPlayer) {
+                        if (view.player !== exoPlayer && view.tag !is Runnable) {
                             textureFrameReady = false
                             view.player = exoPlayer
                         }
@@ -376,10 +431,10 @@ fun FloatingMiniPlayer(
                         view.keepScreenOn = isPlaying && !audioOnlyMode && tuckedEdge == MiniPlayerEdge.NONE
                     },
                     onRelease = { view ->
+                        (view.tag as? Runnable)?.let { view.removeCallbacks(it) }
+                        view.tag = null
                         view.keepScreenOn = false
-                        if (view.player === exoPlayer) {
-                            view.player = null
-                        }
+                        view.player = null
                         textureFrameReady = false
                     },
                     modifier = Modifier.fillMaxSize()
@@ -392,7 +447,7 @@ fun FloatingMiniPlayer(
             AnimatedVisibility(
                 visible = showPosterFallback,
                 enter = fadeIn(tween(0)),
-                exit = fadeOut(tween(140)),
+                exit = fadeOut(tween(120)),
                 modifier = Modifier.fillMaxSize()
             ) {
                 AsyncImage(
@@ -559,6 +614,7 @@ fun FloatingMiniPlayer(
                                 val now = SystemClock.uptimeMillis()
                                 if (tuckedEdge != MiniPlayerEdge.NONE) {
                                     // Un-tuck smoothly back into view
+                                    useSpringMotion = true
                                     val wasLeft = tuckedEdge == MiniPlayerEdge.LEFT
                                     tuckedEdge = MiniPlayerEdge.NONE
                                     targetXPx = if (wasLeft) {
@@ -575,6 +631,7 @@ fun FloatingMiniPlayer(
                                     pendingSingleTapJob?.cancel()
                                     pendingSingleTapJob = null
                                     lastTapAtMs = 0L
+                                    useSpringMotion = true
                                     val nextW = FloatingMiniPlayerMath.toggleDoubleTapWidth(
                                         currentWidthPx = currentWidthState,
                                         minWidthPx = currentMinWidthState,
@@ -638,6 +695,7 @@ fun FloatingMiniPlayer(
                             }
 
                             // 2) Edge tucking (left/right side docking)
+                            useSpringMotion = true
                             val edge = FloatingMiniPlayerMath.resolveTuckEdge(
                                 xPx = targetXPx,
                                 widthPx = curW,
@@ -789,6 +847,7 @@ fun FloatingMiniPlayer(
                             role = Role.Button
                             contentDescription = "Restore miniplayer"
                             onClick(label = "Restore miniplayer") {
+                                useSpringMotion = true
                                 tuckedEdge = MiniPlayerEdge.NONE
                                 targetXPx = if (isLeft) {
                                     safeMinX

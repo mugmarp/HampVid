@@ -32,6 +32,7 @@ import androidx.compose.material.icons.outlined.ClosedCaption
 import androidx.compose.material.icons.outlined.GraphicEq
 import androidx.compose.material.icons.outlined.HighQuality
 import androidx.compose.material.icons.outlined.Lock
+import androidx.compose.material.icons.outlined.ScreenRotation
 import androidx.compose.material.icons.outlined.Speed
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -66,6 +67,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.hamp.vid.R
 import com.hamp.vid.data.AppErrorMapper
+import com.hamp.vid.data.DefaultScreenOrientation
 import com.hamp.vid.domain.AudioTrackKind
 import com.hamp.vid.domain.ContentType
 import com.hamp.vid.domain.ErrorContext
@@ -81,7 +83,8 @@ private enum class PlayerSettingsPage {
     SPEED,
     CAPTIONS,
     AUDIO_TRACK,
-    SLEEP_TIMER
+    SLEEP_TIMER,
+    FULLSCREEN_ORIENTATION
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -97,6 +100,7 @@ internal fun PlayerSettingsSheet(
     onRefreshCaptionTracks: () -> Unit,
     onSelectAudioTrack: (String) -> Unit,
     onSetSleepTimer: (Int?) -> Unit = {},
+    onSelectFullscreenOrientation: (DefaultScreenOrientation?) -> Unit = {},
     onToggleLock: () -> Unit
 ) {
     var page by remember { mutableStateOf(PlayerSettingsPage.ROOT) }
@@ -190,6 +194,19 @@ internal fun PlayerSettingsSheet(
                                 value = sleepLabel,
                                 testTag = "player_settings_sleep_row",
                                 onClick = { page = PlayerSettingsPage.SLEEP_TIMER }
+                            )
+                            val orientationLabel = when (state.fullscreenOrientationOverride) {
+                                DefaultScreenOrientation.PORTRAIT -> "Portrait"
+                                DefaultScreenOrientation.LANDSCAPE -> "Landscape"
+                                DefaultScreenOrientation.AUTO -> "Auto (match video)"
+                                null -> "Default (${state.defaultOrientation.label})"
+                            }
+                            PlayerSettingsRow(
+                                icon = Icons.Outlined.ScreenRotation,
+                                title = "Fullscreen orientation",
+                                value = orientationLabel,
+                                testTag = "player_settings_orientation_row",
+                                onClick = { page = PlayerSettingsPage.FULLSCREEN_ORIENTATION }
                             )
                             HorizontalDivider(
                                 color = MaterialTheme.colorScheme.outlineVariant,
@@ -676,6 +693,66 @@ internal fun PlayerSettingsSheet(
                                     Icon(
                                         imageVector = Icons.Filled.CheckCircle,
                                         contentDescription = "Selected sleep timer",
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                PlayerSettingsPage.FULLSCREEN_ORIENTATION -> {
+                    val options = remember {
+                        listOf(
+                            null to "Use default",
+                            DefaultScreenOrientation.PORTRAIT to "Portrait",
+                            DefaultScreenOrientation.LANDSCAPE to "Landscape",
+                            DefaultScreenOrientation.AUTO to "Auto (match video)"
+                        )
+                    }
+                    SettingsSheetHeader(
+                        title = "Fullscreen orientation",
+                        showBack = true,
+                        onBack = { page = PlayerSettingsPage.ROOT },
+                        onClose = onDismiss
+                    )
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        options.forEach { (option, label) ->
+                            val isSelected = state.fullscreenOrientationOverride == option
+                            val tag = "fullscreen_orientation_option_${option?.key ?: "default"}"
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .minimumInteractiveComponentSize()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(
+                                        if (isSelected) MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)
+                                        else Color.Transparent
+                                    )
+                                    .clickable(role = Role.Button) {
+                                        onSelectFullscreenOrientation(option)
+                                        onDismiss()
+                                    }
+                                    .padding(horizontal = 12.dp, vertical = 10.dp)
+                                    .testTag(tag),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = label,
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onBackground
+                                )
+                                if (isSelected) {
+                                    Icon(
+                                        imageVector = Icons.Filled.CheckCircle,
+                                        contentDescription = "Selected fullscreen orientation",
                                         tint = MaterialTheme.colorScheme.primary,
                                         modifier = Modifier.size(20.dp)
                                     )

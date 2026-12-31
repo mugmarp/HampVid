@@ -88,6 +88,8 @@ internal data class VideoContainerProps(
     val onToggleLock: () -> Unit = {},
     val onBackOrExitFullscreen: () -> Unit,
     val onToggleAspectRatio: () -> Unit,
+    val isFullscreenPortrait: Boolean = false,
+    val onToggleFullscreenOrientation: () -> Unit = {},
     val onPinchFillScreen: (Boolean) -> Unit = {},
     val onVerticalSwipeUp: () -> Unit = {},
     val onVerticalSwipeDown: () -> Unit = {},

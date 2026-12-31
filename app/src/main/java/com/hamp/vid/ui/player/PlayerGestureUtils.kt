@@ -4,6 +4,7 @@ import android.content.Context
 import android.provider.Settings
 import androidx.compose.runtime.Immutable
 import androidx.compose.ui.graphics.vector.ImageVector
+import com.hamp.vid.data.DefaultScreenOrientation
 import com.hamp.vid.domain.StoryboardFrame
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -319,6 +320,26 @@ object PlayerGestureMath {
 
     fun shouldLockPortraitForFullscreen(videoWidth: Int, videoHeight: Int): Boolean {
         return isPortraitVideo(videoWidth, videoHeight)
+    }
+
+    fun resolveFullscreenPortraitLock(
+        overrideOrientation: DefaultScreenOrientation?,
+        defaultOrientation: DefaultScreenOrientation,
+        videoWidth: Int,
+        videoHeight: Int,
+        lastAutoLock: Boolean? = null
+    ): Boolean {
+        return when (overrideOrientation ?: defaultOrientation) {
+            DefaultScreenOrientation.PORTRAIT -> true
+            DefaultScreenOrientation.LANDSCAPE -> false
+            DefaultScreenOrientation.AUTO -> {
+                if (videoWidth > 0 && videoHeight > 0) {
+                    shouldLockPortraitForFullscreen(videoWidth, videoHeight)
+                } else {
+                    lastAutoLock ?: false
+                }
+            }
+        }
     }
 }
 

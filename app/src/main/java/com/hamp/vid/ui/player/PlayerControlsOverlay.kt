@@ -50,6 +50,7 @@ import androidx.compose.material.icons.outlined.FullscreenExit
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material.icons.outlined.PictureInPictureAlt
+import androidx.compose.material.icons.outlined.ScreenRotation
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -802,6 +803,25 @@ internal fun BoxScope.PlayerControlsLayer(
 
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         if (showNativeVideo && state.isFullscreen) {
+                            PlayerControlPill(
+                                onClick = props.onToggleFullscreenOrientation,
+                                testTag = "player_orientation_button"
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Outlined.ScreenRotation,
+                                    contentDescription = if (props.isFullscreenPortrait) {
+                                        "Switch to landscape fullscreen"
+                                    } else {
+                                        "Switch to portrait fullscreen"
+                                    },
+                                    tint = if (state.fullscreenOrientationOverride != null) {
+                                        MaterialTheme.colorScheme.primary
+                                    } else {
+                                        Color.White
+                                    },
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            }
                             PlayerControlPill(
                                 onClick = props.onToggleAspectRatio,
                                 testTag = "player_aspect_button"

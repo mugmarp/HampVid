@@ -1,6 +1,10 @@
 package com.hamp.vid.ui.shorts
 
+import android.app.Activity
+import android.content.Context
+import android.content.ContextWrapper
 import android.content.Intent
+import android.content.pm.ActivityInfo
 import android.view.LayoutInflater
 import androidx.activity.compose.BackHandler
 import androidx.annotation.OptIn
@@ -33,9 +37,12 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.outlined.VolumeOff
 import androidx.compose.material.icons.automirrored.outlined.VolumeUp
 import androidx.compose.material.icons.filled.Bookmark
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Replay
+import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.ThumbDown
 import androidx.compose.material.icons.filled.ThumbUp
 import androidx.compose.material.icons.outlined.BookmarkBorder
@@ -62,9 +69,11 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
@@ -81,11 +90,15 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription as semanticsContentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -115,6 +128,9 @@ import com.hamp.vid.playback.PlaybackHostState
 import com.hamp.vid.ui.theme.HampVidColors
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.launch
+
+private const val SHORTS_AUTO_ADVANCE_SECONDS = 3
 
 @OptIn(UnstableApi::class)
 @Composable
@@ -132,12 +148,30 @@ fun ShortsPlayerScreen(
     val savedIds by viewModel.savedVideoIds.collectAsStateWithLifecycle()
     val maxQualityPref by viewModel.maxAutoQualityHeight.collectAsStateWithLifecycle()
     val dataSaverEnabled by viewModel.dataSaverMode.collectAsStateWithLifecycle()
+    val autoAdvanceEnabled by viewModel.shortsAutoAdvance.collectAsStateWithLifecycle()
 
     val context = LocalContext.current
+    val activity = remember(context) { context.findActivity() }
     val lifecycleOwner = LocalLifecycleOwner.current
     val snackbarHostState = remember { SnackbarHostState() }
+    val coroutineScope = rememberCoroutineScope()
 
     BackHandler(onBack = onBack)
+
+    // Keep Shorts in portrait fullscreen with transient system bars, restoring on exit.
+    DisposableEffect(activity) {
+        val window = activity?.window
+        val controller = window?.let { WindowCompat.getInsetsController(it, it.decorView) }
+        val prevOrientation = activity?.requestedOrientation ?: ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+        activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
+        controller?.systemBarsBehavior =
+            WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        controller?.hide(WindowInsetsCompat.Type.systemBars())
+        onDispose {
+            controller?.show(WindowInsetsCompat.Type.systemBars())
+            activity?.requestedOrientation = prevOrientation
+        }
+    }
 
     LaunchedEffect(state.snackbarMessage) {
         val msg = state.snackbarMessage ?: return@LaunchedEffect
@@ -190,12 +224,13 @@ fun ShortsPlayerScreen(
             .setWakeMode(C.WAKE_MODE_NETWORK)
             .build()
             .apply {
-                repeatMode = Player.REPEAT_MODE_ONE
+                repeatMode = Player.REPEAT_MODE_OFF
                 playWhenReady = true
             }
     }
 
-    var isPlaying by remember { mutableStateOf(true) }
+    var isPlaying by remember { mutableStateOf(false) }
+    var isEnded by remember { mutableStateOf(false) }
     var isMuted by remember { mutableStateOf(false) }
     var isBuffering by remember { mutableStateOf(true) }
     var renderedFirstFrameForId by remember { mutableStateOf<String?>(null) }
@@ -208,6 +243,9 @@ fun ShortsPlayerScreen(
     var showLikeBurst by remember { mutableStateOf(false) }
     var videoAspectRatio by remember { mutableFloatStateOf(9f / 16f) }
     var hasVideoSize by remember { mutableStateOf(false) }
+    var autoAdvanceSecondsLeft by remember { mutableStateOf<Int?>(null) }
+    var autoAdvanceDismissedForId by remember { mutableStateOf<String?>(null) }
+    var autoAdvanceToken by remember { mutableIntStateOf(0) }
 
     val activeVideo = state.shorts.getOrNull(state.activeIndex)
     val latestActiveVideo by rememberUpdatedState(activeVideo)
@@ -218,7 +256,9 @@ fun ShortsPlayerScreen(
             override fun onIsPlayingChanged(playing: Boolean) {
                 isPlaying = playing
                 if (playing) {
+                    isEnded = false
                     pausedByUserOrLifecycle = false
+                    autoAdvanceSecondsLeft = null
                 }
             }
 
@@ -226,6 +266,14 @@ fun ShortsPlayerScreen(
                 isBuffering = playbackState == Player.STATE_BUFFERING
                 if (exoPlayer.duration > 0L) {
                     durationMs = exoPlayer.duration
+                }
+                if (playbackState == Player.STATE_ENDED) {
+                    isEnded = true
+                    isPlaying = false
+                    progressFraction = 1f
+                    pausedByUserOrLifecycle = false
+                } else if (playbackState == Player.STATE_READY) {
+                    isEnded = false
                 }
             }
 
@@ -301,6 +349,9 @@ fun ShortsPlayerScreen(
             durationMs = 0L
             videoAspectRatio = 9f / 16f
             hasVideoSize = false
+            isEnded = false
+            autoAdvanceSecondsLeft = null
+            autoAdvanceDismissedForId = null
             pausedByUserOrLifecycle = false
             isBuffering = activeMediaState is ShortMediaState.Loading || activeMediaState == null
             return@LaunchedEffect
@@ -314,6 +365,9 @@ fun ShortsPlayerScreen(
         durationMs = 0L
         videoAspectRatio = 9f / 16f
         hasVideoSize = false
+        isEnded = false
+        autoAdvanceSecondsLeft = null
+        autoAdvanceDismissedForId = null
         pausedByUserOrLifecycle = false
         isBuffering = true
 
@@ -330,7 +384,7 @@ fun ShortsPlayerScreen(
             isLiveStream = false,
             hasPrevious = false,
             hasNext = false,
-            autoplayNextEnabled = false,
+            autoplayNextEnabled = autoAdvanceEnabled,
             audioOnlyMode = false,
             selectedQualityHeight = null,
             autoMaxHeightCeiling = effectiveMaxHeight,
@@ -404,6 +458,31 @@ fun ShortsPlayerScreen(
         }
     }
 
+    // Timed auto-advance countdown when a Short ends and auto-play is toggled ON.
+    val hasNextShort = state.activeIndex + 1 in state.shorts.indices
+    val autoAdvanceEligible = isEnded &&
+        autoAdvanceEnabled &&
+        hasNextShort &&
+        !isUserScrubbing &&
+        activeVideo != null &&
+        autoAdvanceDismissedForId != activeVideo.id
+    LaunchedEffect(autoAdvanceEligible, activeVideo?.id, state.activeIndex, autoAdvanceToken) {
+        if (!autoAdvanceEligible) {
+            autoAdvanceSecondsLeft = null
+            return@LaunchedEffect
+        }
+        val currentId = activeVideo?.id
+        val targetPage = state.activeIndex + 1
+        for (sec in SHORTS_AUTO_ADVANCE_SECONDS downTo 1) {
+            autoAdvanceSecondsLeft = sec
+            delay(1000L)
+        }
+        autoAdvanceSecondsLeft = null
+        if (latestActiveVideo?.id == currentId && targetPage in latestShorts.indices) {
+            pagerState.animateScrollToPage(targetPage)
+        }
+    }
+
     Box(
         modifier = modifier
             .fillMaxSize()
@@ -453,7 +532,16 @@ fun ShortsPlayerScreen(
                             detectTapGestures(
                                 onTap = {
                                     if (isCurrentPage) {
-                                        if (exoPlayer.isPlaying) {
+                                        if (isEnded || exoPlayer.playbackState == Player.STATE_ENDED) {
+                                            isEnded = false
+                                            autoAdvanceSecondsLeft = null
+                                            autoAdvanceDismissedForId = null
+                                            autoAdvanceToken++
+                                            pausedByUserOrLifecycle = false
+                                            exoPlayer.seekTo(0L)
+                                            exoPlayer.play()
+                                            isPlaying = true
+                                        } else if (exoPlayer.isPlaying) {
                                             pausedByUserOrLifecycle = true
                                             exoPlayer.pause()
                                             isPlaying = false
@@ -605,11 +693,16 @@ fun ShortsPlayerScreen(
 
                     val showPersistentPaused = isCurrentPage &&
                         !isPlaying &&
+                        !isEnded &&
                         pausedByUserOrLifecycle &&
                         pageMedia is ShortMediaState.Ready &&
                         renderedFirstFrameForId == short.id
+                    val showEndedReplay = isCurrentPage &&
+                        isEnded &&
+                        autoAdvanceSecondsLeft == null &&
+                        pageMedia is ShortMediaState.Ready
                     AnimatedVisibility(
-                        visible = (isCurrentPage && showTapIndicator || showPersistentPaused) && !showLikeBurst,
+                        visible = (isCurrentPage && showTapIndicator || showPersistentPaused || showEndedReplay) && !showLikeBurst,
                         enter = fadeIn(tween(120)),
                         exit = fadeOut(tween(180)),
                         modifier = Modifier.align(Alignment.Center)
@@ -618,15 +711,101 @@ fun ShortsPlayerScreen(
                             modifier = Modifier
                                 .size(68.dp)
                                 .clip(CircleShape)
-                                .background(HampVidColors.Background.copy(alpha = 0.6f)),
+                                .background(HampVidColors.Background.copy(alpha = 0.6f))
+                                .then(
+                                    if (showEndedReplay) {
+                                        Modifier
+                                            .clickable(role = Role.Button) {
+                                                isEnded = false
+                                                autoAdvanceSecondsLeft = null
+                                                autoAdvanceDismissedForId = null
+                                                autoAdvanceToken++
+                                                pausedByUserOrLifecycle = false
+                                                exoPlayer.seekTo(0L)
+                                                exoPlayer.play()
+                                                isPlaying = true
+                                            }
+                                            .testTag("shorts_replay_button")
+                                    } else {
+                                        Modifier
+                                    }
+                                ),
                             contentAlignment = Alignment.Center
                         ) {
                             Icon(
-                                imageVector = if (showPersistentPaused || isPlaying) Icons.Filled.PlayArrow else Icons.Filled.Pause,
-                                contentDescription = if (showPersistentPaused) "Paused, tap to play" else if (isPlaying) "Playing" else "Paused",
+                                imageVector = when {
+                                    showEndedReplay -> Icons.Filled.Replay
+                                    showPersistentPaused || !isPlaying -> Icons.Filled.PlayArrow
+                                    else -> Icons.Filled.Pause
+                                },
+                                contentDescription = when {
+                                    showEndedReplay -> "Replay Short"
+                                    showPersistentPaused || !isPlaying -> "Paused, tap to play"
+                                    else -> "Playing, tap to pause"
+                                },
                                 tint = HampVidColors.PlayerOverlayForeground,
                                 modifier = Modifier.size(34.dp)
                             )
+                        }
+                    }
+
+                    // Timed auto-advance countdown pill when a Short ends and auto-play is ON
+                    val secondsLeft = autoAdvanceSecondsLeft
+                    AnimatedVisibility(
+                        visible = isCurrentPage && secondsLeft != null && hasNextShort,
+                        enter = fadeIn(tween(160)),
+                        exit = fadeOut(tween(140)),
+                        modifier = Modifier
+                            .align(Alignment.Center)
+                            .testTag("shorts_auto_advance_pill")
+                    ) {
+                        Surface(
+                            color = HampVidColors.Background.copy(alpha = 0.86f),
+                            shape = RoundedCornerShape(24.dp)
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                modifier = Modifier.padding(start = 16.dp, end = 6.dp, top = 4.dp, bottom = 4.dp)
+                            ) {
+                                Text(
+                                    text = "Next in ${secondsLeft ?: 0}s",
+                                    color = HampVidColors.PlayerOverlayForeground,
+                                    style = MaterialTheme.typography.titleSmall.copy(fontFeatureSettings = "tnum"),
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                IconButton(
+                                    onClick = {
+                                        val nextIdx = state.activeIndex + 1
+                                        autoAdvanceSecondsLeft = null
+                                        if (nextIdx in state.shorts.indices) {
+                                            coroutineScope.launch {
+                                                pagerState.animateScrollToPage(nextIdx)
+                                            }
+                                        }
+                                    },
+                                    modifier = Modifier.testTag("shorts_auto_advance_next_button")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.SkipNext,
+                                        contentDescription = "Play next Short now",
+                                        tint = MaterialTheme.colorScheme.primary
+                                    )
+                                }
+                                IconButton(
+                                    onClick = {
+                                        autoAdvanceDismissedForId = short.id
+                                        autoAdvanceSecondsLeft = null
+                                    },
+                                    modifier = Modifier.testTag("shorts_auto_advance_cancel_button")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.Close,
+                                        contentDescription = "Cancel auto-play",
+                                        tint = HampVidColors.PlayerOverlayForeground
+                                    )
+                                }
+                            }
                         }
                     }
 
@@ -777,6 +956,9 @@ fun ShortsPlayerScreen(
                             },
                             onValueChangeFinished = {
                                 val target = (progressFraction * durationMs).toLong().coerceIn(0L, durationMs)
+                                isEnded = false
+                                autoAdvanceSecondsLeft = null
+                                autoAdvanceDismissedForId = short.id
                                 exoPlayer.seekTo(target)
                                 isUserScrubbing = false
                             },
@@ -836,19 +1018,76 @@ fun ShortsPlayerScreen(
                 }
             }
 
-            Surface(
-                color = HampVidColors.Background.copy(alpha = 0.62f),
-                shape = CircleShape
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                IconButton(
-                    onClick = { isMuted = !isMuted },
-                    modifier = Modifier.testTag("shorts_mute_button")
+                Surface(
+                    color = if (autoAdvanceEnabled) {
+                        MaterialTheme.colorScheme.primary.copy(alpha = 0.88f)
+                    } else {
+                        HampVidColors.Background.copy(alpha = 0.62f)
+                    },
+                    shape = RoundedCornerShape(24.dp),
+                    modifier = Modifier
+                        .minimumInteractiveComponentSize()
+                        .clip(RoundedCornerShape(24.dp))
+                        .semantics {
+                            semanticsContentDescription = if (autoAdvanceEnabled) {
+                                "Timed auto-play on"
+                            } else {
+                                "Timed auto-play off"
+                            }
+                            stateDescription = if (autoAdvanceEnabled) "On" else "Off"
+                        }
+                        .clickable(role = Role.Switch) {
+                            autoAdvanceDismissedForId = null
+                            viewModel.toggleShortsAutoAdvance()
+                        }
+                        .testTag("shorts_autoplay_toggle")
                 ) {
-                    Icon(
-                        imageVector = if (isMuted) Icons.AutoMirrored.Outlined.VolumeOff else Icons.AutoMirrored.Outlined.VolumeUp,
-                        contentDescription = if (isMuted) "Unmute Short" else "Mute Short",
-                        tint = HampVidColors.PlayerOverlayForeground
-                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
+                    ) {
+                        Icon(
+                            imageVector = if (autoAdvanceEnabled) Icons.Filled.PlayArrow else Icons.Filled.Pause,
+                            contentDescription = null,
+                            tint = if (autoAdvanceEnabled) {
+                                MaterialTheme.colorScheme.onPrimary
+                            } else {
+                                HampVidColors.PlayerOverlayForeground
+                            },
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Text(
+                            text = "Auto",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.SemiBold,
+                            color = if (autoAdvanceEnabled) {
+                                MaterialTheme.colorScheme.onPrimary
+                            } else {
+                                HampVidColors.PlayerOverlayForeground
+                            }
+                        )
+                    }
+                }
+
+                Surface(
+                    color = HampVidColors.Background.copy(alpha = 0.62f),
+                    shape = CircleShape
+                ) {
+                    IconButton(
+                        onClick = { isMuted = !isMuted },
+                        modifier = Modifier.testTag("shorts_mute_button")
+                    ) {
+                        Icon(
+                            imageVector = if (isMuted) Icons.AutoMirrored.Outlined.VolumeOff else Icons.AutoMirrored.Outlined.VolumeUp,
+                            contentDescription = if (isMuted) "Unmute Short" else "Mute Short",
+                            tint = HampVidColors.PlayerOverlayForeground
+                        )
+                    }
                 }
             }
         }
@@ -905,4 +1144,10 @@ private fun ShortActionRailButton(
             fontWeight = FontWeight.Medium
         )
     }
+}
+
+private tailrec fun Context.findActivity(): Activity? = when (this) {
+    is Activity -> this
+    is ContextWrapper -> baseContext.findActivity()
+    else -> null
 }

@@ -1556,7 +1556,7 @@ private fun HampVidAppShell(
                     positionMs = playbackRuntime.positionMs,
                     durationMs = playbackRuntime.durationMs,
                     topInsetPadding = statusBarInsetTop,
-                    bottomInsetPadding = bottomClearanceDp,
+                    bottomInsetPadding = targetBottomClearanceDp,
                     onExpand = {
                         navController.navigate(
                             PlayerRoute(

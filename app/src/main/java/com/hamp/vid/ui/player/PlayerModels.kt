@@ -126,6 +126,7 @@ data class PlayerUiState(
     val backgroundPlaybackEnabled: Boolean = true,
     val autoEnterPipEnabled: Boolean = true,
     val defaultOrientation: DefaultScreenOrientation = DefaultScreenOrientation.AUTO,
+    val fullscreenOrientationOverride: DefaultScreenOrientation? = null,
     val autoFullscreenEnabled: Boolean = false,
     val showRelatedContent: Boolean = true,
     val sponsorBlockEnabled: Boolean = false,

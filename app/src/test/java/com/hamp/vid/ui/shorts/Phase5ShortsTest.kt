@@ -152,4 +152,20 @@ class Phase5ShortsTest {
         )
         assertEquals(listOf("s1", "s2"), filtered.map { it.videoId })
     }
+
+    @Test
+    fun playbackPreferences_shortsAutoAdvanceDefaultsFalseAndPersists() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val prefs = com.hamp.vid.data.SharedPrefsPlaybackPreferences.create(context)
+        assertFalse(prefs.shortsAutoAdvance.value)
+
+        prefs.setShortsAutoAdvance(true)
+        assertTrue(prefs.shortsAutoAdvance.value)
+
+        val reloaded = com.hamp.vid.data.SharedPrefsPlaybackPreferences.create(context)
+        assertTrue(reloaded.shortsAutoAdvance.value)
+
+        reloaded.setShortsAutoAdvance(false)
+        assertFalse(com.hamp.vid.data.SharedPrefsPlaybackPreferences.create(context).shortsAutoAdvance.value)
+    }
 }

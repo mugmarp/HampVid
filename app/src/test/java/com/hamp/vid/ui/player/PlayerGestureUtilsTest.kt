@@ -224,4 +224,85 @@ class PlayerGestureUtilsTest {
         prefs.setHoldSpeed(1.52f)
         assertEquals(1.5f, prefs.holdSpeed.value, 0.001f)
     }
+
+    @Test
+    fun `resolveFullscreenPortraitLock respects override, auto video dimensions, and fallback`() {
+        // Explicit PORTRAIT overrides LANDSCAPE default and landscape video
+        assertTrue(
+            PlayerGestureMath.resolveFullscreenPortraitLock(
+                overrideOrientation = com.hamp.vid.data.DefaultScreenOrientation.PORTRAIT,
+                defaultOrientation = com.hamp.vid.data.DefaultScreenOrientation.LANDSCAPE,
+                videoWidth = 1920,
+                videoHeight = 1080,
+                lastAutoLock = false
+            )
+        )
+        // Explicit LANDSCAPE overrides PORTRAIT default and portrait video
+        assertFalse(
+            PlayerGestureMath.resolveFullscreenPortraitLock(
+                overrideOrientation = com.hamp.vid.data.DefaultScreenOrientation.LANDSCAPE,
+                defaultOrientation = com.hamp.vid.data.DefaultScreenOrientation.PORTRAIT,
+                videoWidth = 1080,
+                videoHeight = 1920,
+                lastAutoLock = true
+            )
+        )
+        // AUTO matches video dimensions when known
+        assertTrue(
+            PlayerGestureMath.resolveFullscreenPortraitLock(
+                overrideOrientation = com.hamp.vid.data.DefaultScreenOrientation.AUTO,
+                defaultOrientation = com.hamp.vid.data.DefaultScreenOrientation.LANDSCAPE,
+                videoWidth = 1080,
+                videoHeight = 1920,
+                lastAutoLock = false
+            )
+        )
+        assertFalse(
+            PlayerGestureMath.resolveFullscreenPortraitLock(
+                overrideOrientation = com.hamp.vid.data.DefaultScreenOrientation.AUTO,
+                defaultOrientation = com.hamp.vid.data.DefaultScreenOrientation.PORTRAIT,
+                videoWidth = 1920,
+                videoHeight = 1080,
+                lastAutoLock = true
+            )
+        )
+        // AUTO preserves lastAutoLock when dimensions are unknown (0x0)
+        assertTrue(
+            PlayerGestureMath.resolveFullscreenPortraitLock(
+                overrideOrientation = com.hamp.vid.data.DefaultScreenOrientation.AUTO,
+                defaultOrientation = com.hamp.vid.data.DefaultScreenOrientation.LANDSCAPE,
+                videoWidth = 0,
+                videoHeight = 0,
+                lastAutoLock = true
+            )
+        )
+        assertFalse(
+            PlayerGestureMath.resolveFullscreenPortraitLock(
+                overrideOrientation = com.hamp.vid.data.DefaultScreenOrientation.AUTO,
+                defaultOrientation = com.hamp.vid.data.DefaultScreenOrientation.LANDSCAPE,
+                videoWidth = 0,
+                videoHeight = 0,
+                lastAutoLock = false
+            )
+        )
+        // Null override delegates to global defaultOrientation
+        assertTrue(
+            PlayerGestureMath.resolveFullscreenPortraitLock(
+                overrideOrientation = null,
+                defaultOrientation = com.hamp.vid.data.DefaultScreenOrientation.PORTRAIT,
+                videoWidth = 1920,
+                videoHeight = 1080,
+                lastAutoLock = false
+            )
+        )
+        assertFalse(
+            PlayerGestureMath.resolveFullscreenPortraitLock(
+                overrideOrientation = null,
+                defaultOrientation = com.hamp.vid.data.DefaultScreenOrientation.LANDSCAPE,
+                videoWidth = 1080,
+                videoHeight = 1920,
+                lastAutoLock = true
+            )
+        )
+    }
 }

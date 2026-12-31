@@ -93,6 +93,18 @@ class ShortsPlayerViewModel(
 
     val maxAutoQualityHeight: StateFlow<Int> = playbackPreferences.maxAutoQualityHeight
     val dataSaverMode: StateFlow<Boolean> = playbackPreferences.dataSaverMode
+    val shortsAutoAdvance: StateFlow<Boolean> = playbackPreferences.shortsAutoAdvance
+
+    fun toggleShortsAutoAdvance(): Boolean {
+        val next = !playbackPreferences.shortsAutoAdvance.value
+        playbackPreferences.setShortsAutoAdvance(next)
+        _uiState.update {
+            it.copy(
+                snackbarMessage = if (next) "Auto-play next Short: On (3s)" else "Auto-play next Short: Off"
+            )
+        }
+        return next
+    }
 
     private val safeInitialIndex = if (initialShorts.isEmpty()) 0 else initialIndex.coerceIn(0, initialShorts.lastIndex)
 
@@ -319,9 +331,6 @@ class ShortsPlayerViewModel(
                 throw e
             } catch (e: Exception) {
                 activeResolvingVideoId = null
-                if (recordedHistoryIds.add(video.id)) {
-                    recordWatched(video, null)
-                }
                 val mapped = AppErrorMapper.from(e, context = ErrorContext.PLAYBACK)
                 _uiState.update {
                     it.copy(
@@ -353,7 +362,7 @@ class ShortsPlayerViewModel(
 
     private fun maybeLoadMoreShorts() {
         if (hasAttemptedLoadMore || loadMoreJob?.isActive == true) return
-        if (_uiState.value.shorts.size < 2) return
+        if (_uiState.value.shorts.isEmpty()) return
         hasAttemptedLoadMore = true
         val seed = paginationSeed++
         _uiState.update { it.copy(isLoadingMore = true) }
