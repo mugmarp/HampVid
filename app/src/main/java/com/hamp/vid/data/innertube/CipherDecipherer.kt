@@ -34,18 +34,19 @@ object CipherDecipherer {
         playerIdHint: String? = null
     ): String? = PlayerScriptRepository.extractWaaApiKey(httpClient, playerIdHint)
 
-    private val stsFailureGuard = DecipherFailureGuard()
+    private val stsFailureGuards = java.util.concurrent.ConcurrentHashMap<String, DecipherFailureGuard>()
 
     suspend fun getSignatureTimestamp(
         httpClient: OkHttpClient,
         playerIdHint: String? = null
     ): Int? {
+        val guard = stsFailureGuards.getOrPut(playerIdHint ?: "default") { DecipherFailureGuard() }
         val now = System.currentTimeMillis()
-        if (stsFailureGuard.isBlocked(now)) return null
+        if (guard.isBlocked(now)) return null
         val sts = runCatching { PlayerScriptRepository.getSignatureTimestamp(httpClient, playerIdHint) }
-            .onFailure { stsFailureGuard.recordFailure(now) }
+            .onFailure { guard.recordFailure(now) }
             .getOrNull()
-        if (sts == null) stsFailureGuard.recordFailure(now) else stsFailureGuard.clear()
+        if (sts == null) guard.recordFailure(now) else guard.clear()
         return sts
     }
 
