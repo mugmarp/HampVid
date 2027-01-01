@@ -65,7 +65,7 @@ class ExtractorResilienceTest {
     @Test fun `expanded client order keeps web and web safari distinct on login retry`() {
         val order = PlayerExtractor.defaultPlayerClientOrder.map { it.diagnosticName }
         assertTrue(order.indexOf("TV_SAMSUNG") < order.indexOf("VISIONOS"))
-        assertTrue(order.contains("WEB_EMBEDDED"))
+        assertTrue(order.contains("WEB_EMBEDDED_PLAYER"))
         assertEquals("7", InnerTubeConstants.clientCode("TVHTML5"))
         assertEquals("56", InnerTubeConstants.clientCode("WEB_EMBEDDED_PLAYER"))
         val retry = PlayerExtractor.selectLoginRetryClientOrder(emptySet()).map { it.diagnosticName }
