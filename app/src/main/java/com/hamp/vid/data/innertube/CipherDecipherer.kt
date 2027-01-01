@@ -34,10 +34,20 @@ object CipherDecipherer {
         playerIdHint: String? = null
     ): String? = PlayerScriptRepository.extractWaaApiKey(httpClient, playerIdHint)
 
+    private val stsFailureGuard = DecipherFailureGuard()
+
     suspend fun getSignatureTimestamp(
         httpClient: OkHttpClient,
         playerIdHint: String? = null
-    ): Int? = PlayerScriptRepository.getSignatureTimestamp(httpClient, playerIdHint)
+    ): Int? {
+        val now = System.currentTimeMillis()
+        if (stsFailureGuard.isBlocked(now)) return null
+        val sts = runCatching { PlayerScriptRepository.getSignatureTimestamp(httpClient, playerIdHint) }
+            .onFailure { stsFailureGuard.recordFailure(now) }
+            .getOrNull()
+        if (sts == null) stsFailureGuard.recordFailure(now) else stsFailureGuard.clear()
+        return sts
+    }
 
     fun extractPlayerId(playerResponse: JSONObject): String? =
         PlayerScriptRepository.extractPlayerId(playerResponse)

@@ -292,7 +292,7 @@ class Batch1AuditFixesTest {
             poTokenProvider = null
         )
 
-        assertEquals(listOf("ANDROID_VR", "VISIONOS"), attemptedClients)
+        assertEquals(listOf("ANDROID_VR", "TVHTML5"), attemptedClients)
         assertEquals("HD Adaptive", details.title)
         assertTrue(details.nativePlaybackCandidates.any { it.height == 1080 })
         assertEquals(1, details.captionTracks.size)
@@ -491,7 +491,7 @@ class Batch1AuditFixesTest {
             poTokenProvider = null
         )
 
-        assertEquals(listOf("ANDROID_VR", "VISIONOS"), attemptedClients)
+        assertEquals(listOf("ANDROID_VR", "TVHTML5"), attemptedClients)
         assertEquals("Multi Quality Video", details.title)
         val heights = com.hamp.vid.domain.MediaSelection.buildDownloadFormatOptions(
             details.nativePlaybackCandidates,
@@ -578,7 +578,7 @@ class Batch1AuditFixesTest {
             poTokenProvider = null
         )
 
-        assertEquals(listOf("ANDROID_VR", "VISIONOS"), attemptedClients)
+        assertEquals(listOf("ANDROID_VR", "TVHTML5"), attemptedClients)
         assertEquals("Multi Audio", details.title)
         val audioOpts = com.hamp.vid.domain.MediaSelection.buildDownloadFormatOptions(
             details.nativePlaybackCandidates,

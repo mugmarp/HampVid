@@ -23,6 +23,14 @@ import org.json.JSONObject
 
 object PlayerExtractor {
 
+    @Volatile
+    private var activeClientSelectionCache: ClientSelectionCache? = null
+
+    /** Configures persisted success-client ordering (call once at application startup). */
+    fun setClientSelectionCache(cache: ClientSelectionCache?) {
+        activeClientSelectionCache = cache
+    }
+
     private const val TAG = "PlayerExtractor"
     private val VIDEO_ID_REGEX = Regex("""^[\w-]{6,20}$""")
 
@@ -141,13 +149,15 @@ object PlayerExtractor {
 
     internal val defaultPlayerClientOrder: List<InnerTubeClientConfig> = listOf(
         InnerTubeConstants.ANDROID_VR,
-        InnerTubeConstants.VISIONOS,
+        InnerTubeConstants.TV_SAMSUNG,
+        InnerTubeConstants.WEB_EMBEDDED,
         InnerTubeConstants.MWEB,
         InnerTubeConstants.TVHTML5,
         InnerTubeConstants.IOS,
         InnerTubeConstants.ANDROID,
         InnerTubeConstants.WEB_SAFARI,
-        InnerTubeConstants.WEB
+        InnerTubeConstants.WEB,
+        InnerTubeConstants.VISIONOS
     )
 
     internal fun selectClientOrder(excludeClients: Set<String>): List<InnerTubeClientConfig> {
@@ -165,8 +175,8 @@ object PlayerExtractor {
         val base = selectClientOrder(excludeClients)
         return base
             .filter { it.isWebLike }
-            .distinctBy { it.clientName }
-            .ifEmpty { base.distinctBy { it.clientName } }
+            .distinctBy { it.diagnosticName }
+            .ifEmpty { base.distinctBy { it.diagnosticName } }
     }
 
     suspend fun extractPlayer(
@@ -381,6 +391,7 @@ object PlayerExtractor {
             if (satisfiesPurpose) {
                 captionHeaders = localCaptionHeaders
                 candidates = sources
+                activeClientSelectionCache?.remember(videoId, clientConfig.diagnosticName)
                 true
             } else {
                 val score = when (purpose) {
@@ -413,7 +424,10 @@ object PlayerExtractor {
         }.data
 
         val response: JSONObject = try {
-            runCascadeAttempt(selectClientOrder(excludeClients))
+            runCascadeAttempt(
+                activeClientSelectionCache?.ordered(videoId, selectClientOrder(excludeClients))
+                    ?: selectClientOrder(excludeClients)
+            )
         } catch (error: InnerTubeCascadeException) {
             val saved = partialResponse
             if (saved != null) {
@@ -436,7 +450,10 @@ object PlayerExtractor {
                     poTokensByClient.clear()
                     try {
                         // Only web-like clients use invalidated visitorData/PoTokens; avoid re-hitting native clients.
-                        runCascadeAttempt(selectLoginRetryClientOrder(excludeClients))
+                        runCascadeAttempt(
+                            activeClientSelectionCache?.ordered(videoId, selectLoginRetryClientOrder(excludeClients))
+                                ?: selectLoginRetryClientOrder(excludeClients)
+                        )
                     } catch (retryError: InnerTubeCascadeException) {
                         val retrySaved = partialResponse
                         if (retrySaved != null) {

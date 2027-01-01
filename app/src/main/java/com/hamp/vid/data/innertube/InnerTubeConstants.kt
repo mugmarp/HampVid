@@ -127,6 +127,34 @@ object InnerTubeConstants {
         refererUrl = "https://www.youtube.com/"
     )
 
+    val TV_SAMSUNG = InnerTubeClientConfig(
+        clientName = "TVHTML5",
+        clientVersion = "5.20260707",
+        osName = "Tizen",
+        osVersion = "2.4.0",
+        deviceMake = "Samsung",
+        deviceModel = "UKS9800",
+        platform = "TV",
+        userAgent = "Mozilla/5.0 (SMART-TV; Linux; Tizen 2.4.0) AppleWebKit/538.1 (KHTML, like Gecko) Version/2.4.0 TV Safari/538.1",
+        isWebLike = true,
+        originUrl = "https://www.youtube.com",
+        refererUrl = "https://www.youtube.com/tv",
+        diagnosticName = "TV_SAMSUNG"
+    )
+
+    val WEB_EMBEDDED = InnerTubeClientConfig(
+        clientName = "WEB_EMBEDDED_PLAYER",
+        clientVersion = "2.20260708.00.00",
+        osName = "Macintosh",
+        osVersion = "10_15_7",
+        platform = "DESKTOP",
+        userAgent = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/15.5 Safari/605.1.15,gzip(gfe)",
+        isWebLike = true,
+        isEmbedded = true,
+        originUrl = "https://www.youtube.com",
+        refererUrl = "https://www.youtube.com/"
+    )
+
     fun clientCode(name: String): String = when (name) {
         "WEB" -> "1"
         "MWEB" -> "2"

@@ -163,7 +163,9 @@ class Batch2PoTokenAndSyncTest {
 
         val retryClients = PlayerExtractor.selectLoginRetryClientOrder(emptySet())
         assertTrue(retryClients.all { it.isWebLike })
-        assertEquals(retryClients.map { it.clientName }.distinct(), retryClients.map { it.clientName })
+        assertEquals(retryClients.map { it.diagnosticName }.distinct(), retryClients.map { it.diagnosticName })
+        assertTrue(retryClients.any { it.diagnosticName == "WEB" })
+        assertTrue(retryClients.any { it.diagnosticName == "WEB_SAFARI" })
         assertFalse(retryClients.any { it.clientName == "ANDROID_VR" || it.clientName == "IOS" || it.clientName == "ANDROID" })
         assertTrue(retryClients.size < PlayerExtractor.defaultPlayerClientOrder.size)
     }

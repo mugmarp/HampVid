@@ -3,12 +3,15 @@ package com.hamp.vid.data.innertube
 import kotlinx.coroutines.CancellationException
 
 /**
- * Tries the primary PoToken generator (headless Chromium WebView BotGuard) first and falls back
- * to the secondary generator (in-process Rhino VM) if the primary fails or returns no tokens.
+ * Tries the primary PoToken generator (headless Chromium WebView BotGuard) first, then the
+ * secondary generator (in-process Rhino VM), and optionally a third integrity-token generator.
+ * A persisted [TokenMintBreaker] prevents hammering a blocked mint path across relaunches.
  */
 class HybridPoTokenProvider(
     private val primary: PoTokenProvider,
-    private val fallback: PoTokenProvider
+    private val fallback: PoTokenProvider,
+    private val third: PoTokenProvider? = null,
+    private val breaker: TokenMintBreaker? = null,
 ) : PoTokenProvider {
 
     @Volatile
@@ -20,34 +23,34 @@ class HybridPoTokenProvider(
         apiKey: String?,
         region: String
     ): PoTokenBundle? {
-        val primaryBundle = runCatching {
-            primary.getTokens(visitorData, videoId, apiKey, region)
-        }.onFailure { if (it is CancellationException) throw it }
-            .getOrNull()
-        if (primaryBundle != null &&
-            (!primaryBundle.playerPoToken.isNullOrBlank() || !primaryBundle.streamingPoToken.isNullOrBlank())
-        ) {
-            lastCombinedError = null
-            return primaryBundle
+        val now = System.currentTimeMillis()
+        if (breaker != null && !breaker.canMint(now)) {
+            lastCombinedError = "breaker: mint cooldown until ${breaker.blockedUntilMs}"
+            return null
         }
-
-        val fallbackBundle = runCatching {
-            fallback.getTokens(visitorData, videoId, apiKey, region)
-        }.onFailure { if (it is CancellationException) throw it }
-            .getOrNull()
-        if (fallbackBundle != null &&
-            (!fallbackBundle.playerPoToken.isNullOrBlank() || !fallbackBundle.streamingPoToken.isNullOrBlank())
-        ) {
-            lastCombinedError = null
-            return fallbackBundle
+        val providers = listOfNotNull(primary, fallback, third)
+        val errors = mutableListOf<String>()
+        for ((index, provider) in providers.withIndex()) {
+            val bundle = runCatching {
+                provider.getTokens(visitorData, videoId, apiKey, region)
+            }.onFailure { if (it is CancellationException) throw it }.getOrNull()
+            if (bundle != null &&
+                (!bundle.playerPoToken.isNullOrBlank() || !bundle.streamingPoToken.isNullOrBlank())
+            ) {
+                lastCombinedError = null
+                breaker?.recordSuccess()
+                return bundle
+            }
+            val label = when (index) {
+                0 -> "webview"
+                1 -> "rhino"
+                else -> "integrity"
+            }
+            provider.lastErrorMessage()?.takeIf { it.isNotBlank() }?.let { errors += "$label: $it" }
         }
-
-        val primaryErr = primary.lastErrorMessage()?.takeIf { it.isNotBlank() }
-        val fallbackErr = fallback.lastErrorMessage()?.takeIf { it.isNotBlank() }
-        lastCombinedError = listOfNotNull(
-            primaryErr?.let { "webview: $it" },
-            fallbackErr?.let { "rhino: $it" }
-        ).joinToString(" | ").ifBlank { null }
+        lastCombinedError = errors.joinToString(" | ").ifBlank { null }.also {
+            if (it != null) breaker?.recordFailure(System.currentTimeMillis())
+        }
         return null
     }
 
@@ -57,10 +60,12 @@ class HybridPoTokenProvider(
         lastCombinedError = null
         primary.invalidateSession()
         fallback.invalidateSession()
+        third?.invalidateSession()
     }
 
     override fun updatePlayerIdHint(playerId: String?) {
         primary.updatePlayerIdHint(playerId)
         fallback.updatePlayerIdHint(playerId)
+        third?.updatePlayerIdHint(playerId)
     }
 }

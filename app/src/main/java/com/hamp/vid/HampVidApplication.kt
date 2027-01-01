@@ -17,8 +17,13 @@ import com.hamp.vid.data.db.LibraryRepository
 import com.hamp.vid.data.download.DownloadRepository
 import com.hamp.vid.data.innertube.AndroidBotGuardPoTokenProvider
 import com.hamp.vid.data.innertube.CipherDecipherer
+import com.hamp.vid.data.innertube.ClientSelectionCache
 import com.hamp.vid.data.innertube.HybridPoTokenProvider
 import com.hamp.vid.data.innertube.InnerTubeClient
+import com.hamp.vid.data.innertube.IntegrityTokenReplayProvider
+import com.hamp.vid.data.innertube.PlayerExtractor
+import com.hamp.vid.data.innertube.ResiliencePreferences
+import com.hamp.vid.data.innertube.TokenMintBreaker
 import com.hamp.vid.data.innertube.WebViewBotGuardPoTokenProvider
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -55,6 +60,12 @@ class HampVidApplication : Application(), ImageLoaderFactory {
             com.hamp.vid.data.device.AndroidVideoDecoderProbe::isRiskyVideoDecoder
         )
         CipherDecipherer.initDiskCache(cacheDir)
+        PlayerExtractor.setClientSelectionCache(
+            ClientSelectionCache(
+                initial = resiliencePreferences.loadClientCache(),
+                onPersist = resiliencePreferences::saveClientCache
+            )
+        )
         applicationScope.launch {
             try {
                 googleAuthManager.hydratePersistedState()
@@ -74,13 +85,22 @@ class HampVidApplication : Application(), ImageLoaderFactory {
     }
 
     private val innerTubeClient: InnerTubeClient by lazy { InnerTubeClient() }
+    private val resiliencePreferences by lazy { ResiliencePreferences(this) }
+    private val tokenMintBreaker by lazy {
+        TokenMintBreaker(
+            initial = resiliencePreferences.loadTokenBreaker(),
+            onPersist = resiliencePreferences::saveTokenBreaker
+        )
+    }
 
     val youTubeRepository: YouTubeRepository by lazy {
         YouTubeRepository(
             innerTube = innerTubeClient,
             poTokenProvider = HybridPoTokenProvider(
                 primary = WebViewBotGuardPoTokenProvider(this, innerTubeClient.httpClient),
-                fallback = AndroidBotGuardPoTokenProvider(this, innerTubeClient.httpClient)
+                fallback = AndroidBotGuardPoTokenProvider(this, innerTubeClient.httpClient),
+                third = IntegrityTokenReplayProvider(this, innerTubeClient.httpClient),
+                breaker = tokenMintBreaker
             )
         )
     }

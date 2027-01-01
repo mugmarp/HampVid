@@ -513,7 +513,7 @@ class PlaybackExtractionPipelineTest {
         )
 
         assertEquals("MWEB Fallback Video", details.title)
-        assertEquals(listOf("ANDROID_VR", "VISIONOS", "MWEB"), attemptedClients)
+        assertEquals(listOf("ANDROID_VR", "TVHTML5", "WEB_EMBEDDED_PLAYER", "MWEB"), attemptedClients)
         assertEquals(1, baseJsFetches.get())
         assertTrue(details.nativePlaybackCandidates.first().uri.contains("pot=mock_stream_pot"))
     }
