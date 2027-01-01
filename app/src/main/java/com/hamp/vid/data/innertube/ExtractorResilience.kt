@@ -138,4 +138,7 @@ object WebRequestSigner {
         MessageDigest.getInstance("SHA-1")
             .digest("$timestampSec $sapisid $origin".toByteArray(Charsets.UTF_8))
             .joinToString("") { "%02x".format(it) }
+
+    fun authorization(timestampSec: Long, sapisid: String, origin: String): String =
+        "SAPISIDHASH ${timestampSec}_${hash(timestampSec, sapisid, origin)}"
 }
