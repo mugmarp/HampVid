@@ -147,8 +147,9 @@ Verified against HampVid's current repo (`okhttp 4.12.0`, `mozilla-rhino 1.8.1`,
 #### 2. InnerTube Client Matrix & Header Discipline
 - **SnapTube:** maintains 18+ client configs and multiple fake `UserAgents.smali` strings (`Mac Chrome 154`, `iPhone OS 11_0`, `Mac OS X 10_6_1 Chrome/82`, `ANDROID_CREATOR`, `ANDROID_TESTSUITE`, `ONESIE_*`, etc.).
 - **HampVid (`InnerTubeConstants.kt`, `PlayerExtractor.kt:142–151`):** maintains 8 ordered configs (`ANDROID_VR`, `VISIONOS`, `MWEB`, `TVHTML5`, `IOS`, `ANDROID`, `WEB_SAFARI`, `WEB`) with `SecureRandom` 16-char `generateCpn()`.
-- **Existing safeguard (`NativeDownloadService.kt:747, 779`):** explicitly gates `?pot=` query injection to `WEB_CLIENT_TAGS` (`WEB`, `MWEB`, `WEB_EMBEDDED_PLAYER`, `WEB_REMIX`, `TVHTML5`, `TVHTML5_SIMPLY_EMBEDDED_PLAYER`), preventing CDN HTTP 403s on `ANDROID_VR`/`IOS`/`ANDROID` signed URLs.
+- **Existing safeguard (`NativeDownloadService.kt:747, 773–790`):** gates default `Origin`/`Referer` headers on CDN downloads to `WEB_CLIENT_TAGS` (`WEB`, `MWEB`, `WEB_EMBEDDED_PLAYER`, `WEB_REMIX`, `TVHTML5`, `TVHTML5_SIMPLY_EMBEDDED_PLAYER`), preventing CDN HTTP 403s on `ANDROID_VR`/`IOS`/`ANDROID` signed URLs (`?pot=` query attachment is handled separately in `CipherDecipherer.kt:163–168` and `CaptionsService.kt:304–305`).
 - **Complexity if expanded:** Low to add configs, **high ongoing breakage** because YouTube frequently deprecates client versions (e.g. `ANDROID_CREATOR` / `ANDROID_TESTSUITE`) and changes format gating per client.
+- **Detailed profile matrix & PoToken comparison:** see `docs/YOUTUBE_CLIENT_PROFILES_AND_POTOKEN_SPEC.md`.
 
 #### 3. Cookie-Based Auth (`YTWebViewSignInPluginImpl` + `YouTubeCookieJar` + `SAPISIDHASH`)
 - **How SnapTube works technically:**

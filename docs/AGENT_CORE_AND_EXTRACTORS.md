@@ -85,7 +85,7 @@ Zero native `.so` libraries—100% Kotlin + Android platform `MediaExtractor`/`M
   - `HTTP 401/403/404/410` → throws `SourceRequired(code)` to force **fresh InnerTube re-extraction** (never blindly retries dead signed CDN URLs).
   - `HTTP 408/425/429/500..599` → transient/retryable.
 - **`NativeDownloadService.kt`**: `JobService` (`exported="false"`, `BIND_JOB_SERVICE`).
-  - **CRITICAL `?pot=` RULE (`WEB_CLIENT_TAGS` at `:747, :779`):** Only attach `?pot=` query parameters to URLs from web-like clients (`WEB`, `MWEB`, `WEB_EMBEDDED_PLAYER`, `WEB_REMIX`, `TVHTML5`, `TVHTML5_SIMPLY_EMBEDDED_PLAYER`). Attaching web PoTokens to `ANDROID_VR` / `IOS` / `ANDROID` signed CDN URLs causes HTTP `403`.
+  - **CRITICAL `Origin`/`Referer` & `?pot=` RULE (`NativeDownloadService.kt:747, 773–790`):** `WEB_CLIENT_TAGS` (`WEB`, `MWEB`, `WEB_EMBEDDED_PLAYER`, `WEB_REMIX`, `TVHTML5`, `TVHTML5_SIMPLY_EMBEDDED_PLAYER`) gates default `Origin`/`Referer` headers on CDN downloads; sending them on `ANDROID_VR` / `IOS` / `ANDROID` signed CDN URLs causes HTTP `403`. Separately, `?pot=` query attachment runs only on web-like clients (`PlayerExtractor.kt:291–296`, `CipherDecipherer.kt:163–168`, `CaptionsService.kt:304–305`).
 - **`PlatformAudioProcessor.kt` / `PlatformVideoAudioMuxer.kt` / `MediaValidation.kt`**: Platform AAC-to-M4A demux, separate video+audio muxing, and integrity checks before publication.
 - **`DownloadRepository.kt`**:
   - `launchExportChooser(...)` deliberately **throws** if no activity/handler exists; callers (`exportCompletedDownload` and `LibraryViewModel.exportDownload`) MUST wrap it in `runCatching` and surface the mapped `UserFacingError`.
