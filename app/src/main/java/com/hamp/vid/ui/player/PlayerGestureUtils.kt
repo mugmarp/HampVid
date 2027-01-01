@@ -341,6 +341,47 @@ object PlayerGestureMath {
             }
         }
     }
+
+    fun resolveVerticalSwipeUp(
+        isFullscreen: Boolean,
+        isFullscreenPortrait: Boolean,
+        autoFullscreenEnabled: Boolean,
+        canShowMoreVideos: Boolean,
+        isPortraitVideo: Boolean = false
+    ): PlayerVerticalSwipeAction = when {
+        !isFullscreen && !autoFullscreenEnabled -> {
+            if (isPortraitVideo) {
+                PlayerVerticalSwipeAction.ENTER_PORTRAIT_FULLSCREEN
+            } else {
+                PlayerVerticalSwipeAction.ENTER_LANDSCAPE_FULLSCREEN
+            }
+        }
+        isFullscreen && isFullscreenPortrait && !autoFullscreenEnabled -> PlayerVerticalSwipeAction.EXIT_FULLSCREEN
+        isFullscreen && canShowMoreVideos -> PlayerVerticalSwipeAction.OPEN_MORE_VIDEOS
+        else -> PlayerVerticalSwipeAction.NONE
+    }
+
+    fun resolveVerticalSwipeDown(
+        isFullscreen: Boolean,
+        isFullscreenPortrait: Boolean,
+        isWideLandscape: Boolean,
+        autoFullscreenEnabled: Boolean
+    ): PlayerVerticalSwipeAction = when {
+        !isFullscreen && !autoFullscreenEnabled && !isWideLandscape -> PlayerVerticalSwipeAction.ENTER_PORTRAIT_FULLSCREEN
+        !isFullscreen && isWideLandscape -> PlayerVerticalSwipeAction.MINIMIZE_TO_MINIPLAYER
+        isFullscreen && !isFullscreenPortrait && !autoFullscreenEnabled -> PlayerVerticalSwipeAction.EXIT_FULLSCREEN
+        isFullscreen && autoFullscreenEnabled -> PlayerVerticalSwipeAction.MINIMIZE_TO_MINIPLAYER
+        else -> PlayerVerticalSwipeAction.NONE
+    }
+}
+
+enum class PlayerVerticalSwipeAction {
+    NONE,
+    ENTER_PORTRAIT_FULLSCREEN,
+    ENTER_LANDSCAPE_FULLSCREEN,
+    EXIT_FULLSCREEN,
+    OPEN_MORE_VIDEOS,
+    MINIMIZE_TO_MINIPLAYER
 }
 
 internal fun readSystemScreenBrightnessFraction(context: Context): Float {

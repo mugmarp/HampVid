@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -35,7 +36,9 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
+import kotlin.math.roundToInt
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.graphics.toRect
 import androidx.media3.common.util.UnstableApi
@@ -55,8 +58,7 @@ internal data class VideoContainerProps(
     val activity: Activity?,
     val isWideLandscape: Boolean = false,
     val isInPipMode: Boolean = false,
-    val pipSupported: Boolean = false,
-    val canEnterPipManually: Boolean = false,
+    val visualOffsetYPx: Float = 0f,
     val attachVideoSurface: Boolean = true,
     val posterVisible: Boolean,
     val showControls: Boolean,
@@ -93,9 +95,11 @@ internal data class VideoContainerProps(
     val onPinchFillScreen: (Boolean) -> Unit = {},
     val onVerticalSwipeUp: () -> Unit = {},
     val onVerticalSwipeDown: () -> Unit = {},
+    val onVerticalNavDragProgress: (Float) -> Unit = {},
+    val onVerticalNavDragCancel: () -> Unit = {},
+    val onDoubleTapPlayPause: () -> Unit = {},
     val onHoldSpeedStart: () -> Unit = {},
     val onHoldSpeedEnd: () -> Unit = {},
-    val onEnterPip: () -> Unit = {},
     val onVideoBoundsChanged: (Rect) -> Unit = {},
     val onToggleFullscreen: () -> Unit,
     val onOpenCaptions: () -> Unit,
@@ -160,6 +164,11 @@ internal fun PlayerVideoContainer(
         val isCompactWidth = maxWidth < 430.dp
         val isCompactHeight = maxHeight < 270.dp
         val showNativeVideo = exoPlayer != null && activeSource != null && state.playbackError == null
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .offset { IntOffset(0, props.visualOffsetYPx.roundToInt()) }
+        ) {
         if (exoPlayer != null && state.playbackError == null) {
             key(props.useCompatibilityRenderer, exoPlayer) {
                 AndroidView(
@@ -300,8 +309,9 @@ internal fun PlayerVideoContainer(
                     .background(Color.Black.copy(alpha = (1.0f - props.brightness).coerceIn(0f, 0.9f)))
             )
         }
+        }
 
-        // Unified edge-safe gesture overlay (tap / double-tap seek / hold-speed / pinch zoom / vertical swipe / scrub / brightness & volume)
+        // Unified edge-safe gesture overlay (kept untranslated so local pointer deltas stay jitter-free)
         PlayerGestureSurface(
             playerWidthPx = playerWidthPx,
             playerHeightPx = playerHeightPx,
@@ -326,47 +336,56 @@ internal fun PlayerVideoContainer(
             onPinchFillScreen = props.onPinchFillScreen,
             onVerticalSwipeUp = props.onVerticalSwipeUp,
             onVerticalSwipeDown = props.onVerticalSwipeDown,
+            onVerticalNavDragProgress = props.onVerticalNavDragProgress,
+            onVerticalNavDragCancel = props.onVerticalNavDragCancel,
+            onDoubleTapPlayPause = props.onDoubleTapPlayPause,
             seekStepMs = state.seekIntervalSeconds * 1000L
         )
 
-        // Directional seek ripple overlay on left/right zones (never overlaps center controls)
-        PlayerSeekRippleOverlay(seekBurst = props.seekBurst)
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .offset { IntOffset(0, props.visualOffsetYPx.roundToInt()) }
+        ) {
+            // Directional seek ripple overlay on left/right zones (never overlaps center controls)
+            PlayerSeekRippleOverlay(seekBurst = props.seekBurst)
 
-        // Vertical brightness / volume gauges on opposite edges of the swipe thumb
-        PlayerVerticalGaugeOverlay(
-            gauge = props.verticalGauge,
-            isCompactHeight = isCompactHeight,
-            isFullscreen = state.isFullscreen
-        )
+            // Vertical brightness / volume gauges on opposite edges of the swipe thumb
+            PlayerVerticalGaugeOverlay(
+                gauge = props.verticalGauge,
+                isCompactHeight = isCompactHeight,
+                isFullscreen = state.isFullscreen
+            )
 
-        // Press-and-hold speed indicator pill
-        PlayerHoldSpeedOverlay(
-            visible = props.isHoldSpeedActive && !props.isControlsLocked,
-            speedLabel = props.holdSpeedLabel,
-            topPadding = if (props.showControls) (if (isCompactHeight) 46.dp else 56.dp) else 14.dp
-        )
+            // Press-and-hold speed indicator pill
+            PlayerHoldSpeedOverlay(
+                visible = props.isHoldSpeedActive && !props.isControlsLocked,
+                speedLabel = props.holdSpeedLabel,
+                topPadding = if (props.showControls) (if (isCompactHeight) 46.dp else 56.dp) else 14.dp
+            )
 
-        // Top-center compact toast for speed, quality, aspect ratio, or subscription changes
-        PlayerToastOverlay(
-            toast = props.toastHud,
-            topPadding = if (props.showControls) (if (isCompactHeight) 46.dp else 56.dp) else 14.dp
-        )
+            // Top-center compact toast for speed, quality, aspect ratio, or subscription changes
+            PlayerToastOverlay(
+                toast = props.toastHud,
+                topPadding = if (props.showControls) (if (isCompactHeight) 46.dp else 56.dp) else 14.dp
+            )
 
-        // Non-overlapping captions, buffering indicator, top bar, center transport, and bottom bar
-        PlayerControlsLayer(
-            props = props,
-            showNativeVideo = showNativeVideo,
-            isCompactWidth = isCompactWidth,
-            isCompactHeight = isCompactHeight,
-            isSeekable = props.isSeekable
-        )
+            // Non-overlapping captions, buffering indicator, top bar, center transport, and bottom bar
+            PlayerControlsLayer(
+                props = props,
+                showNativeVideo = showNativeVideo,
+                isCompactWidth = isCompactWidth,
+                isCompactHeight = isCompactHeight,
+                isSeekable = props.isSeekable
+            )
 
-        FullscreenSuggestionsOverlay(
-            visible = state.isFullscreen && props.showFullscreenSuggestions,
-            videos = state.relatedVideos,
-            onDismiss = props.onDismissFullscreenSuggestions,
-            onSelectVideo = props.onSelectSuggestionVideo,
-            onOpenOptions = props.onOpenSuggestionOptions
-        )
+            FullscreenSuggestionsOverlay(
+                visible = state.isFullscreen && props.showFullscreenSuggestions,
+                videos = state.relatedVideos,
+                onDismiss = props.onDismissFullscreenSuggestions,
+                onSelectVideo = props.onSelectSuggestionVideo,
+                onOpenOptions = props.onOpenSuggestionOptions
+            )
+        }
     }
 }

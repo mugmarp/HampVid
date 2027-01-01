@@ -19,7 +19,7 @@ object FloatingMiniPlayerMath {
     const val TUCK_OVERSHOOT_FRACTION = 0.28f
     const val DISMISS_DOWN_THRESHOLD_DP = 72f
     const val FLICK_VELOCITY_PX_PER_SEC = 1400f
-    const val DOUBLE_TAP_WINDOW_MS = 240L
+    const val DOUBLE_TAP_WINDOW_MS = 180L
 
     fun computeMinWidthPx(containerWidthPx: Float, density: Float): Float {
         if (containerWidthPx <= 0f || density <= 0f) return 168f

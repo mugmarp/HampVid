@@ -29,10 +29,14 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.animation.core.snap
+import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
@@ -42,6 +46,8 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.FastForward
+import androidx.compose.material.icons.filled.Pause
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.PlayCircle
 import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material.icons.outlined.AspectRatio
@@ -390,8 +396,9 @@ fun PlayerScreen(
         }
     }
 
+    val effectiveFullscreenOverride = state.transientFullscreenOrientation ?: state.fullscreenOrientationOverride
     val resolvedFullscreenPortraitLock = PlayerGestureMath.resolveFullscreenPortraitLock(
-        overrideOrientation = state.fullscreenOrientationOverride,
+        overrideOrientation = effectiveFullscreenOverride,
         defaultOrientation = state.defaultOrientation,
         videoWidth = runtime.videoWidth,
         videoHeight = runtime.videoHeight,
@@ -404,6 +411,7 @@ fun PlayerScreen(
         state.isFullscreen,
         state.defaultOrientation,
         state.fullscreenOrientationOverride,
+        state.transientFullscreenOrientation,
         isInPipMode,
         runtime.videoWidth,
         runtime.videoHeight
@@ -412,7 +420,7 @@ fun PlayerScreen(
         val window = activity?.window
         val insetsController = window?.let { WindowCompat.getInsetsController(it, it.decorView) }
         if (state.isFullscreen && activity != null && insetsController != null) {
-            val effectiveMode = state.fullscreenOrientationOverride ?: state.defaultOrientation
+            val effectiveMode = effectiveFullscreenOverride ?: state.defaultOrientation
             if (effectiveMode == com.hamp.vid.data.DefaultScreenOrientation.AUTO &&
                 runtime.videoWidth > 0 && runtime.videoHeight > 0
             ) {
@@ -470,13 +478,6 @@ fun PlayerScreen(
             else -> viewModel.setFullscreen(false)
         }
     }
-    val canEnterPipManually = PlayerPipMath.canEnterPipManually(
-        pipSupported = pipSupported,
-        hasActivePlayer = exoPlayer != null,
-        hasActiveSource = activeSource != null,
-        hasVideoTrack = hasVideoTrack,
-        hasPlaybackError = state.playbackError != null
-    )
     val canAutoEnterPip = PlayerPipMath.canAutoEnterPip(
         pipSupported = pipSupported,
         autoEnterPipEnabled = state.autoEnterPipEnabled,
@@ -565,7 +566,9 @@ fun PlayerScreen(
         val player = exoPlayer
         if (player != null) {
             controlsInteractionToken++
-            if (player.isPlaying) {
+            val shouldPause = player.isPlaying ||
+                (player.playWhenReady && player.playbackState != Player.STATE_ENDED)
+            if (shouldPause) {
                 HampVidPlaybackHost.setShouldAutoPlay(false)
                 player.pause()
             } else {
@@ -855,8 +858,6 @@ fun PlayerScreen(
         useCompatibilityRenderer = runtime.useCompatibilityRenderer,
         activity = activity,
         isInPipMode = isInPipMode,
-        pipSupported = pipSupported,
-        canEnterPipManually = canEnterPipManually,
         attachVideoSurface = attachVideoSurface,
         posterVisible = runtime.posterVisible,
         showControls = showControls && !isInPipMode,
@@ -913,7 +914,12 @@ fun PlayerScreen(
                 isHoldSpeedActive = false
                 exoPlayer?.setPlaybackSpeed(speedBeforeHold)
             }
-            if (state.isFullscreen && !state.autoFullscreenEnabled) viewModel.setFullscreen(false) else onBack()
+            if (state.isFullscreen && !state.autoFullscreenEnabled) {
+                viewModel.setFullscreen(false)
+            } else {
+                viewModel.resetFullscreenForMinimize()
+                onBack()
+            }
         },
         onToggleAspectRatio = {
             controlsInteractionToken++
@@ -943,11 +949,20 @@ fun PlayerScreen(
         },
         onVerticalSwipeUp = {
             controlsInteractionToken++
-            when {
-                !state.isFullscreen && !state.autoFullscreenEnabled -> viewModel.setFullscreen(true)
-                state.isFullscreen && state.showRelatedContent && !state.offlineOnly && state.relatedVideos.isNotEmpty() -> {
-                    showFullscreenSuggestions = true
-                }
+            when (
+                PlayerGestureMath.resolveVerticalSwipeUp(
+                    isFullscreen = state.isFullscreen,
+                    isFullscreenPortrait = resolvedFullscreenPortraitLock,
+                    autoFullscreenEnabled = state.autoFullscreenEnabled,
+                    canShowMoreVideos = state.showRelatedContent && !state.offlineOnly && state.relatedVideos.isNotEmpty(),
+                    isPortraitVideo = isPortraitVideo
+                )
+            ) {
+                PlayerVerticalSwipeAction.ENTER_PORTRAIT_FULLSCREEN -> viewModel.enterPortraitFullscreen()
+                PlayerVerticalSwipeAction.ENTER_LANDSCAPE_FULLSCREEN -> viewModel.enterLandscapeFullscreen()
+                PlayerVerticalSwipeAction.EXIT_FULLSCREEN -> viewModel.setFullscreen(false)
+                PlayerVerticalSwipeAction.OPEN_MORE_VIDEOS -> showFullscreenSuggestions = true
+                else -> Unit
             }
         },
         onVerticalSwipeDown = {
@@ -956,10 +971,25 @@ fun PlayerScreen(
                 isHoldSpeedActive = false
                 exoPlayer?.setPlaybackSpeed(speedBeforeHold)
             }
-            when {
-                showFullscreenSuggestions -> showFullscreenSuggestions = false
-                state.isFullscreen && !state.autoFullscreenEnabled -> viewModel.setFullscreen(false)
-                else -> onBack()
+            if (showFullscreenSuggestions) {
+                showFullscreenSuggestions = false
+            } else {
+                when (
+                    PlayerGestureMath.resolveVerticalSwipeDown(
+                        isFullscreen = state.isFullscreen,
+                        isFullscreenPortrait = resolvedFullscreenPortraitLock,
+                        isWideLandscape = false,
+                        autoFullscreenEnabled = state.autoFullscreenEnabled
+                    )
+                ) {
+                    PlayerVerticalSwipeAction.ENTER_PORTRAIT_FULLSCREEN -> viewModel.enterPortraitFullscreen()
+                    PlayerVerticalSwipeAction.EXIT_FULLSCREEN -> viewModel.setFullscreen(false)
+                    PlayerVerticalSwipeAction.MINIMIZE_TO_MINIPLAYER -> {
+                        viewModel.resetFullscreenForMinimize()
+                        onBack()
+                    }
+                    else -> Unit
+                }
             }
         },
         onHoldSpeedStart = {
@@ -976,12 +1006,16 @@ fun PlayerScreen(
                 exoPlayer?.setPlaybackSpeed(speedBeforeHold)
             }
         },
-        onEnterPip = {
-            if (componentActivity != null && canEnterPipManually) {
-                controlsInteractionToken++
-                runCatching {
-                    componentActivity.enterPictureInPictureMode(currentPipParams)
-                }
+        onDoubleTapPlayPause = {
+            val player = exoPlayer
+            if (player != null) {
+                val willPause = player.isPlaying ||
+                    (player.playWhenReady && player.playbackState != Player.STATE_ENDED)
+                performPlayPause()
+                triggerToast(
+                    if (willPause) Icons.Filled.Pause else Icons.Filled.PlayArrow,
+                    if (willPause) "Paused" else "Playing"
+                )
             }
         },
         onVideoBoundsChanged = { bounds ->
@@ -1304,7 +1338,30 @@ fun PlayerScreen(
                                 }
                                 movableVideoSurface(
                                     videoModifier,
-                                    videoProps.copy(isWideLandscape = true)
+                                    videoProps.copy(
+                                        isWideLandscape = true,
+                                        onVerticalSwipeDown = {
+                                            controlsInteractionToken++
+                                            if (isHoldSpeedActive) {
+                                                isHoldSpeedActive = false
+                                                exoPlayer?.setPlaybackSpeed(speedBeforeHold)
+                                            }
+                                            when (
+                                                PlayerGestureMath.resolveVerticalSwipeDown(
+                                                    isFullscreen = false,
+                                                    isFullscreenPortrait = false,
+                                                    isWideLandscape = true,
+                                                    autoFullscreenEnabled = state.autoFullscreenEnabled
+                                                )
+                                            ) {
+                                                PlayerVerticalSwipeAction.MINIMIZE_TO_MINIPLAYER -> {
+                                                    viewModel.resetFullscreenForMinimize()
+                                                    onBack()
+                                                }
+                                                else -> Unit
+                                            }
+                                        }
+                                    )
                                 )
                             }
                             val landscapeScrollState = rememberScrollState()
@@ -1323,14 +1380,7 @@ fun PlayerScreen(
                                     state = state,
                                     isSubscribed = isSubscribed,
                                     onToggleSubscribe = subscribeClick,
-                                    onPullDownFullscreen = if (!isControlsLocked) {
-                                        {
-                                            controlsInteractionToken++
-                                            viewModel.setFullscreen(true)
-                                        }
-                                    } else {
-                                        null
-                                    },
+                                    onPullDownFullscreen = null,
                                     onOpenChannel = {
                                         onOpenChannel(state.details?.channelId.orEmpty(), state.channel, "")
                                     },
@@ -1442,6 +1492,7 @@ fun PlayerScreen(
                                 val shouldMinimize = !isControlsLocked && !flickingUp &&
                                     (pullDownOffsetPx >= minimizeThresholdPx || (pullDownOffsetPx > minimizeThresholdPx * 0.45f && available.y > 900f))
                                 if (shouldMinimize) {
+                                    viewModel.resetFullscreenForMinimize()
                                     onBack()
                                     return available
                                 }
@@ -1456,125 +1507,216 @@ fun PlayerScreen(
                         }
                     }
 
-                    Column(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .padding(bottom = innerPadding.calculateBottomPadding())
-                            .graphicsLayer {
-                                translationY = animatedPullDownPx * 0.45f
-                            },
-                        horizontalAlignment = Alignment.CenterHorizontally
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .background(Color.Black)
-                                .statusBarsPadding(),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            val maxHeightFraction = if (isPortraitVideo) 0.44f else 0.50f
-                            val videoModifier = if (isPortraitVideo) {
-                                Modifier
-                                    .fillMaxWidth()
-                                    .widthIn(max = 920.dp)
-                                    .height((wideMaxHeight * maxHeightFraction).coerceAtLeast(210.dp))
-                            } else {
-                                Modifier
-                                    .widthIn(max = 920.dp)
-                                    .heightIn(max = (wideMaxHeight * maxHeightFraction).coerceAtLeast(180.dp))
-                                    .aspectRatio(16f / 9f, matchHeightConstraintsFirst = false)
+                    val expandThresholdPx = remember(density) {
+                        with(density) { PlayerGestureMath.VERTICAL_NAV_SWIPE_DP.dp.toPx() }
+                    }
+                    val maxHeightFraction = if (isPortraitVideo) 0.44f else 0.50f
+                    val inlineVideoHeightDp = if (isPortraitVideo) {
+                        (wideMaxHeight * maxHeightFraction).coerceAtLeast(210.dp)
+                    } else {
+                        (maxWidth.coerceAtMost(920.dp) * (9f / 16f))
+                            .coerceAtMost((wideMaxHeight * maxHeightFraction).coerceAtLeast(180.dp))
+                    }
+                    val statusBarTopDp = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+                    val centerOffsetPx = with(density) {
+                        ((wideMaxHeight - inlineVideoHeightDp) * 0.5f - statusBarTopDp)
+                            .coerceAtLeast(0.dp)
+                            .toPx()
+                    }
+                    var portraitExpandDragPx by remember { mutableFloatStateOf(0f) }
+                    var isDraggingPortraitExpand by remember { mutableStateOf(false) }
+                    LaunchedEffect(state.isFullscreen) {
+                        portraitExpandDragPx = 0f
+                        isDraggingPortraitExpand = false
+                    }
+                    val animatedPortraitExpandDragPx by animateFloatAsState(
+                        targetValue = portraitExpandDragPx,
+                        animationSpec = if (isDraggingPortraitExpand) snap() else spring(stiffness = 500f),
+                        label = "portrait_expand_drag"
+                    )
+                    val dragFraction = (animatedPortraitExpandDragPx / (expandThresholdPx * 1.35f).coerceAtLeast(1f))
+                        .coerceIn(0f, 1f)
+                    val videoDragTranslateYPx = animatedPortraitExpandDragPx.coerceIn(0f, centerOffsetPx)
+                    val inlineVideoProps = videoProps.copy(
+                        visualOffsetYPx = videoDragTranslateYPx,
+                        onVerticalNavDragProgress = { dy ->
+                            if (!state.autoFullscreenEnabled && !isControlsLocked) {
+                                isDraggingPortraitExpand = dy > 0f
+                                portraitExpandDragPx = dy.coerceIn(0f, centerOffsetPx)
                             }
-                            movableVideoSurface(
-                                videoModifier,
-                                videoProps
+                        },
+                        onVerticalNavDragCancel = {
+                            isDraggingPortraitExpand = false
+                            portraitExpandDragPx = 0f
+                        },
+                        onVerticalSwipeUp = {
+                            isDraggingPortraitExpand = false
+                            portraitExpandDragPx = 0f
+                            videoProps.onVerticalSwipeUp()
+                        },
+                        onVerticalSwipeDown = {
+                            isDraggingPortraitExpand = false
+                            portraitExpandDragPx = 0f
+                            controlsInteractionToken++
+                            if (isHoldSpeedActive) {
+                                isHoldSpeedActive = false
+                                exoPlayer?.setPlaybackSpeed(speedBeforeHold)
+                            }
+                            if (showFullscreenSuggestions) {
+                                showFullscreenSuggestions = false
+                            } else {
+                                when (
+                                    PlayerGestureMath.resolveVerticalSwipeDown(
+                                        isFullscreen = false,
+                                        isFullscreenPortrait = false,
+                                        isWideLandscape = false,
+                                        autoFullscreenEnabled = state.autoFullscreenEnabled
+                                    )
+                                ) {
+                                    PlayerVerticalSwipeAction.ENTER_PORTRAIT_FULLSCREEN -> viewModel.enterPortraitFullscreen()
+                                    PlayerVerticalSwipeAction.MINIMIZE_TO_MINIPLAYER -> {
+                                        viewModel.resetFullscreenForMinimize()
+                                        onBack()
+                                    }
+                                    else -> Unit
+                                }
+                            }
+                        }
+                    )
+
+                    Box(modifier = Modifier.fillMaxSize()) {
+                        val expandBackdropAlpha = (dragFraction * 6f).coerceIn(0f, 1f)
+                        if (expandBackdropAlpha > 0f) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .background(Color.Black.copy(alpha = expandBackdropAlpha))
                             )
                         }
                         Box(
                             modifier = Modifier
-                                .fillMaxWidth()
-                                .weight(1f)
-                                .nestedScroll(pullToMinimizeConnection),
-                            contentAlignment = Alignment.TopCenter
+                                .fillMaxSize()
+                                .padding(bottom = innerPadding.calculateBottomPadding())
+                                .graphicsLayer {
+                                    translationY = animatedPullDownPx * 0.45f
+                                }
                         ) {
-                            LazyColumn(
-                                state = detailsListState,
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .widthIn(max = 720.dp),
-                                contentPadding = PaddingValues(bottom = 36.dp)
+                            Column(
+                                modifier = Modifier.fillMaxSize(),
+                                horizontalAlignment = Alignment.CenterHorizontally
                             ) {
-                                item(key = "video_info") {
-                                    VideoInfoBlock(
-                                        state = state,
-                                        isSubscribed = isSubscribed,
-                                        onToggleSubscribe = subscribeClick,
-                                        onPullDownFullscreen = if (!isControlsLocked) {
-                                            {
-                                                controlsInteractionToken++
-                                                viewModel.setFullscreen(true)
-                                            }
-                                        } else {
-                                            null
-                                        },
-                                        onOpenChannel = {
-                                            onOpenChannel(state.details?.channelId.orEmpty(), state.channel, "")
-                                        },
-                                        canPullDownFullscreen = {
-                                            detailsListState.firstVisibleItemIndex == 0 &&
-                                                detailsListState.firstVisibleItemScrollOffset == 0
+                                Spacer(modifier = Modifier.statusBarsPadding().height(inlineVideoHeightDp))
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .weight(1f)
+                                        .graphicsLayer {
+                                            translationY = videoDragTranslateYPx * 1.35f
+                                            alpha = 1f - dragFraction * 0.72f
                                         }
-                                    )
-                                }
-                                item(key = "actions_row") {
-                                    VideoActionsRow(
-                                        state = state,
-                                        context = context,
-                                        isLiked = isLiked,
-                                        isDisliked = isDisliked,
-                                        isSaved = isSaved,
-                                        isDownloaded = isDownloaded,
-                                        onToggleLike = { viewModel.toggleLike() },
-                                        onToggleDislike = { viewModel.toggleDislike() },
-                                        onToggleSave = { viewModel.toggleSave() },
-                                        onOpenPlaylistSheet = { showPlaylistSheet = true },
-                                        onOpenDownload = downloadClick,
-                                        onToggleAudioOnly = { viewModel.toggleAudioOnlyMode() }
-                                    )
-                                }
-                                playerFeedDetailsItems(
-                                    state = state,
-                                    showNativeDiagnostics = showNativeDiagnostics,
-                                    onToggleDiagnostics = { showNativeDiagnostics = !showNativeDiagnostics },
-                                    descriptionExpanded = descriptionExpanded,
-                                    onToggleDescription = { descriptionExpanded = !descriptionExpanded },
-                                    onRetryDetails = { viewModel.retryDetails() },
-                                    onRetryStreamError = {
-                                        HampVidPlaybackHost.retryPlayback(viewModel)
-                                    },
-                                    onPlayOnline = {
-                                        HampVidPlaybackHost.prepareForFreshPlayback(autoPlay = true)
-                                        onPlayOnline()
-                                    },
-                                    onRetryComments = { viewModel.retryComments() },
-                                    onLoadMoreComments = { viewModel.loadMoreComments() },
-                                    onRetryRelated = { viewModel.retryRelated() },
-                                    onOpenVideo = { rel ->
-                                        HampVidPlaybackHost.prepareForFreshPlayback(autoPlay = true)
-                                        onOpenVideo(rel)
-                                    },
-                                    onPrevious = { performPrevious() },
-                                    onNext = { performNext() },
-                                    onOpenQueue = { showQueueSheet = true },
-                                    onOpenChapters = { showChaptersSheet = true },
-                                    onOpenVideoOptions = { rel -> optionsVideo = rel },
-                                    currentPositionMs = displayedPositionMs,
-                                    onSeekToPosition = { targetMs ->
-                                        if (isSeekable) {
-                                            controlsInteractionToken++
-                                            HampVidPlaybackHost.performUserSeek(targetMs, fastKeyFrame = false)
+                                        .nestedScroll(pullToMinimizeConnection),
+                                    contentAlignment = Alignment.TopCenter
+                                ) {
+                                    LazyColumn(
+                                        state = detailsListState,
+                                        modifier = Modifier
+                                            .fillMaxSize()
+                                            .widthIn(max = 720.dp),
+                                        contentPadding = PaddingValues(bottom = 36.dp)
+                                    ) {
+                                        item(key = "video_info") {
+                                            VideoInfoBlock(
+                                                state = state,
+                                                isSubscribed = isSubscribed,
+                                                onToggleSubscribe = subscribeClick,
+                                                onPullDownFullscreen = null,
+                                                onOpenChannel = {
+                                                    onOpenChannel(state.details?.channelId.orEmpty(), state.channel, "")
+                                                },
+                                                canPullDownFullscreen = {
+                                                    detailsListState.firstVisibleItemIndex == 0 &&
+                                                        detailsListState.firstVisibleItemScrollOffset == 0
+                                                }
+                                            )
                                         }
-                                    },
-                                    onOpenCommentsSheet = { showCommentsSheet = true }
+                                        item(key = "actions_row") {
+                                            VideoActionsRow(
+                                                state = state,
+                                                context = context,
+                                                isLiked = isLiked,
+                                                isDisliked = isDisliked,
+                                                isSaved = isSaved,
+                                                isDownloaded = isDownloaded,
+                                                onToggleLike = { viewModel.toggleLike() },
+                                                onToggleDislike = { viewModel.toggleDislike() },
+                                                onToggleSave = { viewModel.toggleSave() },
+                                                onOpenPlaylistSheet = { showPlaylistSheet = true },
+                                                onOpenDownload = downloadClick,
+                                                onToggleAudioOnly = { viewModel.toggleAudioOnlyMode() }
+                                            )
+                                        }
+                                        playerFeedDetailsItems(
+                                            state = state,
+                                            showNativeDiagnostics = showNativeDiagnostics,
+                                            onToggleDiagnostics = { showNativeDiagnostics = !showNativeDiagnostics },
+                                            descriptionExpanded = descriptionExpanded,
+                                            onToggleDescription = { descriptionExpanded = !descriptionExpanded },
+                                            onRetryDetails = { viewModel.retryDetails() },
+                                            onRetryStreamError = {
+                                                HampVidPlaybackHost.retryPlayback(viewModel)
+                                            },
+                                            onPlayOnline = {
+                                                HampVidPlaybackHost.prepareForFreshPlayback(autoPlay = true)
+                                                onPlayOnline()
+                                            },
+                                            onRetryComments = { viewModel.retryComments() },
+                                            onLoadMoreComments = { viewModel.loadMoreComments() },
+                                            onRetryRelated = { viewModel.retryRelated() },
+                                            onOpenVideo = { rel ->
+                                                HampVidPlaybackHost.prepareForFreshPlayback(autoPlay = true)
+                                                onOpenVideo(rel)
+                                            },
+                                            onPrevious = { performPrevious() },
+                                            onNext = { performNext() },
+                                            onOpenQueue = { showQueueSheet = true },
+                                            onOpenChapters = { showChaptersSheet = true },
+                                            onOpenVideoOptions = { rel -> optionsVideo = rel },
+                                            currentPositionMs = displayedPositionMs,
+                                            onSeekToPosition = { targetMs ->
+                                                if (isSeekable) {
+                                                    controlsInteractionToken++
+                                                    HampVidPlaybackHost.performUserSeek(targetMs, fastKeyFrame = false)
+                                                }
+                                            },
+                                            onOpenCommentsSheet = { showCommentsSheet = true }
+                                        )
+                                    }
+                                }
+                            }
+                            // Video box stays untranslated while visualOffsetYPx slides only the video/controls layer,
+                            // so PlayerGestureSurface's local pointer deltas never fight the animation.
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.TopCenter)
+                                    .fillMaxWidth()
+                                    .background(Color.Black)
+                                    .statusBarsPadding(),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                val videoModifier = if (isPortraitVideo) {
+                                    Modifier
+                                        .fillMaxWidth()
+                                        .widthIn(max = 920.dp)
+                                        .height(inlineVideoHeightDp)
+                                } else {
+                                    Modifier
+                                        .widthIn(max = 920.dp)
+                                        .height(inlineVideoHeightDp)
+                                        .aspectRatio(16f / 9f, matchHeightConstraintsFirst = true)
+                                }
+                                movableVideoSurface(
+                                    videoModifier,
+                                    inlineVideoProps
                                 )
                             }
                         }

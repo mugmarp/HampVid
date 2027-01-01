@@ -195,11 +195,13 @@ internal fun PlayerSettingsSheet(
                                 testTag = "player_settings_sleep_row",
                                 onClick = { page = PlayerSettingsPage.SLEEP_TIMER }
                             )
-                            val orientationLabel = when (state.fullscreenOrientationOverride) {
-                                DefaultScreenOrientation.PORTRAIT -> "Portrait"
-                                DefaultScreenOrientation.LANDSCAPE -> "Landscape"
-                                DefaultScreenOrientation.AUTO -> "Auto (match video)"
-                                null -> "Default (${state.defaultOrientation.label})"
+                            val orientationLabel = when {
+                                state.fullscreenOrientationOverride == DefaultScreenOrientation.PORTRAIT -> "Portrait"
+                                state.fullscreenOrientationOverride == DefaultScreenOrientation.LANDSCAPE -> "Landscape"
+                                state.fullscreenOrientationOverride == DefaultScreenOrientation.AUTO -> "Auto (match video)"
+                                state.transientFullscreenOrientation == DefaultScreenOrientation.PORTRAIT -> "Portrait (this session)"
+                                state.transientFullscreenOrientation == DefaultScreenOrientation.LANDSCAPE -> "Landscape (this session)"
+                                else -> "Default (${state.defaultOrientation.label})"
                             }
                             PlayerSettingsRow(
                                 icon = Icons.Outlined.ScreenRotation,
@@ -723,8 +725,9 @@ internal fun PlayerSettingsSheet(
                             .verticalScroll(rememberScrollState()),
                         verticalArrangement = Arrangement.spacedBy(2.dp)
                     ) {
+                        val effectiveOption = state.fullscreenOrientationOverride ?: state.transientFullscreenOrientation
                         options.forEach { (option, label) ->
-                            val isSelected = state.fullscreenOrientationOverride == option
+                            val isSelected = effectiveOption == option
                             val tag = "fullscreen_orientation_option_${option?.key ?: "default"}"
                             Row(
                                 modifier = Modifier

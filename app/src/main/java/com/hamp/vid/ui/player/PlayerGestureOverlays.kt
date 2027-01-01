@@ -88,6 +88,9 @@ internal fun PlayerGestureSurface(
     onPinchFillScreen: (Boolean) -> Unit = {},
     onVerticalSwipeUp: () -> Unit = {},
     onVerticalSwipeDown: () -> Unit = {},
+    onVerticalNavDragProgress: (Float) -> Unit = {},
+    onVerticalNavDragCancel: () -> Unit = {},
+    onDoubleTapPlayPause: () -> Unit = {},
     seekStepMs: Long = PlayerGestureMath.DEFAULT_SEEK_STEP_MS
 ) {
     val density = LocalDensity.current
@@ -123,6 +126,9 @@ internal fun PlayerGestureSurface(
     val currentPinchFillScreen by rememberUpdatedState(onPinchFillScreen)
     val currentSwipeUp by rememberUpdatedState(onVerticalSwipeUp)
     val currentSwipeDown by rememberUpdatedState(onVerticalSwipeDown)
+    val currentVerticalNavDragProgress by rememberUpdatedState(onVerticalNavDragProgress)
+    val currentVerticalNavDragCancel by rememberUpdatedState(onVerticalNavDragCancel)
+    val currentDoubleTapPlayPause by rememberUpdatedState(onDoubleTapPlayPause)
     val currentSeekStepMs by rememberUpdatedState(seekStepMs.coerceAtLeast(1_000L))
 
     Box(
@@ -270,6 +276,8 @@ internal fun PlayerGestureSurface(
                                             isCenterVerticalNav = true
                                             pendingSingleTapJob?.cancel()
                                             pendingSingleTapJob = null
+                                            val adjustedDy = (totalDy - touchSlop).coerceAtLeast(0f)
+                                            currentVerticalNavDragProgress(if (totalDy > 0f) adjustedDy else 0f)
                                             change.consume()
                                         }
                                     } else if (
@@ -302,6 +310,8 @@ internal fun PlayerGestureSurface(
                                     }
                                 }
                             } else if (isCenterVerticalNav) {
+                                val adjustedDy = (totalDy - touchSlop).coerceAtLeast(0f)
+                                currentVerticalNavDragProgress(if (totalDy > 0f) adjustedDy else 0f)
                                 change.consume()
                             } else if (activeDragMode == PlayerDragMode.SEEK_HORIZONTAL && delta.x != 0f) {
                                 change.consume()
@@ -341,6 +351,9 @@ internal fun PlayerGestureSurface(
                         if (activeDragMode == PlayerDragMode.SEEK_HORIZONTAL) {
                             currentHorizCancel()
                         }
+                        if (isCenterVerticalNav) {
+                            currentVerticalNavDragCancel()
+                        }
                         throw ce
                     } finally {
                         holdSpeedJob?.cancel()
@@ -356,10 +369,13 @@ internal fun PlayerGestureSurface(
                     if (isCenterVerticalNav) {
                         if (completedCleanly && abs(totalDy) >= verticalNavSwipePx && abs(totalDy) > abs(totalDx) * 1.2f) {
                             if (totalDy < 0f) {
+                                currentVerticalNavDragCancel()
                                 currentSwipeUp()
                             } else {
                                 currentSwipeDown()
                             }
+                        } else {
+                            currentVerticalNavDragCancel()
                         }
                         return@awaitEachGesture
                     }
@@ -384,14 +400,35 @@ internal fun PlayerGestureSurface(
                         val zone = PlayerGestureMath.resolveTapZone(downX, width)
                         val canDoubleTapSeek = currentShowNative && currentIsSeekable &&
                             (zone == PlayerTapZone.LEFT || zone == PlayerTapZone.RIGHT)
+                        val canDoubleTapCenterPlayPause = currentShowNative && zone == PlayerTapZone.CENTER
 
-                        if (!canDoubleTapSeek) {
+                        if (!canDoubleTapSeek && !canDoubleTapCenterPlayPause) {
                             pendingSingleTapJob?.cancel()
                             pendingSingleTapJob = null
                             lastTapZone = null
                             burstZone = null
                             burstActiveUntilMs = 0L
                             currentToggleControls()
+                        } else if (canDoubleTapCenterPlayPause) {
+                            burstZone = null
+                            burstActiveUntilMs = 0L
+                            if (lastTapZone == PlayerTapZone.CENTER && (now - lastTapAtMs) <= PlayerGestureMath.DOUBLE_TAP_WINDOW_MS) {
+                                pendingSingleTapJob?.cancel()
+                                pendingSingleTapJob = null
+                                lastTapZone = null
+                                lastTapAtMs = 0L
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                currentDoubleTapPlayPause()
+                            } else {
+                                pendingSingleTapJob?.cancel()
+                                lastTapAtMs = now
+                                lastTapZone = PlayerTapZone.CENTER
+                                pendingSingleTapJob = scope.launch {
+                                    delay(PlayerGestureMath.DOUBLE_TAP_WINDOW_MS)
+                                    lastTapZone = null
+                                    currentToggleControls()
+                                }
+                            }
                         } else if (now <= burstActiveUntilMs && burstZone == zone) {
                             pendingSingleTapJob?.cancel()
                             pendingSingleTapJob = null

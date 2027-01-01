@@ -804,7 +804,8 @@ class PlayerViewModel(
                 audioOnlyMode = false,
                 audioOnlyOverrideSource = null,
                 isFullscreen = false,
-                fullscreenOrientationOverride = null
+                fullscreenOrientationOverride = null,
+                transientFullscreenOrientation = null
             )
         }
         switchToQueueItem(
@@ -1069,15 +1070,62 @@ class PlayerViewModel(
     }
 
     fun setFullscreen(fullscreen: Boolean) {
-        _uiState.update { it.copy(isFullscreen = fullscreen) }
+        _uiState.update {
+            it.copy(
+                isFullscreen = fullscreen,
+                transientFullscreenOrientation = if (fullscreen) it.transientFullscreenOrientation else null
+            )
+        }
     }
 
     fun toggleFullscreen() {
-        _uiState.update { it.copy(isFullscreen = !it.isFullscreen) }
+        _uiState.update { cur ->
+            val next = !cur.isFullscreen
+            cur.copy(
+                isFullscreen = next,
+                transientFullscreenOrientation = if (next) cur.transientFullscreenOrientation else null
+            )
+        }
+    }
+
+    fun enterPortraitFullscreen() {
+        _uiState.update {
+            it.copy(
+                isFullscreen = true,
+                transientFullscreenOrientation = DefaultScreenOrientation.PORTRAIT
+            )
+        }
+    }
+
+    fun enterLandscapeFullscreen() {
+        _uiState.update {
+            it.copy(
+                isFullscreen = true,
+                transientFullscreenOrientation = DefaultScreenOrientation.LANDSCAPE
+            )
+        }
+    }
+
+    fun resetFullscreenForMinimize() {
+        _uiState.update { cur ->
+            if (cur.autoFullscreenEnabled || (!cur.isFullscreen && cur.transientFullscreenOrientation == null)) {
+                cur
+            } else {
+                cur.copy(
+                    isFullscreen = false,
+                    transientFullscreenOrientation = null
+                )
+            }
+        }
     }
 
     fun setFullscreenOrientationOverride(orientation: DefaultScreenOrientation?) {
-        _uiState.update { it.copy(fullscreenOrientationOverride = orientation) }
+        _uiState.update {
+            it.copy(
+                fullscreenOrientationOverride = orientation,
+                transientFullscreenOrientation = null
+            )
+        }
     }
 
     fun toggleFullscreenOrientation(currentlyPortrait: Boolean): Boolean {
@@ -1087,7 +1135,12 @@ class PlayerViewModel(
         } else {
             DefaultScreenOrientation.LANDSCAPE
         }
-        _uiState.update { it.copy(fullscreenOrientationOverride = target) }
+        _uiState.update {
+            it.copy(
+                fullscreenOrientationOverride = target,
+                transientFullscreenOrientation = null
+            )
+        }
         return nextPortrait
     }
 
