@@ -305,4 +305,112 @@ class PlayerGestureUtilsTest {
             )
         )
     }
+
+    @Test
+    fun `resolveVerticalSwipeUp matches YouTube inline landscape and portrait fullscreen exit`() {
+        assertEquals(
+            PlayerVerticalSwipeAction.ENTER_LANDSCAPE_FULLSCREEN,
+            PlayerGestureMath.resolveVerticalSwipeUp(
+                isFullscreen = false,
+                isFullscreenPortrait = false,
+                autoFullscreenEnabled = false,
+                canShowMoreVideos = true
+            )
+        )
+        assertEquals(
+            PlayerVerticalSwipeAction.ENTER_PORTRAIT_FULLSCREEN,
+            PlayerGestureMath.resolveVerticalSwipeUp(
+                isFullscreen = false,
+                isFullscreenPortrait = false,
+                autoFullscreenEnabled = false,
+                canShowMoreVideos = true,
+                isPortraitVideo = true
+            )
+        )
+        assertEquals(
+            PlayerVerticalSwipeAction.EXIT_FULLSCREEN,
+            PlayerGestureMath.resolveVerticalSwipeUp(
+                isFullscreen = true,
+                isFullscreenPortrait = true,
+                autoFullscreenEnabled = false,
+                canShowMoreVideos = true
+            )
+        )
+        assertEquals(
+            PlayerVerticalSwipeAction.OPEN_MORE_VIDEOS,
+            PlayerGestureMath.resolveVerticalSwipeUp(
+                isFullscreen = true,
+                isFullscreenPortrait = false,
+                autoFullscreenEnabled = false,
+                canShowMoreVideos = true
+            )
+        )
+        assertEquals(
+            PlayerVerticalSwipeAction.OPEN_MORE_VIDEOS,
+            PlayerGestureMath.resolveVerticalSwipeUp(
+                isFullscreen = true,
+                isFullscreenPortrait = true,
+                autoFullscreenEnabled = true,
+                canShowMoreVideos = true
+            )
+        )
+        assertEquals(
+            PlayerVerticalSwipeAction.NONE,
+            PlayerGestureMath.resolveVerticalSwipeUp(
+                isFullscreen = false,
+                isFullscreenPortrait = false,
+                autoFullscreenEnabled = true,
+                canShowMoreVideos = false
+            )
+        )
+    }
+
+    @Test
+    fun `resolveVerticalSwipeDown enters portrait fullscreen inline and exits landscape fullscreen`() {
+        assertEquals(
+            PlayerVerticalSwipeAction.ENTER_PORTRAIT_FULLSCREEN,
+            PlayerGestureMath.resolveVerticalSwipeDown(
+                isFullscreen = false,
+                isFullscreenPortrait = false,
+                isWideLandscape = false,
+                autoFullscreenEnabled = false
+            )
+        )
+        assertEquals(
+            PlayerVerticalSwipeAction.MINIMIZE_TO_MINIPLAYER,
+            PlayerGestureMath.resolveVerticalSwipeDown(
+                isFullscreen = false,
+                isFullscreenPortrait = false,
+                isWideLandscape = true,
+                autoFullscreenEnabled = false
+            )
+        )
+        assertEquals(
+            PlayerVerticalSwipeAction.EXIT_FULLSCREEN,
+            PlayerGestureMath.resolveVerticalSwipeDown(
+                isFullscreen = true,
+                isFullscreenPortrait = false,
+                isWideLandscape = false,
+                autoFullscreenEnabled = false
+            )
+        )
+        assertEquals(
+            PlayerVerticalSwipeAction.NONE,
+            PlayerGestureMath.resolveVerticalSwipeDown(
+                isFullscreen = true,
+                isFullscreenPortrait = true,
+                isWideLandscape = false,
+                autoFullscreenEnabled = false
+            )
+        )
+        assertEquals(
+            PlayerVerticalSwipeAction.MINIMIZE_TO_MINIPLAYER,
+            PlayerGestureMath.resolveVerticalSwipeDown(
+                isFullscreen = true,
+                isFullscreenPortrait = true,
+                isWideLandscape = false,
+                autoFullscreenEnabled = true
+            )
+        )
+    }
 }

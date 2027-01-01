@@ -49,7 +49,6 @@ import androidx.compose.material.icons.outlined.Fullscreen
 import androidx.compose.material.icons.outlined.FullscreenExit
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.filled.LockOpen
-import androidx.compose.material.icons.outlined.PictureInPictureAlt
 import androidx.compose.material.icons.outlined.ScreenRotation
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material3.Button
@@ -94,6 +93,7 @@ import coil.imageLoader
 import coil.request.ImageRequest
 import coil.request.SuccessResult
 import com.hamp.vid.R
+import com.hamp.vid.data.DefaultScreenOrientation
 import com.hamp.vid.domain.LiveState
 import com.hamp.vid.domain.MediaSelection
 import kotlinx.coroutines.Dispatchers
@@ -284,7 +284,7 @@ internal fun BoxScope.PlayerControlsLayer(
                 ) {
                     Icon(
                         imageVector = Icons.Filled.KeyboardArrowDown,
-                        contentDescription = if (state.isFullscreen) "Exit fullscreen" else "Close player",
+                        contentDescription = if (state.isFullscreen && !state.autoFullscreenEnabled) "Exit fullscreen" else "Minimize player",
                         tint = Color.White,
                         modifier = Modifier.size(if (isCompactHeight) 24.dp else 28.dp)
                     )
@@ -336,25 +336,6 @@ internal fun BoxScope.PlayerControlsLayer(
                                 maxLines = 1
                             )
                         }
-                    }
-                }
-
-                if (props.pipSupported && showNativeVideo && !state.isFullscreen) {
-                    PlayerControlPill(
-                        onClick = props.onEnterPip,
-                        testTag = "player_pip_button",
-                        enabled = props.canEnterPipManually
-                    ) {
-                        Icon(
-                            imageVector = Icons.Outlined.PictureInPictureAlt,
-                            contentDescription = stringResource(R.string.cd_pip_enter),
-                            tint = if (props.canEnterPipManually) {
-                                Color.White
-                            } else {
-                                Color.White.copy(alpha = 0.4f)
-                            },
-                            modifier = Modifier.size(16.dp)
-                        )
                     }
                 }
 
@@ -814,10 +795,15 @@ internal fun BoxScope.PlayerControlsLayer(
                                     } else {
                                         "Switch to portrait fullscreen"
                                     },
-                                    tint = if (state.fullscreenOrientationOverride != null) {
-                                        MaterialTheme.colorScheme.primary
-                                    } else {
-                                        Color.White
+                                    tint = run {
+                                        val effectiveOverride = state.fullscreenOrientationOverride ?: state.transientFullscreenOrientation
+                                        if (effectiveOverride == DefaultScreenOrientation.PORTRAIT ||
+                                            effectiveOverride == DefaultScreenOrientation.LANDSCAPE
+                                        ) {
+                                            MaterialTheme.colorScheme.primary
+                                        } else {
+                                            Color.White
+                                        }
                                     },
                                     modifier = Modifier.size(16.dp)
                                 )
