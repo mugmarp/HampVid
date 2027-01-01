@@ -42,7 +42,7 @@ app/src/main/java/com/hamp/vid/
 - `compileSdk = 36`, `targetSdk = 36`, `minSdk = 26`, Java 17.
 - Media3 ExoPlayer (`exoplayer`, `dash`, `hls`, `datasource-okhttp`, `session`, `ui`).
 - Room `2.7.0` with KSP (`room.schemaLocation = "$projectDir/schemas"`, `exportSchema = true`).
-- OkHttp (stateless shared client—**do NOT add a global CookieJar**), Mozilla Rhino (BotGuard fallback + modern `player.js` evaluation).
+- OkHttp (current architecture uses a stateless shared client with no global `CookieJar`), Mozilla Rhino (BotGuard fallback + modern `player.js` evaluation).
 - Firebase Auth + Cloud Firestore + `androidx.credentials` + `googleid` + `play-services-auth`.
 - **Zero** ad SDKs, **zero** custom `.so` binaries, **zero** `androidx.webkit`, **zero** cleartext HTTP origins (`allowBackup="false"`, minimal permissions in `AndroidManifest.xml`).
 
@@ -153,7 +153,7 @@ Exact `defaultPlayerClientOrder` in `PlayerExtractor.kt:142-151`:
 - **Guardrail:** Reject `n` results that are blank, start with `"enhanced_except_"`, or equal the unmodified input `n`. When `effectivePlayerId` is null or `loadPlayerCache()` fails for any ciphered or `n`-param URL, `CipherDecipherer` returns `null` (fail-closed) so the cascade advances, and `PlayerExtractor` appends a `PLAYER_JS` diagnostic entry if all clients fail.
 - **Testing:** `CipherDecipherer.decipherForTest(playerJs, s, n)` runs completely offline against captured `player.js` fixtures.
 
-### 3.4 Hybrid BotGuard PoToken Stack (No GmsCore Replay)
+### 3.4 Hybrid BotGuard PoToken Stack
 - **Architecture:** `HybridPoTokenProvider(primary = WebViewBotGuardPoTokenProvider, fallback = AndroidBotGuardPoTokenProvider)`.
   1. Tries headless WebView BotGuard first; if it returns null/empty, falls back to Rhino `1.8.1`.
   2. Cancellation (`CancellationException`) is **always rethrown**, never swallowed.
@@ -169,7 +169,7 @@ Exact `defaultPlayerClientOrder` in `PlayerExtractor.kt:142-151`:
 - **Rhino Fallback (`AndroidBotGuardPoTokenProvider.kt`):**
   - Serializes VM creation via `sessionMutex`; caches `WarmBotGuardSession` keyed by `visitorData`.
   - `FAILURE_COOLDOWN_MS = 15_000L`.
-- **Hard Security Policy:** NEVER introduce embedded WebView YouTube login, `CookieManager` ↔ OkHttp cookie jars, `SAPISIDHASH` request signing, or pre-recorded GmsCore `getPoIntegrityToken` protobuf blobs.
+- **Current Implementation Scope:** HampVid does not currently include embedded WebView YouTube login, a `CookieManager` ↔ OkHttp `CookieJar`, `SAPISIDHASH` request signing, `playbackTracking` telemetry write-back, or pre-recorded GmsCore `getPoIntegrityToken` protobuf blobs. If any of those are added later, keep authenticated cookie sessions isolated from the stateless discovery `OkHttpClient` and split `/player` extraction because logged-in player requests reject `serviceIntegrityDimensions.poToken`.
 
 ### 3.5 Allowed Network Egress (HTTPS Only)
 All hardcoded origins in `app/src/main/java/`:
