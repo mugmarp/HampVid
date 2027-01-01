@@ -2,9 +2,14 @@ name: Android CI
 
 on:
   push:
-    branches: [ main ]
+    branches: [ main, dev-testing ]
   pull_request:
     branches: [ main ]
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 permissions:
   contents: read
@@ -342,10 +347,10 @@ jobs:
           fi
           (cd dist && sha256sum "$(basename "$OUT_APK")" > "$(basename "$OUT_APK").sha256")
 
-      - name: Note skipped production signing on pull request
-        if: github.event_name == 'pull_request'
+      - name: Note skipped production signing on non-main run
+        if: github.event_name != 'push' || github.ref != 'refs/heads/main'
         run: |
-          echo "::notice::Skipping production APK signing on pull requests; production signing runs only on push to main and in release.yml."
+          echo "::notice::Skipping production APK signing outside pushes to main; production signing runs only on push to main and in release.yml."
 
       - name: Upload signed Release APK artifact
         uses: actions/upload-artifact@v6
