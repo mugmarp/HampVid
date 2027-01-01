@@ -19,15 +19,16 @@
 | Dependencies | `gradle/libs.versions.toml` | `okhttp = "4.12.0"`, `media3 = "1.5.1"`, `room = "2.7.0"`, `rhino = "1.8.1"`, `credentials = "1.5.0"`, `firebaseBom = "34.12.0"`. **No** `androidx.webkit`, **no** `androidx.security:security-crypto`. |
 | Manifest | `app/src/main/AndroidManifest.xml` | 8 minimal permissions, `allowBackup="false"`, HTTPS-only (no `usesCleartextTraffic`). |
 
-### What SnapTube 7.70.1 Verifiably Does (From `SNAPTUBE_7_70_1_ANALYSIS.md` Part A)
+### What SnapTube 7.70.1 Verifiably Does (From `SNAPTUBE_7_70_1_ANALYSIS.md` Part A & Verified JADX Pass)
 - `YTWebViewSignInPluginImpl` loads `https://m.youtube.com/signin`, `/logout`, or `https://accounts.google.com/AccountChooser?...service=youtube&continue=http://m.youtube.com/signin...` in a WebView.
-- `YTLoginUtils` checks login state via `LOGIN_INFO` cookie length `> 10` on `https://youtube.com`; manages/clears `YTC`, `GPS`, `VISITOR_INFO1_LIVE`, `PREF`, `LOGIN_INFO`.
-- `YouTubeCookieJar` bridges `android.webkit.CookieManager` ↔ OkHttp cookie jar, strips `PREF` params (default `app=m`), persists cookies, and writes rotated cookies back.
-- `SessionStore.isYoutubeLogin()` checks `LOGIN_INFO`; `parseCookieStr()` serializes the `Cookie` header.
-- `YouTubeRequester.addAuthorization` adds `origin: https://www.youtube.com` and `authorization: SAPISIDHASH <ts>_<HashUtil.hash(SAPISID, ts)>`.
-- `Parser.addPlayerPoToken` explicitly rejects player PoToken when logged in: `ExtractException(24, "login not support player pot")`.
-
-> **Important gap in Part A:** SnapTube's **actual watch-history telemetry / `videostats*` caller class** was **not** extracted during the static grep pass documented in `SNAPTUBE_7_70_1_ANALYSIS.md`. See §8 for the exact classes/traces needed to confirm SnapTube's exact behavior.
+- `YTLoginUtils`: `YT_COOKIE_KEYS = {"YTC", "GPS", "VISITOR_INFO1_LIVE", "PREF", "LOGIN_INFO"}`, `YT_LOGIN_INFO_MIN_LENGTH = 10`, calls `CookieManager.flush()`.
+- `YouTubeCookieJar`: `YOUTUBE_BASE_URL = "https://youtube.com"`; bridges Android `CookieManager.getCookie`/`setCookie`; `loadForRequest` / `saveFromResponse` route only YouTube hosts (`isYoutubeHost` filter); strips `PREF` param `{"app=m"}` by default (configurable via `pref.switches` `key.remove_youtube_pref_param[_list]`). Persistence is plain `SharedPreferences`/MMKV-backed `CookieManager` (not encrypted in the inspected code).
+- `SessionStore.isYoutubeLogin()` checks `"LOGIN_INFO"`; `Parser.isCookieValid` checks both `LOGIN_INFO` and `getSapisid`.
+- `YouTubeRequester.addAuthorization` (`YouTubeRequester.java:103–114`) sets `origin: https://www.youtube.com` and `authorization: "SAPISIDHASH " + time + "_" + HashUtil.hash(getSapisid(), time)` with **`time = new Date().getTime()` (ms)**; `HashUtil.java:19` computes lowercase UTF-8 hex **`SHA1(ts + " " + sapisid + " https://www.youtube.com")`** (space delimiter).
+- `Parser.generateSapisidHeader` (`Parser.java:1040–1064`) uses the same space delimiter, origin `https://<clientConfig.getHost()>`, and **`ts = currentTimeMillis() / 1000` (seconds)**; returns `null` without cookie.
+- `Parser.getSapisid` (`Parser.java:1137–1143`) prefers `__Secure-3PAPISID`, falling back to `SAPISID`; `YouTubeRequester.getSapisid` (`:168`) reads only `"SAPISID"`. Neither handles `__Secure-1PAPISID`, `SAPISID1PHASH`, or `SAPISID3PHASH`.
+- **Playback telemetry confirmed:** `BaseYoutubeDataAdapter.java:2500` `trackPlayback()` reads `playbackTracking.videostatsPlaybackUrl`; `:2528` `trackWatchTime()` reads `videostatsWatchtimeUrl` (throws `IOException` if missing). Called from `YoutubePlaybackTracker$doPlaybackTrack$1:56` and `$doWatchTimeTrack$1:60` with `st`/`et`; `"final"` handling lives in `o/C8747z42.java:479`.
+- `Parser.addPlayerPoToken` (`:288–381`) explicitly rejects player PoToken when logged in (`z=true`): `ExtractException(24, "login not support player pot")`.
 
 ---
 
@@ -86,14 +87,19 @@ data class YouTubeWebSessionState(
 
 ---
 
-## 4. `SAPISIDHASH` Signing Contract
+## 4. `SAPISIDHASH` Signing Contract (Verified from JADX)
 
-Based on SnapTube §5 (`YouTubeRequester.addAuthorization`):
-- Timestamp: `ts = System.currentTimeMillis() / 1000L` (Unix epoch seconds).
-- Header format: `Authorization: SAPISIDHASH ${ts}_${sha1Hex("$ts $sapisid $origin")}` **[TO CONFIRM exact delimiter & hash input order in SnapTube's `HashUtil.hash`]**.
-- Required matching header: `Origin: https://www.youtube.com` (must match the exact `origin` string hashed).
-- **Host scoping guard (critical):** Only attach `Authorization: SAPISIDHASH ...` and `Origin` to endpoints expecting it (`www.youtube.com/youtubei/...`, `m.youtube.com/youtubei/...`). Do **not** blindly attach `SAPISIDHASH` to `s.youtube.com/api/stats/...` unless confirmed by live capture — verify exact `s.youtube.com` auth requirements in §8.
-- **Cookie fallback question:** Modern YouTube web sessions sometimes expose `__Secure-1PAPISID` / `__Secure-3PAPISID` alongside or instead of `SAPISID`, which use `SAPISID1PHASH` / `SAPISID3PHASH`. **[TO CONFIRM]** whether SnapTube checks only `SAPISID` or also the `__Secure-*` variants.
+Two distinct implementations exist in SnapTube 7.70.1:
+
+| Site | Timestamp Unit | Origin String | Cookie Lookup |
+|---|---|---|---|
+| `YouTubeRequester.addAuthorization` (`:103–114`) + `HashUtil.java:19` | `new Date().getTime()` (**milliseconds**) | Hardcoded `"https://www.youtube.com"` | `YouTubeRequester.getSapisid` (`:168`): `"SAPISID"` only |
+| `Parser.generateSapisidHeader` (`:1040–1064`) | `currentTimeMillis() / 1000` (**seconds**) | `"https://<clientConfig.getHost()>"` | `Parser.getSapisid` (`:1137–1143`): prefers `"__Secure-3PAPISID"`, falls back to `"SAPISID"` |
+
+- **Exact digest formula (both sites):** lowercase UTF-8 hex `SHA1("$ts $sapisid $origin")` (single ASCII space delimiter).
+- **Header format:** `Authorization: SAPISIDHASH ${ts}_${sha1Hex}` paired with `Origin: $origin`.
+- **Inconsistency note:** Standard YouTube web clients use Unix epoch **seconds** (matching `Parser.generateSapisidHeader`); `YouTubeRequester`'s millisecond timestamp is a quirk inside SnapTube itself. Neither path implements `__Secure-1PAPISID`, `SAPISID1PHASH`, or `SAPISID3PHASH`.
+- **Host scoping guard (critical):** Only attach `Authorization: SAPISIDHASH ...` and `Origin` to `youtube.com` / `youtubei.googleapis.com` API endpoints expecting it; confirm whether `s.youtube.com/api/stats/...` expects `SAPISIDHASH` or cookies only via live capture (§8).
 
 ---
 
@@ -184,23 +190,16 @@ Add `val playbackTracking: PlaybackTrackingUrls? = null` as a separate holder in
 
 ---
 
-## 8. Missing Data Needed From You Before Coding / Finalizing This Spec
+## 8. Remaining Open Items (Still Genuinely Unknown)
 
-To turn the **[TO CONFIRM]** items above into exact, verified rules with zero guessing, please share any of the following (with real cookies, emails, and `Authorization` values redacted):
+*(Closed from SnapTube 7.70.1 JADX: `YouTubeRequester.addAuthorization`/`HashUtil.hash`, `Parser.generateSapisidHeader`, `Parser.getSapisid`, `YouTubeCookieJar`/`YTLoginUtils`/`SessionStore`, and confirmation that `BaseYoutubeDataAdapter:2500/2528` + `YoutubePlaybackTracker` + `o/C8747z42.java:479` send `videostatsPlaybackUrl` and `videostatsWatchtimeUrl`.)*
 
-1. **SnapTube `YouTubeRequester.addAuthorization` & `HashUtil.hash` (jadx/smali):**
-   - Exact header names and casing (`Authorization`, `Origin`, `X-Origin`, `X-Goog-AuthUser`, `X-Goog-PageId`?).
-   - Whether it hashes only `SAPISID`, or also `__Secure-1PAPISID` / `__Secure-3PAPISID` (`SAPISID1PHASH` / `SAPISID3PHASH`).
-   - Exact separator and hash algorithm (`SHA-1` of `"<ts> <sapisid> <origin>"`?).
-2. **SnapTube `YouTubeCookieJar`, `YTLoginUtils`, and `SessionStore` (jadx/smali):**
-   - Exact domains/paths copied between `WebView` `CookieManager` and OkHttp.
-   - Exact `PREF` sub-parameters stripped/rewritten beyond `app=m`.
-   - Whether cookies are saved on non-200/3xx responses and how they are serialized on disk.
-3. **SnapTube's actual watch-history / telemetry caller (jadx/smali):**
-   - Grep `/tmp/opencode/snaptube-jadx/sources` for `videostats`, `playbackTracking`, `watchtime`, `s.youtube.com/api/stats`, or `atrUrl` — confirm **whether SnapTube even fires `videostats*` pings**, and if so, exact class name, cadence (`st`/`et` interval), and `final=1` triggers.
-4. **One sanitized logged-in `/player` JSON `playbackTracking` object:**
-   - Keys and query param **names** only (redact parameter values!) for `videostatsPlaybackUrl`, `videostatsWatchtimeUrl`, `videostatsDelayplayUrl`, `videostatsAtrUrl`, plus which `clientName`/`clientVersion` returned it (`WEB`, `MWEB`, etc.) and the exact `baseUrl` host (`s.youtube.com` vs `www.youtube.com`).
-5. **Product decisions:**
-   - Should **Brand Accounts** (`X-Goog-PageId` / account chooser) be supported, or primary channel only?
-   - Should **Shorts** (`ShortsPlayerScreen.kt`) also report playback telemetry, or standard watch screen only?
-   - Should **offline-downloaded** videos skip telemetry entirely (recommended) or defer/queue?
+Still unverified without a live capture or product decision:
+
+1. **One sanitized logged-in `/player` JSON `playbackTracking` object:** keys and query param **names** only (values redacted) for `videostatsPlaybackUrl`, `videostatsWatchtimeUrl`, `videostatsDelayplayUrl`, `videostatsAtrUrl`, plus which `clientName`/`clientVersion` returned it and exact `baseUrl` host (`s.youtube.com` vs `www.youtube.com`).
+2. **Exact `videostats*` cadence & `final=1` triggers:** exact flush interval, initial ping timing, and `state` values sent by `YoutubePlaybackTracker$doWatchTimeTrack$1` and `o/C8747z42.java:479`.
+3. **Host allowlist & `s.youtube.com` auth:** whether `s.youtube.com/api/stats/...` requires cookies only or also `SAPISIDHASH`.
+4. **Product decisions:**
+   - Whether **Brand Accounts** (`X-Goog-PageId` / account chooser) should be supported or primary channel only.
+   - Whether **Shorts** (`ShortsPlayerScreen.kt`, separate `ExoPlayer`) should also send playback telemetry.
+   - Whether **offline-downloaded** videos skip telemetry entirely (recommended) or defer/queue.
