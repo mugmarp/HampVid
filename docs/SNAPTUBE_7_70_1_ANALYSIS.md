@@ -170,6 +170,7 @@ Verified against HampVid's current repo (`okhttp 4.12.0`, `mozilla-rhino 1.8.1`,
   - SnapTube relies on a **split client rule** (`login not support player pot`): authenticated `WEB` requests fetch signed `playbackTracking` URLs while unauthenticated mobile/VR clients fetch media streams—requiring two coordinated `/player` calls per video open (doubling latency and failure surface).
   - Telemetry URLs carry signed query params (`cl`, `ei`, `plid`, `vm`, `of`) tied to a single 16-char `cpn`; mis-matching `cpn`, attaching `SAPISIDHASH` to `s.youtube.com`, sending stale `st`/`et` deltas at `2.75×`/`3.0×` playback speed, or missing `state=paused` on seek / `final=1` on release causes YouTube's backend to **silently drop** history writes with HTTP 204 (making bugs hard to diagnose).
   - **Blast radius:** 5 existing files (`PlayerExtractor.kt`, `MediaModels.kt`, `PlayerViewModel.kt`, `HampVidPlaybackHost.kt`, `InnerTubeClient.kt`) + 2 new telemetry modules.
+  - **Detailed spec & open questions:** see `docs/YOUTUBE_COOKIE_SYNCBACK_SPEC.md`.
 
 #### 5. PoToken / Integrity Architecture (`getpo_precoded` vs. HampVid's Hybrid BotGuard)
 - **SnapTube's hybrid stack:**
