@@ -1395,7 +1395,8 @@ private fun HampVidAppShell(
                                     youTubeRepository = appInstance.youTubeRepository,
                                     libraryRepository = appInstance.libraryRepository,
                                     shortsMetadataStore = appInstance.shortsMetadataStore,
-                                    playbackPreferences = appInstance.playbackPreferences
+                                    playbackPreferences = appInstance.playbackPreferences,
+                                    youTubeSyncRepository = appInstance.youTubeSyncRepository
                                 )
                             }
                         )
@@ -1439,7 +1440,8 @@ private fun HampVidAppShell(
                                     youTubeRepository = appInstance.youTubeRepository,
                                     libraryRepository = appInstance.libraryRepository,
                                     downloadRepository = appInstance.downloadRepository,
-                                    shortsMetadataStore = appInstance.shortsMetadataStore
+                                    shortsMetadataStore = appInstance.shortsMetadataStore,
+                                    youTubeSyncRepository = appInstance.youTubeSyncRepository
                                 )
                             }
                         )

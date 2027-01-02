@@ -251,6 +251,13 @@ internal class PlayerSocialAndOfflineCoordinator(
                             it.copy(feedbackMessage = mapped.message, feedbackError = mapped)
                         }
                     }
+            } else {
+                uiState.update {
+                    it.copy(
+                        feedbackMessage = if (wasLiked) "Like removed" else "Liked",
+                        feedbackError = null
+                    )
+                }
             }
         }
     }
@@ -291,8 +298,22 @@ internal class PlayerSocialAndOfflineCoordinator(
         val targetId = state.videoId
         val meta = LocalVideoMetadata(state.title, state.channel, state.thumbnail)
         scope.launch {
-            val wasSaved = libraryRepository.isVideoSaved(targetId)
-            libraryRepository.toggleSave(targetId, meta, currentlySaved = wasSaved)
+            runCatching {
+                val wasSaved = libraryRepository.isVideoSaved(targetId)
+                libraryRepository.toggleSave(targetId, meta, currentlySaved = wasSaved)
+                wasSaved
+            }.onSuccess { wasSaved ->
+                uiState.update {
+                    it.copy(
+                        feedbackMessage = if (wasSaved) "Removed from Watch later" else "Saved to Watch later",
+                        feedbackError = null
+                    )
+                }
+            }.onFailure { err ->
+                if (err is CancellationException) throw err
+                val mapped = AppErrorMapper.from(err, context = ErrorContext.PLAYLIST)
+                uiState.update { it.copy(feedbackMessage = mapped.message, feedbackError = mapped) }
+            }
         }
     }
 
@@ -331,11 +352,20 @@ internal class PlayerSocialAndOfflineCoordinator(
 
     fun togglePlaylistMembership(playlistId: String, playlistName: String, currentlyAdded: Boolean) {
         val state = uiState.value
-        val targetId = state.videoId
         val meta = LocalVideoMetadata(state.title, state.channel, state.thumbnail)
+        toggleVideoInPlaylist(state.videoId, meta, playlistId, playlistName, currentlyAdded)
+    }
+
+    fun toggleVideoInPlaylist(
+        videoId: String,
+        meta: LocalVideoMetadata,
+        playlistId: String,
+        playlistName: String,
+        currentlyAdded: Boolean
+    ) {
         scope.launch {
             if (currentlyAdded) {
-                youTubeSyncRepository.removeVideoFromPlaylistWithSync(playlistId, targetId)
+                youTubeSyncRepository.removeVideoFromPlaylistWithSync(playlistId, videoId)
                     .onSuccess { msg ->
                         uiState.update { it.copy(feedbackMessage = "$msg ($playlistName)", feedbackError = null) }
                     }
@@ -344,7 +374,7 @@ internal class PlayerSocialAndOfflineCoordinator(
                         uiState.update { it.copy(feedbackMessage = mapped.message, feedbackError = mapped) }
                     }
             } else {
-                youTubeSyncRepository.addVideoToPlaylistWithSync(playlistId, targetId, meta)
+                youTubeSyncRepository.addVideoToPlaylistWithSync(playlistId, videoId, meta)
                     .onSuccess { msg ->
                         uiState.update { it.copy(feedbackMessage = "$msg ($playlistName)", feedbackError = null) }
                     }

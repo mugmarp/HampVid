@@ -240,13 +240,14 @@ fun PlayerScreen(
     var seekBurst by remember { mutableStateOf<SeekBurstState?>(null) }
     var hudToken by remember { mutableIntStateOf(0) }
     var gaugeToken by remember { mutableIntStateOf(0) }
-    var descriptionExpanded by remember { mutableStateOf(false) }
+    var descriptionExpanded by rememberSaveable { mutableStateOf(false) }
+    var descriptionUsesModal by remember { mutableStateOf(false) }
 
     var showDownloadSheet by rememberSaveable { mutableStateOf(false) }
-    var showPlayerSettingsSheet by remember { mutableStateOf(false) }
-    var showPlaylistSheet by remember { mutableStateOf(false) }
-    var showQueueSheet by remember { mutableStateOf(false) }
-    var showChaptersSheet by remember { mutableStateOf(false) }
+    var showPlayerSettingsSheet by rememberSaveable { mutableStateOf(false) }
+    var showPlaylistSheet by rememberSaveable { mutableStateOf(false) }
+    var showQueueSheet by rememberSaveable { mutableStateOf(false) }
+    var showChaptersSheet by rememberSaveable { mutableStateOf(false) }
     var showCommentsSheet by rememberSaveable { mutableStateOf(false) }
     var showFullscreenSuggestions by rememberSaveable { mutableStateOf(false) }
     var optionsVideo by remember { mutableStateOf<LiveVideo?>(null) }
@@ -453,6 +454,7 @@ fun PlayerScreen(
         showChaptersSheet ||
         showCommentsSheet ||
         showFullscreenSuggestions ||
+        (descriptionExpanded && descriptionUsesModal) ||
         optionsVideo != null ||
         playlistTargetVideo != null
 
@@ -810,12 +812,28 @@ fun PlayerScreen(
     LaunchedEffect(state.feedbackMessage, state.feedbackError) {
         val err = state.feedbackError
         val msg = state.feedbackMessage
+        val coveredByModalWindow = showDownloadSheet ||
+            showPlayerSettingsSheet ||
+            showPlaylistSheet ||
+            showQueueSheet ||
+            showChaptersSheet ||
+            showCommentsSheet ||
+            (descriptionExpanded && descriptionUsesModal) ||
+            optionsVideo != null ||
+            playlistTargetVideo != null
         if (err != null) {
             viewModel.clearFeedback()
+            if (coveredByModalWindow) {
+                android.widget.Toast.makeText(context, err.message, android.widget.Toast.LENGTH_SHORT).show()
+            }
             errorSnackbarController.show(err)
         } else if (msg != null) {
             viewModel.clearFeedback()
-            snackbarHostState.showSnackbar(msg)
+            if (coveredByModalWindow) {
+                android.widget.Toast.makeText(context, msg, android.widget.Toast.LENGTH_SHORT).show()
+            } else {
+                snackbarHostState.showSnackbar(msg)
+            }
         }
     }
     com.hamp.vid.ui.components.ErrorDetailsSheetHost(errorSnackbarController)
@@ -842,11 +860,8 @@ fun PlayerScreen(
     }
 
     val subscribeClick = {
-        val subbed = viewModel.toggleSubscription()
-        triggerToast(
-            Icons.Filled.CheckCircle,
-            if (subbed) "Subscribed to ${state.channel}" else "Unsubscribed"
-        )
+        viewModel.toggleSubscription()
+        Unit
     }
     val downloadClick = {
         showDownloadSheet = true
@@ -1295,6 +1310,9 @@ fun PlayerScreen(
     ) { innerPadding ->
         BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
             val isWideLandscape = !state.isFullscreen && maxWidth >= 600.dp && maxWidth > maxHeight
+            LaunchedEffect(isWideLandscape) {
+                descriptionUsesModal = isWideLandscape
+            }
             val wideMaxHeight = maxHeight
             val isCompactLandscapeHeight = wideMaxHeight < 480.dp
 
@@ -1419,8 +1437,6 @@ fun PlayerScreen(
                                 state = state,
                                 showNativeDiagnostics = showNativeDiagnostics,
                                 onToggleDiagnostics = { showNativeDiagnostics = !showNativeDiagnostics },
-                                descriptionExpanded = descriptionExpanded,
-                                onToggleDescription = { descriptionExpanded = !descriptionExpanded },
                                 onRetryDetails = { viewModel.retryDetails() },
                                 onRetryStreamError = {
                                     HampVidPlaybackHost.retryPlayback(viewModel)
@@ -1687,8 +1703,6 @@ fun PlayerScreen(
                                             state = state,
                                             showNativeDiagnostics = showNativeDiagnostics,
                                             onToggleDiagnostics = { showNativeDiagnostics = !showNativeDiagnostics },
-                                            descriptionExpanded = descriptionExpanded,
-                                            onToggleDescription = { descriptionExpanded = !descriptionExpanded },
                                             onRetryDetails = { viewModel.retryDetails() },
                                             onRetryStreamError = {
                                                 HampVidPlaybackHost.retryPlayback(viewModel)

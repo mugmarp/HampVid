@@ -7,6 +7,7 @@ import com.hamp.vid.data.InMemoryPlaybackPreferences
 import com.hamp.vid.data.PlaybackPreferences
 import com.hamp.vid.data.ShortsMetadataStore
 import com.hamp.vid.data.YouTubeRepository
+import com.hamp.vid.data.account.YouTubeSyncRepository
 import com.hamp.vid.data.db.LibraryRepository
 import com.hamp.vid.data.db.LocalVideoMetadata
 import com.hamp.vid.domain.ErrorContext
@@ -85,7 +86,8 @@ class ShortsPlayerViewModel(
     private val youTubeRepository: YouTubeRepository,
     private val libraryRepository: LibraryRepository,
     private val shortsMetadataStore: ShortsMetadataStore,
-    private val playbackPreferences: PlaybackPreferences = InMemoryPlaybackPreferences()
+    private val playbackPreferences: PlaybackPreferences = InMemoryPlaybackPreferences(),
+    private val youTubeSyncRepository: YouTubeSyncRepository? = null
 ) : ViewModel() {
 
     val streamingCallFactory: Call.Factory
@@ -215,6 +217,7 @@ class ShortsPlayerViewModel(
 
     fun toggleLike(video: LiveVideo) {
         val isLiked = video.id in likedVideoIds.value
+        val wasDisliked = video.id in dislikedVideoIds.value
         val meta = buildMetadata(video)
         viewModelScope.launch {
             runCatching {
@@ -222,6 +225,27 @@ class ShortsPlayerViewModel(
             }.onFailure { err ->
                 if (err is CancellationException) throw err
                 _uiState.update { it.copy(snackbarMessage = "Could not update like right now.") }
+                return@launch
+            }
+            val syncRepo = youTubeSyncRepository
+            if (syncRepo != null && syncRepo.authManager.state.value.hasYouTubeScope) {
+                val rating = if (isLiked) "none" else "like"
+                syncRepo.rateVideoWithSync(video.id, rating, meta = meta)
+                    .onSuccess { msg -> _uiState.update { it.copy(snackbarMessage = msg) } }
+                    .onFailure { err ->
+                        if (err is CancellationException) throw err
+                        runCatching {
+                            if (wasDisliked) {
+                                libraryRepository.setDisliked(video.id, disliked = true, meta = meta)
+                            } else {
+                                libraryRepository.toggleLike(video.id, meta, currentlyLiked = !isLiked)
+                            }
+                        }
+                        val mapped = AppErrorMapper.from(err, context = ErrorContext.RATING)
+                        _uiState.update { it.copy(snackbarMessage = mapped.message) }
+                    }
+            } else {
+                _uiState.update { it.copy(snackbarMessage = if (isLiked) "Like removed" else "Liked") }
             }
         }
     }
@@ -233,6 +257,7 @@ class ShortsPlayerViewModel(
 
     fun toggleDislike(video: LiveVideo) {
         val isDisliked = video.id in dislikedVideoIds.value
+        val wasLiked = video.id in likedVideoIds.value
         val meta = buildMetadata(video)
         viewModelScope.launch {
             runCatching {
@@ -240,6 +265,27 @@ class ShortsPlayerViewModel(
             }.onFailure { err ->
                 if (err is CancellationException) throw err
                 _uiState.update { it.copy(snackbarMessage = "Could not update reaction right now.") }
+                return@launch
+            }
+            val syncRepo = youTubeSyncRepository
+            if (syncRepo != null && syncRepo.authManager.state.value.hasYouTubeScope) {
+                val rating = if (isDisliked) "none" else "dislike"
+                syncRepo.rateVideoWithSync(video.id, rating, meta = meta)
+                    .onSuccess { msg -> _uiState.update { it.copy(snackbarMessage = msg) } }
+                    .onFailure { err ->
+                        if (err is CancellationException) throw err
+                        runCatching {
+                            if (!isDisliked && wasLiked) {
+                                libraryRepository.toggleLike(video.id, meta, currentlyLiked = false)
+                            } else {
+                                libraryRepository.setDisliked(video.id, disliked = isDisliked, meta = meta)
+                            }
+                        }
+                        val mapped = AppErrorMapper.from(err, context = ErrorContext.RATING)
+                        _uiState.update { it.copy(snackbarMessage = mapped.message) }
+                    }
+            } else {
+                _uiState.update { it.copy(snackbarMessage = if (isDisliked) "Dislike removed" else "Disliked") }
             }
         }
     }

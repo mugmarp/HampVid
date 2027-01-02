@@ -489,18 +489,16 @@ internal fun BoxScope.PlayerControlsLayer(
                                         style = MaterialTheme.typography.titleSmall
                                     )
                                 }
-                            } else if (!state.offlineOnly && state.detailsError == null && state.playbackError == null) {
+                            } else if (!state.offlineOnly) {
                                 Button(
-                                    onClick = {
-                                        if (state.offlineOnly) props.onPlayOnline() else props.onRetryDetails()
-                                    },
+                                    onClick = { props.onRetryDetails() },
                                     shape = RoundedCornerShape(24.dp),
                                     colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary),
                                     modifier = Modifier.testTag("player_retry_playback_button")
                                 ) {
                                     Icon(imageVector = Icons.Filled.Refresh, contentDescription = null)
                                     Spacer(modifier = Modifier.width(8.dp))
-                                    Text(if (state.offlineOnly) "Play online" else "Retry playback")
+                                    Text("Retry playback")
                                 }
                             }
 
@@ -690,12 +688,12 @@ internal fun BoxScope.PlayerControlsLayer(
                             Box(
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(4.dp))
-                                    .background(MaterialTheme.colorScheme.primary)
+                                    .background(MaterialTheme.colorScheme.error)
                                     .padding(horizontal = 6.dp, vertical = 2.dp)
                             ) {
                                 Text(
                                     text = "LIVE",
-                                    color = Color.White,
+                                    color = MaterialTheme.colorScheme.onError,
                                     style = MaterialTheme.typography.labelSmall,
                                     fontWeight = FontWeight.Bold,
                                     maxLines = 1,

@@ -668,30 +668,13 @@ class PlayerViewModel(
             channel = video.channel,
             thumbnail = video.thumbnail
         )
-        viewModelScope.launch {
-            runCatching {
-                if (currentlyAdded) {
-                    libraryRepository.removeVideoFromPlaylist(playlistId, video.id)
-                } else {
-                    libraryRepository.addVideoToPlaylist(playlistId, video.id, meta)
-                }
-            }.onSuccess {
-                _uiState.update {
-                    it.copy(
-                        feedbackMessage = if (currentlyAdded) "Removed from $playlistName" else "Added to $playlistName",
-                        feedbackError = null
-                    )
-                }
-            }.onFailure { err ->
-                android.util.Log.w("PlayerViewModel", "Failed updating playlist", err)
-                _uiState.update {
-                    it.copy(
-                        feedbackMessage = "Could not update saved list",
-                        feedbackError = null
-                    )
-                }
-            }
-        }
+        socialCoordinator.toggleVideoInPlaylist(
+            videoId = video.id,
+            meta = meta,
+            playlistId = playlistId,
+            playlistName = playlistName,
+            currentlyAdded = currentlyAdded
+        )
     }
 
     fun toggleAutoplayNext(): Boolean {

@@ -343,6 +343,12 @@ internal fun VideoActionsRow(
                     }
                     runCatching {
                         context.startActivity(Intent.createChooser(share, state.title))
+                    }.onFailure {
+                        android.widget.Toast.makeText(
+                            context,
+                            "No app available to share",
+                            android.widget.Toast.LENGTH_SHORT
+                        ).show()
                     }
                 }
             )
@@ -450,8 +456,6 @@ internal fun LazyListScope.playerFeedDetailsItems(
     state: PlayerUiState,
     showNativeDiagnostics: Boolean,
     onToggleDiagnostics: () -> Unit,
-    descriptionExpanded: Boolean,
-    onToggleDescription: () -> Unit,
     onRetryDetails: () -> Unit,
     onRetryStreamError: () -> Unit,
     onPlayOnline: () -> Unit,

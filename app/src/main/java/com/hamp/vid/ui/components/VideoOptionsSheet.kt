@@ -211,6 +211,12 @@ fun VideoOptionsSheet(
                     }
                     runCatching {
                         context.startActivity(Intent.createChooser(intent, "Share video"))
+                    }.onFailure {
+                        android.widget.Toast.makeText(
+                            context,
+                            "No app available to share",
+                            android.widget.Toast.LENGTH_SHORT
+                        ).show()
                     }
                 }
             )

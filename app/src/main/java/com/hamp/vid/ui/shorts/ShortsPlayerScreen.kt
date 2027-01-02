@@ -883,6 +883,12 @@ fun ShortsPlayerScreen(
                                 }
                                 runCatching {
                                     context.startActivity(Intent.createChooser(shareIntent, "Share Short"))
+                                }.onFailure {
+                                    android.widget.Toast.makeText(
+                                        context,
+                                        "No app available to share",
+                                        android.widget.Toast.LENGTH_SHORT
+                                    ).show()
                                 }
                             }
                         )

@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -58,6 +59,7 @@ import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.testTag
@@ -337,6 +339,7 @@ private fun PlayerDescriptionSheetContent(
     onSeekToPosition: (Long) -> Unit,
     onOpenChapters: () -> Unit
 ) {
+    val context = LocalContext.current
     val uriHandler = LocalUriHandler.current
     val details = state.details
     val rawDescription = details?.description?.takeIf { it.isNotBlank() }
@@ -541,6 +544,13 @@ private fun PlayerDescriptionSheetContent(
                                             .firstOrNull()
                                         if (urlHit != null) {
                                             runCatching { uriHandler.openUri(urlHit.item) }
+                                                .onFailure {
+                                                    android.widget.Toast.makeText(
+                                                        context,
+                                                        "Could not open link",
+                                                        android.widget.Toast.LENGTH_SHORT
+                                                    ).show()
+                                                }
                                             return@detectTapGestures
                                         }
                                         val tsHit = annotatedBody
@@ -609,7 +619,7 @@ private fun PlayerDescriptionSheetContent(
                 }
             }
 
-            Spacer(modifier = Modifier.height(16.dp))
+            Spacer(modifier = Modifier.navigationBarsPadding().height(16.dp))
         }
     }
 }

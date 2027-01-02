@@ -5,6 +5,7 @@ import androidx.lifecycle.viewModelScope
 import com.hamp.vid.data.AppErrorMapper
 import com.hamp.vid.data.ShortsMetadataStore
 import com.hamp.vid.data.YouTubeRepository
+import com.hamp.vid.data.account.YouTubeSyncRepository
 import com.hamp.vid.data.db.LibraryRepository
 import com.hamp.vid.data.download.DownloadRepository
 import com.hamp.vid.domain.ChannelProfile
@@ -48,7 +49,8 @@ class ChannelViewModel(
     private val youTubeRepository: YouTubeRepository,
     private val libraryRepository: LibraryRepository,
     private val downloadRepository: DownloadRepository? = null,
-    private val shortsMetadataStore: ShortsMetadataStore? = null
+    private val shortsMetadataStore: ShortsMetadataStore? = null,
+    private val youTubeSyncRepository: YouTubeSyncRepository? = null
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(
@@ -120,17 +122,31 @@ class ChannelViewModel(
         val effectiveName = profile.title.trim().ifBlank { initialChannelName.trim() }.ifBlank { effectiveId }
         val effectiveAvatar = profile.avatarUrl.ifBlank { initialChannelAvatar }
         viewModelScope.launch {
-            runCatching {
-                libraryRepository.toggleSubscription(
+            val syncRepo = youTubeSyncRepository
+            if (syncRepo != null) {
+                syncRepo.toggleSubscriptionWithSync(
                     channelId = effectiveId,
                     name = effectiveName,
                     thumbnail = effectiveAvatar,
                     currentlySubscribed = currentlySubscribed
-                )
-            }.onFailure { err ->
-                if (err is CancellationException) throw err
-                _uiState.update {
-                    it.copy(actionError = "Could not update subscription right now.")
+                ).onFailure { err ->
+                    if (err is CancellationException) throw err
+                    val mapped = AppErrorMapper.from(err, context = ErrorContext.SUBSCRIPTION)
+                    _uiState.update { it.copy(actionError = mapped.message) }
+                }
+            } else {
+                runCatching {
+                    libraryRepository.toggleSubscription(
+                        channelId = effectiveId,
+                        name = effectiveName,
+                        thumbnail = effectiveAvatar,
+                        currentlySubscribed = currentlySubscribed
+                    )
+                }.onFailure { err ->
+                    if (err is CancellationException) throw err
+                    _uiState.update {
+                        it.copy(actionError = "Could not update subscription right now.")
+                    }
                 }
             }
         }
