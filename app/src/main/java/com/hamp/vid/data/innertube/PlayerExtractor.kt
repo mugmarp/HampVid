@@ -578,10 +578,26 @@ object PlayerExtractor {
         )
     }
 
+    data class WatchNextMetadata(
+        val description: String = "",
+        val likes: String = "",
+        val relativeDateText: String = "",
+        val dateText: String = "",
+        val viewCountText: String = ""
+    ) {
+        val hasAny: Boolean
+            get() = description.isNotBlank() ||
+                likes.isNotBlank() ||
+                relativeDateText.isNotBlank() ||
+                dateText.isNotBlank() ||
+                viewCountText.isNotBlank()
+    }
+
     data class WatchNextResult(
         val relatedVideos: List<LiveVideo>,
         val comments: LiveCommentsResponse?,
-        val commentsError: String? = null
+        val commentsError: String? = null,
+        val metadata: WatchNextMetadata? = null
     )
 
     suspend fun extractWatchNext(
@@ -593,6 +609,7 @@ object PlayerExtractor {
         require(VIDEO_ID_REGEX.matches(videoId)) { "Invalid YouTube video ID format." }
         var related: List<LiveVideo> = emptyList()
         var comments: LiveCommentsResponse? = null
+        var metadata: WatchNextMetadata? = null
 
         runCatching {
             client.postWithCascade(
@@ -602,8 +619,12 @@ object PlayerExtractor {
                 region = region,
                 language = language
             ) { response, clientConfig ->
-                val (rel, rawPage) = withContext(Dispatchers.Default) {
-                    parseRelatedVideos(response).orEmpty() to runCatching { parseCommentsPage(response) }.getOrNull()
+                val (rel, rawPage, parsedMeta) = withContext(Dispatchers.Default) {
+                    Triple(
+                        parseRelatedVideos(response).orEmpty(),
+                        runCatching { parseCommentsPage(response) }.getOrNull(),
+                        runCatching { parseWatchNextMetadata(response) }.getOrNull()
+                    )
                 }
                 val resolvedComments = if (rawPage != null && rawPage.items.isEmpty() && rawPage.nextPage != null && !rawPage.disabled) {
                     val continued = runCatching {
@@ -623,7 +644,10 @@ object PlayerExtractor {
                 } else {
                     rawPage
                 }
-                if (rel.isEmpty() && resolvedComments == null) {
+                if (parsedMeta != null && parsedMeta.hasAny) {
+                    metadata = mergeWatchNextMetadata(metadata, parsedMeta)
+                }
+                if (rel.isEmpty() && resolvedComments == null && metadata == null) {
                     return@postWithCascade false
                 }
                 if (rel.isNotEmpty()) related = rel
@@ -638,7 +662,168 @@ object PlayerExtractor {
                 .getOrDefault(emptyList())
         }
         val commentsErr = if (comments == null) "Comments could not be loaded." else null
-        return WatchNextResult(relatedVideos = related, comments = comments, commentsError = commentsErr)
+        return WatchNextResult(
+            relatedVideos = related,
+            comments = comments,
+            commentsError = commentsErr,
+            metadata = metadata
+        )
+    }
+
+    private fun mergeWatchNextMetadata(
+        existing: WatchNextMetadata?,
+        incoming: WatchNextMetadata
+    ): WatchNextMetadata = WatchNextMetadata(
+        description = existing?.description?.takeIf { it.isNotBlank() } ?: incoming.description,
+        likes = existing?.likes?.takeIf { it.isNotBlank() } ?: incoming.likes,
+        relativeDateText = existing?.relativeDateText?.takeIf { it.isNotBlank() } ?: incoming.relativeDateText,
+        dateText = existing?.dateText?.takeIf { it.isNotBlank() } ?: incoming.dateText,
+        viewCountText = existing?.viewCountText?.takeIf { it.isNotBlank() } ?: incoming.viewCountText
+    )
+
+    internal fun parseWatchNextMetadata(response: JSONObject): WatchNextMetadata? {
+        var description = ""
+        var likes = ""
+        var relativeDateText = ""
+        var dateText = ""
+        var viewCountText = ""
+
+        val likeCountRegex = Regex("""(?i)\b(\d[\d,.\s]*[KMB]?)\s+other\s+people|\blike\s+this\s+video\s+along\s+with\s+(\d[\d,.\s]*[KMB]?)""")
+
+        val pending = ArrayDeque<Any>()
+        response.optJSONObject("contents")?.let { pending.add(it) }
+        response.optJSONArray("engagementPanels")?.let { pending.add(it) }
+        var visited = 0
+        while (pending.isNotEmpty() && visited <= 40_000) {
+            visited++
+            when (val node = pending.removeLast()) {
+                is JSONObject -> {
+                    node.optJSONObject("videoPrimaryInfoRenderer")?.let { primary ->
+                        if (dateText.isBlank()) {
+                            dateText = BrowseExtractor.extractText(primary.opt("dateText")).trim()
+                        }
+                        if (relativeDateText.isBlank()) {
+                            relativeDateText = BrowseExtractor.extractText(primary.opt("relativeDateText")).trim()
+                        }
+                        if (viewCountText.isBlank()) {
+                            val vc = primary.optJSONObject("viewCount")?.optJSONObject("videoViewCountRenderer")
+                            viewCountText = BrowseExtractor.extractText(vc?.opt("viewCount"))
+                                .ifBlank { BrowseExtractor.extractText(vc?.opt("shortViewCount")) }
+                                .trim()
+                        }
+                        if (likes.isBlank()) {
+                            val buttons = primary.optJSONObject("videoActions")
+                                ?.optJSONObject("menuRenderer")
+                                ?.optJSONArray("topLevelButtons")
+                            if (buttons != null) {
+                                for (i in 0 until buttons.length()) {
+                                    val btn = buttons.optJSONObject(i) ?: continue
+                                    val segVm = btn.optJSONObject("segmentedLikeDislikeButtonViewModel")
+                                        ?: btn.optJSONObject("segmentedLikeDislikeButtonRenderer")
+                                    val defaultBtn = segVm?.optJSONObject("likeButtonViewModel")
+                                        ?.optJSONObject("likeButtonViewModel")
+                                        ?.optJSONObject("toggleButtonViewModel")
+                                        ?.optJSONObject("toggleButtonViewModel")
+                                        ?.optJSONObject("defaultButtonViewModel")
+                                        ?.optJSONObject("buttonViewModel")
+                                    val vmTitle = defaultBtn?.optString("title")?.trim().orEmpty()
+                                    if (MediaSelection.formatCompactLikeCount(vmTitle) != null) {
+                                        likes = vmTitle
+                                        break
+                                    }
+                                    val vmA11y = defaultBtn?.optString("accessibilityText").orEmpty()
+                                    if (vmA11y.isNotBlank()) {
+                                        val match = likeCountRegex.find(vmA11y)
+                                        val token = match?.groupValues?.drop(1)?.firstOrNull { it.isNotBlank() }?.trim()
+                                        if (MediaSelection.formatCompactLikeCount(token) != null) {
+                                            likes = token!!
+                                            break
+                                        }
+                                    }
+                                    val legacyToggle = segVm?.optJSONObject("likeButton")?.optJSONObject("toggleButtonRenderer")
+                                        ?: btn.optJSONObject("toggleButtonRenderer")
+                                    val legacyTitle = BrowseExtractor.extractText(legacyToggle?.opt("defaultText")).trim()
+                                    if (MediaSelection.formatCompactLikeCount(legacyTitle) != null) {
+                                        likes = legacyTitle
+                                        break
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    node.optJSONObject("videoSecondaryInfoRenderer")?.let { secondary ->
+                        if (description.isBlank()) {
+                            description = secondary.optJSONObject("attributedDescription")
+                                ?.optString("content")
+                                ?.takeIf { it.isNotBlank() }
+                                ?.let(CipherDecipherer::cleanText)
+                                .orEmpty()
+                                .ifBlank {
+                                    CipherDecipherer.cleanText(BrowseExtractor.extractText(secondary.opt("description")))
+                                }
+                        }
+                    }
+
+                    node.optJSONObject("expandableVideoDescriptionBodyRenderer")?.let { expandable ->
+                        if (description.isBlank()) {
+                            description = expandable.optJSONObject("attributedDescriptionBodyText")
+                                ?.optString("content")
+                                ?.takeIf { it.isNotBlank() }
+                                ?.let(CipherDecipherer::cleanText)
+                                .orEmpty()
+                        }
+                    }
+
+                    node.optJSONObject("videoDescriptionHeaderRenderer")?.let { header ->
+                        if (dateText.isBlank()) {
+                            dateText = BrowseExtractor.extractText(header.opt("publishDate")).trim()
+                        }
+                        if (viewCountText.isBlank()) {
+                            viewCountText = BrowseExtractor.extractText(header.opt("views")).trim()
+                        }
+                        if (likes.isBlank()) {
+                            val factoids = header.optJSONArray("factoid")
+                            if (factoids != null) {
+                                for (i in 0 until factoids.length()) {
+                                    val factoid = factoids.optJSONObject(i)?.optJSONObject("factoidRenderer") ?: continue
+                                    val label = BrowseExtractor.extractText(factoid.opt("label")).trim()
+                                    val value = BrowseExtractor.extractText(factoid.opt("value")).trim()
+                                    if (label.contains("like", ignoreCase = true) &&
+                                        MediaSelection.formatCompactLikeCount(value) != null
+                                    ) {
+                                        likes = value
+                                    } else if (dateText.isBlank() && value.isNotBlank() && Regex("""\d{4}""").containsMatchIn("$value $label")) {
+                                        dateText = listOf(value, label).filter { it.isNotBlank() }.joinToString(" ")
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    val keys = node.keys()
+                    while (keys.hasNext()) {
+                        val key = keys.next()
+                        if (key == "commentEntityPayload" || key == "frameworkUpdates" || key == "secondaryResults") continue
+                        pending.add(node.get(key))
+                    }
+                }
+                is JSONArray -> {
+                    for (i in 0 until node.length()) {
+                        pending.add(node.get(i))
+                    }
+                }
+            }
+        }
+
+        val result = WatchNextMetadata(
+            description = description,
+            likes = likes,
+            relativeDateText = relativeDateText,
+            dateText = dateText,
+            viewCountText = viewCountText
+        )
+        return result.takeIf { it.hasAny }
     }
 
     private fun parseRelatedVideos(response: JSONObject): List<LiveVideo>? {

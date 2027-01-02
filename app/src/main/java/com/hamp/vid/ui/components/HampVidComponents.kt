@@ -88,12 +88,18 @@ fun VideoCard(
     val channelInitials = video.channel.trim().take(2).uppercase().ifEmpty { "YT" }
     val avatarFallbackBg = remember(video.channel) { mutedAvatarColor(video.channel) }
     val isCompleted = progress != null && progress >= 0.90f
-    val metadataLine = remember(video.channel, video.views, video.publishedAt) {
-        listOfNotNull(
-            video.channel.takeIf { it.isNotBlank() },
-            MediaSelection.formatViewCount(video.views),
-            video.publishedAt.takeIf { it.isNotBlank() }
-        ).joinToString(" · ")
+    val isLive = remember(video.publishedAt, video.views) {
+        MediaSelection.isLiveMetadataHint(video.publishedAt, video.views)
+    }
+    val formattedDate = remember(video.publishedAt) {
+        MediaSelection.formatPublishedDate(video.publishedAt)
+    }
+    val compactViews = remember(video.views) {
+        MediaSelection.formatCompactViewCount(video.views)
+    }
+    val statsLine = remember(isLive, compactViews, formattedDate) {
+        val age = if (isLive) "Live now" else formattedDate?.relative
+        listOfNotNull(compactViews, age).joinToString(" · ")
     }
 
     Column(
@@ -159,10 +165,14 @@ fun VideoCard(
                 }
             }
 
-            val badgeLabel = if (video.isShort) "SHORT" else video.duration?.takeIf { it.isNotBlank() }
+            val badgeLabel = when {
+                isLive -> "LIVE"
+                video.isShort -> "SHORT"
+                else -> video.duration?.takeIf { it.isNotBlank() }
+            }
             if (badgeLabel != null) {
                 Surface(
-                    color = HampVidColors.PlayerBadgeScrim,
+                    color = if (isLive) MaterialTheme.colorScheme.error else HampVidColors.PlayerBadgeScrim,
                     shape = RoundedCornerShape(6.dp),
                     modifier = Modifier
                         .align(Alignment.BottomEnd)
@@ -170,7 +180,7 @@ fun VideoCard(
                 ) {
                     Text(
                         text = badgeLabel,
-                        color = HampVidColors.PlayerOverlayForeground,
+                        color = if (isLive) MaterialTheme.colorScheme.onError else HampVidColors.PlayerOverlayForeground,
                         style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
                         fontWeight = FontWeight.SemiBold,
                         modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
@@ -266,24 +276,55 @@ fun VideoCard(
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
-                if (metadataLine.isNotEmpty()) {
+                if (video.channel.isNotBlank() || statsLine.isNotEmpty()) {
                     Spacer(modifier = Modifier.height(3.dp))
-                    Text(
-                        text = metadataLine,
-                        color = HampVidSemantic.colors.foregroundMuted,
-                        style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = if (onChannelClick != null) {
-                            Modifier
-                                .clip(RoundedCornerShape(4.dp))
-                                .clickable(role = Role.Button, onClick = onChannelClick)
-                                .padding(vertical = 2.dp)
-                                .testTag("video_card_channel_name_${video.id}")
-                        } else {
-                            Modifier
+                    if (video.channel.isNotBlank()) {
+                        Text(
+                            text = video.channel,
+                            color = HampVidSemantic.colors.foregroundMuted,
+                            style = MaterialTheme.typography.bodySmall,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = if (onChannelClick != null) {
+                                Modifier
+                                    .clip(RoundedCornerShape(4.dp))
+                                    .clickable(role = Role.Button, onClick = onChannelClick)
+                                    .padding(vertical = 1.dp)
+                                    .testTag("video_card_channel_name_${video.id}")
+                            } else {
+                                Modifier
+                            }
+                        )
+                    }
+                    if (statsLine.isNotEmpty()) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            modifier = Modifier.padding(top = 1.dp)
+                        ) {
+                            if (!isLive && formattedDate?.isRecent == true) {
+                                Surface(
+                                    color = MaterialTheme.colorScheme.surfaceVariant,
+                                    shape = RoundedCornerShape(4.dp)
+                                ) {
+                                    Text(
+                                        text = "NEW",
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp)
+                                    )
+                                }
+                            }
+                            Text(
+                                text = statsLine,
+                                color = HampVidSemantic.colors.foregroundMuted,
+                                style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
                         }
-                    )
+                    }
                 }
             }
 

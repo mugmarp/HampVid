@@ -148,11 +148,23 @@ internal class PlayerTrackAndRecoveryController(
                     )
                 } else q
             }
+            val enrichedDetails = details.copy(
+                description = details.description.ifBlank { cur.watchNextDescription },
+                likes = details.likes.ifBlank { cur.watchNextLikes },
+                publishedAt = details.publishedAt.ifBlank {
+                    cur.watchNextRelativeDate.ifBlank { cur.watchNextDateText }
+                },
+                views = if (details.views.isBlank() || details.views == "0") {
+                    cur.watchNextViews.ifBlank { details.views }
+                } else {
+                    details.views
+                }
+            )
             cur.copy(
-                details = details,
-                title = details.title,
-                channel = details.channel,
-                thumbnail = details.thumbnail,
+                details = enrichedDetails,
+                title = enrichedDetails.title,
+                channel = enrichedDetails.channel,
+                thumbnail = enrichedDetails.thumbnail,
                 detailsLoading = false,
                 detailsError = null,
                 allCandidates = combined,

@@ -852,6 +852,11 @@ class PlayerViewModel(
                 detailsLoading = true,
                 detailsError = null,
                 detailsErrorDetail = null,
+                watchNextDescription = "",
+                watchNextLikes = "",
+                watchNextRelativeDate = "",
+                watchNextDateText = "",
+                watchNextViews = "",
                 allCandidates = emptyList(),
                 candidateIndex = 0,
                 audioOnlyOverrideSource = null,
@@ -951,6 +956,11 @@ class PlayerViewModel(
                 detailsLoading = !nextOfflineOnly,
                 detailsError = null,
                 detailsErrorDetail = null,
+                watchNextDescription = "",
+                watchNextLikes = "",
+                watchNextRelativeDate = "",
+                watchNextDateText = "",
+                watchNextViews = "",
                 allCandidates = nextOfflineCandidates,
                 candidateIndex = 0,
                 audioOnlyOverrideSource = null,
@@ -1594,7 +1604,30 @@ class PlayerViewModel(
                             context = com.hamp.vid.domain.ErrorContext.COMMENTS
                         )
                     }
+                    val meta = result.metadata
+                    val mergedDetails = if (cur.details != null && meta != null) {
+                        cur.details.copy(
+                            description = cur.details.description.ifBlank { meta.description },
+                            likes = cur.details.likes.ifBlank { meta.likes },
+                            publishedAt = cur.details.publishedAt.ifBlank {
+                                meta.relativeDateText.ifBlank { meta.dateText }
+                            },
+                            views = if (cur.details.views.isBlank() || cur.details.views == "0") {
+                                meta.viewCountText.ifBlank { cur.details.views }
+                            } else {
+                                cur.details.views
+                            }
+                        )
+                    } else {
+                        cur.details
+                    }
                     cur.copy(
+                        details = mergedDetails,
+                        watchNextDescription = meta?.description?.takeIf { it.isNotBlank() } ?: cur.watchNextDescription,
+                        watchNextLikes = meta?.likes?.takeIf { it.isNotBlank() } ?: cur.watchNextLikes,
+                        watchNextRelativeDate = meta?.relativeDateText?.takeIf { it.isNotBlank() } ?: cur.watchNextRelativeDate,
+                        watchNextDateText = meta?.dateText?.takeIf { it.isNotBlank() } ?: cur.watchNextDateText,
+                        watchNextViews = meta?.viewCountText?.takeIf { it.isNotBlank() } ?: cur.watchNextViews,
                         relatedVideos = resolvedRelated,
                         relatedLoading = false,
                         relatedError = resolvedRelatedError,

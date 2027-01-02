@@ -68,6 +68,223 @@ object MediaSelection {
         }
     }
 
+    data class FormattedPublishedDate(
+        val relative: String,
+        val exact: String? = null,
+        val isRecent: Boolean = false
+    )
+
+    private val COMPACT_NUMBER_UNIT_REGEX = Regex("""(?i)\d+(?:\.\d+)?\s*[KMB]\b""")
+    private val RELATIVE_AGE_REGEX = Regex(
+        """(?i)(?:^|\b)(\d+)\s*(s|sec|secs|second|seconds|m|min|mins|minute|minutes|h|hr|hrs|hour|hours|d|day|days|w|wk|wks|week|weeks|mo|month|months|y|yr|yrs|year|years)\s+ago\b"""
+    )
+    private val ISO_DATE_ONLY_REGEX = Regex("""^(\d{4})-(\d{2})-(\d{2})$""")
+    private val ISO_DATETIME_REGEX = Regex("""^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::(\d{2}))?(?:\.\d+)?(Z|[+-]\d{2}:?\d{2})?$""")
+    private val HASHTAG_REGEX = Regex("""(?<!\S)#([A-Za-z_][A-Za-z0-9_]{1,39})""")
+    private val TIMESTAMP_TOKEN_REGEX = Regex("""\b(?:(\d{1,2}):)?(\d{1,2}):(\d{2})\b""")
+
+    private fun formatCompactNumber(count: Long): String {
+        val locale = java.util.Locale.US
+        return when {
+            count >= 1_000_000_000L -> {
+                val value = count / 1_000_000_000.0
+                if (value >= 10.0 || value % 1.0 < 0.05) "${value.toLong()}B"
+                else String.format(locale, "%.1fB", value)
+            }
+            count >= 1_000_000L -> {
+                val value = count / 1_000_000.0
+                if (value >= 10.0 || value % 1.0 < 0.05) "${value.toLong()}M"
+                else String.format(locale, "%.1fM", value)
+            }
+            count >= 1_000L -> {
+                val value = count / 1_000.0
+                if (value >= 10.0 || value % 1.0 < 0.05) "${value.toLong()}K"
+                else String.format(locale, "%.1fK", value)
+            }
+            else -> count.toString()
+        }
+    }
+
+    fun formatCompactViewCount(raw: String?): String? {
+        val trimmed = raw?.trim()?.takeIf { it.isNotBlank() } ?: return null
+        if (COMPACT_NUMBER_UNIT_REGEX.containsMatchIn(trimmed)) {
+            return if (VIEW_UNIT_REGEX.containsMatchIn(trimmed)) trimmed else "$trimmed views"
+        }
+        val numericCandidate = trimmed
+            .replace(VIEW_UNIT_REGEX, "")
+            .trim()
+            .replace(",", "")
+            .replace(" ", "")
+        val count = numericCandidate.toLongOrNull()
+        if (count != null && count >= 0L) {
+            if (trimmed.contains("watching", ignoreCase = true)) {
+                return "${formatCompactNumber(count)} watching"
+            }
+            return when (count) {
+                0L -> "No views"
+                1L -> "1 view"
+                else -> "${formatCompactNumber(count)} views"
+            }
+        }
+        return if (VIEW_UNIT_REGEX.containsMatchIn(trimmed)) trimmed else "$trimmed views"
+    }
+
+    private val STRICT_LIKE_COUNT_REGEX = Regex("""^\d+(?:[.,]\d+)?(?:\s*[KMB])?$""", RegexOption.IGNORE_CASE)
+
+    fun formatCompactLikeCount(raw: String?): String? {
+        val trimmed = raw?.trim()?.takeIf { it.isNotBlank() && it != "0" } ?: return null
+        val withoutLabel = trimmed.replace(Regex("""(?i)\s*likes?\b"""), "").trim()
+        if (withoutLabel.isBlank()) return null
+        if (COMPACT_NUMBER_UNIT_REGEX.containsMatchIn(withoutLabel)) {
+            return if (STRICT_LIKE_COUNT_REGEX.matches(withoutLabel.replace(" ", ""))) {
+                withoutLabel.replace(" ", "").uppercase(java.util.Locale.US)
+            } else {
+                null
+            }
+        }
+        val digitsOnly = withoutLabel.replace(",", "").replace(" ", "")
+        val count = digitsOnly.toLongOrNull() ?: return null
+        return if (count > 0L) formatCompactNumber(count) else null
+    }
+
+    fun formatPublishedDate(
+        raw: String?,
+        nowMs: Long = System.currentTimeMillis()
+    ): FormattedPublishedDate? {
+        val trimmed = raw?.trim()?.takeIf { it.isNotBlank() } ?: return null
+        val displayDateFmt = java.text.SimpleDateFormat("MMM d, yyyy", java.util.Locale.US)
+
+        val dateTimeMatch = ISO_DATETIME_REGEX.matchEntire(trimmed)
+        if (dateTimeMatch != null) {
+            val cal = java.util.Calendar.getInstance(java.util.TimeZone.getTimeZone("UTC")).apply {
+                set(java.util.Calendar.YEAR, dateTimeMatch.groupValues[1].toInt())
+                set(java.util.Calendar.MONTH, dateTimeMatch.groupValues[2].toInt() - 1)
+                set(java.util.Calendar.DAY_OF_MONTH, dateTimeMatch.groupValues[3].toInt())
+                set(java.util.Calendar.HOUR_OF_DAY, dateTimeMatch.groupValues[4].toInt())
+                set(java.util.Calendar.MINUTE, dateTimeMatch.groupValues[5].toInt())
+                set(java.util.Calendar.SECOND, dateTimeMatch.groupValues[6].toIntOrNull() ?: 0)
+                set(java.util.Calendar.MILLISECOND, 0)
+            }
+            val tzPart = dateTimeMatch.groupValues[7]
+            if (tzPart.isNotEmpty() && tzPart != "Z") {
+                val normalizedTz = if (tzPart.contains(':')) tzPart else "${tzPart.substring(0, 3)}:${tzPart.substring(3)}"
+                cal.timeZone = java.util.TimeZone.getTimeZone("GMT$normalizedTz")
+            }
+            val parsedMs = cal.timeInMillis
+            val relative = if (parsedMs > nowMs + 60_000L) {
+                "Scheduled ${displayDateFmt.format(java.util.Date(parsedMs))}"
+            } else {
+                formatRelativeWatched(parsedMs, nowMs)
+            }
+            val isRecent = parsedMs in (nowMs - 48L * 3_600_000L)..(nowMs + 60_000L)
+            return FormattedPublishedDate(
+                relative = relative,
+                exact = displayDateFmt.format(java.util.Date(parsedMs)),
+                isRecent = isRecent
+            )
+        }
+
+        val dateOnlyMatch = ISO_DATE_ONLY_REGEX.matchEntire(trimmed)
+        if (dateOnlyMatch != null) {
+            val cal = java.util.Calendar.getInstance(java.util.Locale.US).apply {
+                set(java.util.Calendar.YEAR, dateOnlyMatch.groupValues[1].toInt())
+                set(java.util.Calendar.MONTH, dateOnlyMatch.groupValues[2].toInt() - 1)
+                set(java.util.Calendar.DAY_OF_MONTH, dateOnlyMatch.groupValues[3].toInt())
+                set(java.util.Calendar.HOUR_OF_DAY, 12)
+                set(java.util.Calendar.MINUTE, 0)
+                set(java.util.Calendar.SECOND, 0)
+                set(java.util.Calendar.MILLISECOND, 0)
+            }
+            val parsedMs = cal.timeInMillis
+            val exact = displayDateFmt.format(java.util.Date(parsedMs))
+            val diffDays = ((nowMs - parsedMs) / 86_400_000L)
+            val relative = when {
+                parsedMs > nowMs + 86_400_000L -> "Scheduled $exact"
+                diffDays <= 0L -> "Today"
+                diffDays == 1L -> "Yesterday"
+                diffDays < 7L -> "${diffDays}d ago"
+                diffDays < 30L -> "${diffDays / 7L}w ago"
+                diffDays < 365L -> "${diffDays / 30L}mo ago"
+                else -> "${diffDays / 365L}y ago"
+            }
+            val isRecent = diffDays in 0L..1L
+            return FormattedPublishedDate(relative = relative, exact = exact, isRecent = isRecent)
+        }
+
+        val lower = trimmed.lowercase(java.util.Locale.US)
+        val isRecentRelative = when {
+            lower.contains("just now") || lower.contains("today") || lower.contains("yesterday") -> true
+            else -> {
+                val match = RELATIVE_AGE_REGEX.find(lower)
+                if (match != null) {
+                    val amount = match.groupValues[1].toLongOrNull() ?: Long.MAX_VALUE
+                    val unit = match.groupValues[2]
+                    when {
+                        unit.startsWith("s") || unit.startsWith("min") || unit == "m" -> true
+                        unit.startsWith("h") -> amount <= 48L
+                        unit.startsWith("d") -> amount <= 1L
+                        else -> false
+                    }
+                } else {
+                    false
+                }
+            }
+        }
+        return FormattedPublishedDate(
+            relative = compactRelativeAgeText(trimmed),
+            exact = null,
+            isRecent = isRecentRelative
+        )
+    }
+
+    private fun compactRelativeAgeText(raw: String): String {
+        val match = RELATIVE_AGE_REGEX.find(raw) ?: return raw
+        val amount = match.groupValues[1]
+        val unit = match.groupValues[2].lowercase(java.util.Locale.US)
+        val shortUnit = when {
+            unit.startsWith("s") -> "s"
+            unit.startsWith("min") || unit == "m" -> "m"
+            unit.startsWith("h") -> "h"
+            unit.startsWith("d") -> "d"
+            unit.startsWith("w") -> "w"
+            unit.startsWith("mo") -> "mo"
+            unit.startsWith("y") -> "y"
+            else -> return raw
+        }
+        val compacted = "$amount$shortUnit ago"
+        return raw.replaceRange(match.range, compacted).trim()
+    }
+
+    fun isRecentPublishedText(raw: String?, nowMs: Long = System.currentTimeMillis()): Boolean =
+        formatPublishedDate(raw, nowMs)?.isRecent == true
+
+    fun isLiveMetadataHint(publishedAt: String?, views: String?): Boolean {
+        val pub = publishedAt.orEmpty().trim()
+        val v = views.orEmpty().trim()
+        return pub.equals("live", ignoreCase = true) ||
+            pub.equals("live now", ignoreCase = true) ||
+            v.contains("watching", ignoreCase = true)
+    }
+
+    fun extractHashtags(text: String, limit: Int = 4): List<String> {
+        if (text.isBlank() || limit <= 0) return emptyList()
+        return HASHTAG_REGEX.findAll(text)
+            .map { "#${it.groupValues[1]}" }
+            .distinctBy { it.lowercase(java.util.Locale.US) }
+            .take(limit)
+            .toList()
+    }
+
+    fun parseTimestampSeconds(token: String): Long? {
+        val match = TIMESTAMP_TOKEN_REGEX.matchEntire(token.trim()) ?: return null
+        val hours = match.groupValues[1].toLongOrNull() ?: 0L
+        val mins = match.groupValues[2].toLongOrNull() ?: return null
+        val secs = match.groupValues[3].toLongOrNull() ?: return null
+        if (mins >= 60L && hours > 0L) return null
+        if (secs >= 60L) return null
+        return hours * 3600L + mins * 60L + secs
+    }
+
     fun isShortCandidate(
         title: String,
         explicitShort: Boolean = false,

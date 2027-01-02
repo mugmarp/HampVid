@@ -71,6 +71,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import com.hamp.vid.domain.LiveState
 import com.hamp.vid.domain.LiveVideo
 import com.hamp.vid.domain.MediaSelection
 import com.hamp.vid.ui.components.mutedAvatarColor
@@ -82,6 +83,7 @@ internal fun VideoInfoBlock(
     state: PlayerUiState,
     isSubscribed: Boolean,
     onToggleSubscribe: () -> Unit,
+    onOpenDescription: () -> Unit = {},
     onPullDownFullscreen: (() -> Unit)? = null,
     onOpenChannel: (() -> Unit)? = null,
     canPullDownFullscreen: () -> Boolean = { true }
@@ -120,20 +122,89 @@ internal fun VideoInfoBlock(
     } else {
         Modifier
     }
-    Column(modifier = Modifier.padding(14.dp)) {
+    val rawViews = state.details?.views?.takeIf { it.isNotBlank() && it != "0" }
+        ?: state.watchNextViews.takeIf { it.isNotBlank() }
+    val rawPublished = state.details?.publishedAt?.takeIf { it.isNotBlank() }
+        ?: state.watchNextRelativeDate.takeIf { it.isNotBlank() }
+        ?: state.watchNextDateText.takeIf { it.isNotBlank() }
+    val formattedDate = remember(rawPublished) {
+        MediaSelection.formatPublishedDate(rawPublished)
+    }
+    val compactViews = remember(rawViews) {
+        MediaSelection.formatCompactViewCount(rawViews)
+    }
+    val liveState = state.details?.liveState
+    val statusBadge = rememberVideoStatusBadge(
+        liveState = liveState,
+        isRecent = formattedDate?.isRecent == true
+    )
+    val ageLabel = when {
+        liveState == LiveState.LIVE -> "Live now"
+        liveState == LiveState.UPCOMING -> formattedDate?.relative ?: "Upcoming"
+        state.watchNextRelativeDate.isNotBlank() -> MediaSelection.formatPublishedDate(state.watchNextRelativeDate)?.relative
+        formattedDate != null -> formattedDate.relative
+        else -> null
+    }
+    val metaSummary = when {
+        compactViews != null || ageLabel != null ->
+            listOfNotNull(compactViews, ageLabel).joinToString(" · ")
+        state.detailsLoading -> "Loading details…"
+        state.detailsError != null -> "Details unavailable"
+        else -> "Video info"
+    }
+
+    Column(modifier = Modifier.padding(start = 14.dp, end = 14.dp, top = 12.dp, bottom = 6.dp)) {
         Text(
             text = state.title,
             style = MaterialTheme.typography.titleMedium,
+            fontWeight = FontWeight.SemiBold,
             color = MaterialTheme.colorScheme.onBackground,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
             modifier = Modifier
                 .fillMaxWidth()
                 .then(titleDragModifier)
+                .clickable(role = Role.Button, onClick = onOpenDescription)
                 .testTag("player_video_title")
         )
-        Spacer(modifier = Modifier.height(12.dp))
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .minimumInteractiveComponentSize()
+                .clip(RoundedCornerShape(8.dp))
+                .clickable(
+                    role = Role.Button,
+                    onClickLabel = "Open video description",
+                    onClick = onOpenDescription
+                )
+                .padding(vertical = 4.dp)
+                .testTag("player_metadata_more_row"),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            if (statusBadge != null) {
+                VideoStatusPill(badge = statusBadge)
+            }
+            Text(
+                text = metaSummary,
+                style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
+                color = HampVidSemantic.colors.foregroundMuted,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f, fill = false)
+            )
+            Text(
+                text = "…more",
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.onBackground,
+                maxLines = 1
+            )
+        }
+        Spacer(modifier = Modifier.height(4.dp))
         Row(
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp)
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             val initials = state.channel.trim().take(2).uppercase().ifEmpty { "YT" }
             val avatarFallbackBg = remember(state.channel) { mutedAvatarColor(state.channel) }
@@ -148,15 +219,15 @@ internal fun VideoInfoBlock(
             }
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
                 modifier = Modifier
                     .weight(1f)
                     .then(channelClickModifier)
-                    .padding(vertical = 4.dp)
+                    .padding(vertical = 2.dp)
             ) {
                 Box(
                     modifier = Modifier
-                        .size(40.dp)
+                        .size(34.dp)
                         .clip(CircleShape)
                         .background(avatarFallbackBg),
                     contentAlignment = Alignment.Center
@@ -164,37 +235,17 @@ internal fun VideoInfoBlock(
                     Text(
                         text = initials,
                         color = HampVidColors.PlayerOverlayForeground,
-                        style = MaterialTheme.typography.labelLarge,
+                        style = MaterialTheme.typography.labelMedium,
                         fontWeight = FontWeight.SemiBold
                     )
                 }
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = state.channel.ifBlank { "YouTube" },
-                        style = MaterialTheme.typography.titleSmall,
-                        color = MaterialTheme.colorScheme.onBackground,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                val subtitle = when {
-                    state.details != null -> {
-                        val d = state.details
-                        val viewsLabel = MediaSelection.formatViewCount(d.views)
-                        val ageLabel = if (d.livestream) "Live" else d.publishedAt.takeIf { it.isNotBlank() }
-                        listOfNotNull(viewsLabel, ageLabel).joinToString(" · ").ifEmpty { "YouTube video" }
-                    }
-                    state.detailsLoading -> "Loading video details…"
-                    state.detailsError != null -> "Stream unavailable"
-                    else -> "YouTube video"
-                }
                 Text(
-                    text = subtitle,
-                    style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
-                    color = HampVidSemantic.colors.foregroundMuted,
+                    text = state.channel.ifBlank { "YouTube" },
+                    style = MaterialTheme.typography.titleSmall,
+                    color = MaterialTheme.colorScheme.onBackground,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
-                }
             }
             if (state.channel.isNotBlank() || !state.details?.channelId.isNullOrBlank()) {
                 Box(
@@ -229,6 +280,7 @@ internal fun VideoInfoBlock(
 private data class VideoActionSpec(
     val icon: androidx.compose.ui.graphics.vector.ImageVector,
     val label: String,
+    val badgeText: String? = null,
     val active: Boolean,
     val enabled: Boolean = true,
     val testTag: String,
@@ -252,7 +304,9 @@ internal fun VideoActionsRow(
     onToggleAudioOnly: () -> Unit = {}
 ) {
     val rawLikes = state.details?.likes?.takeIf { it.isNotBlank() && it != "0" }
-    val likeContentDescription = if (rawLikes != null) "Like ($rawLikes)" else "Like"
+        ?: state.watchNextLikes.takeIf { it.isNotBlank() && it != "0" }
+    val compactLikes = remember(rawLikes) { MediaSelection.formatCompactLikeCount(rawLikes) }
+    val likeContentDescription = if (compactLikes != null) "Like ($compactLikes)" else "Like"
     val showAudioAction = state.activeSource != null &&
         !com.hamp.vid.playback.isLikelyAudioOnlyUri(state.localUri)
 
@@ -261,6 +315,7 @@ internal fun VideoActionsRow(
             VideoActionSpec(
                 icon = if (isLiked) Icons.Filled.ThumbUp else Icons.Outlined.ThumbUp,
                 label = likeContentDescription,
+                badgeText = compactLikes,
                 active = isLiked,
                 testTag = "player_like_button",
                 onClick = onToggleLike
@@ -345,12 +400,13 @@ internal fun VideoActionsRow(
                         PlayerActionButton(
                             icon = action.icon,
                             label = action.label,
+                            badgeText = action.badgeText,
                             active = action.active,
                             enabled = action.enabled,
                             onClick = action.onClick,
                             onLongClick = action.onLongClick,
                             testTag = action.testTag,
-                            modifier = Modifier.weight(1f)
+                            modifier = Modifier.weight(if (action.badgeText != null) 1.35f else 1f)
                         )
                     }
                 }
@@ -368,6 +424,7 @@ internal fun VideoActionsRow(
                                 PlayerActionButton(
                                     icon = action.icon,
                                     label = action.label,
+                                    badgeText = action.badgeText,
                                     active = action.active,
                                     enabled = action.enabled,
                                     onClick = action.onClick,
@@ -626,31 +683,6 @@ internal fun LazyListScope.playerFeedDetailsItems(
         }
     }
 
-    val desc = state.details?.description.orEmpty()
-    if (desc.isNotBlank()) {
-        item(key = "description") {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable(
-                        role = Role.Button,
-                        onClickLabel = if (descriptionExpanded) "Collapse description" else "Expand description",
-                        onClick = onToggleDescription
-                    )
-                    .padding(horizontal = 14.dp, vertical = 14.dp)
-            ) {
-                Text(
-                    text = desc,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = if (descriptionExpanded) Int.MAX_VALUE else 3,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant, thickness = 0.5.dp)
-        }
-    }
-
     item(key = "comments_preview_card") {
         CommentsPreviewCard(
             state = state,
@@ -695,6 +727,9 @@ internal fun LazyListScope.playerFeedDetailsItems(
         }
 
         items(state.relatedVideos, key = { "rel_${it.id}" }) { rel ->
+            val relIsLive = remember(rel.publishedAt, rel.views) {
+                MediaSelection.isLiveMetadataHint(rel.publishedAt, rel.views)
+            }
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -718,19 +753,26 @@ internal fun LazyListScope.playerFeedDetailsItems(
                             modifier = Modifier.fillMaxSize()
                         )
                     }
-                    val relDuration = rel.duration?.takeIf { it.isNotBlank() }
-                    if (relDuration != null) {
+                    val relBadgeLabel = when {
+                        relIsLive -> "LIVE"
+                        rel.isShort -> "SHORT"
+                        else -> rel.duration?.takeIf { it.isNotBlank() }
+                    }
+                    if (relBadgeLabel != null) {
                         Box(
                             modifier = Modifier
                                 .align(Alignment.BottomEnd)
                                 .padding(4.dp)
                                 .clip(RoundedCornerShape(3.dp))
-                                .background(HampVidColors.PlayerBadgeScrim)
+                                .background(
+                                    if (relIsLive) MaterialTheme.colorScheme.error
+                                    else HampVidColors.PlayerBadgeScrim
+                                )
                                 .padding(horizontal = 4.dp, vertical = 1.dp)
                         ) {
                             Text(
-                                text = relDuration,
-                                color = HampVidColors.PlayerOverlayForeground,
+                                text = relBadgeLabel,
+                                color = if (relIsLive) MaterialTheme.colorScheme.onError else HampVidColors.PlayerOverlayForeground,
                                 style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
                                 fontWeight = FontWeight.SemiBold
                             )
@@ -746,19 +788,47 @@ internal fun LazyListScope.playerFeedDetailsItems(
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis
                     )
-                    Spacer(modifier = Modifier.height(4.dp))
-                    val relStats = listOfNotNull(
-                        rel.channel.takeIf { it.isNotBlank() },
-                        MediaSelection.formatViewCount(rel.views),
-                        rel.publishedAt.takeIf { it.isNotBlank() }
-                    ).joinToString(" · ")
-                    Text(
-                        text = relStats.ifEmpty { "YouTube video" },
-                        style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
-                        color = HampVidSemantic.colors.foregroundMuted,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                    Spacer(modifier = Modifier.height(3.dp))
+                    if (rel.channel.isNotBlank()) {
+                        Text(
+                            text = rel.channel,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = HampVidSemantic.colors.foregroundMuted,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    val relFormattedDate = remember(rel.publishedAt) {
+                        MediaSelection.formatPublishedDate(rel.publishedAt)
+                    }
+                    val relCompactViews = remember(rel.views) {
+                        MediaSelection.formatCompactViewCount(rel.views)
+                    }
+                    val relAgeLabel = if (relIsLive) "Live now" else relFormattedDate?.relative
+                    val relStats = listOfNotNull(relCompactViews, relAgeLabel).joinToString(" · ")
+                    if (relStats.isNotEmpty()) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                            modifier = Modifier.padding(top = 1.dp)
+                        ) {
+                            if (!relIsLive && relFormattedDate?.isRecent == true) {
+                                Text(
+                                    text = "NEW",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Text(
+                                text = relStats,
+                                style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                                color = HampVidSemantic.colors.foregroundMuted,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
                 }
                 if (onOpenVideoOptions != null) {
                     IconButton(

@@ -463,13 +463,16 @@ fun PlayerScreen(
     val hasVideoTrack = runtime.hasVideoTrack && !isLikelyAudioOnlyUri(state.localUri) && !state.audioOnlyMode
 
     BackHandler(
-        enabled = (isControlsLocked || showFullscreenSuggestions || (state.isFullscreen && !state.autoFullscreenEnabled)) && !isInPipMode
+        enabled = (isControlsLocked || descriptionExpanded || showFullscreenSuggestions || (state.isFullscreen && !state.autoFullscreenEnabled)) && !isInPipMode
     ) {
         when {
             isControlsLocked -> {
                 isControlsLocked = false
                 showControls = true
                 controlsInteractionToken++
+            }
+            descriptionExpanded -> {
+                descriptionExpanded = false
             }
             showFullscreenSuggestions -> {
                 showFullscreenSuggestions = false
@@ -1373,6 +1376,7 @@ fun PlayerScreen(
                                     state = state,
                                     isSubscribed = isSubscribed,
                                     onToggleSubscribe = subscribeClick,
+                                    onOpenDescription = { descriptionExpanded = true },
                                     onPullDownFullscreen = if (!state.autoFullscreenEnabled && !isControlsLocked) {
                                         { viewModel.enterPortraitFullscreen() }
                                     } else {
@@ -1447,6 +1451,23 @@ fun PlayerScreen(
                                 onOpenCommentsSheet = { showCommentsSheet = true }
                             )
                         }
+                    }
+                    if (descriptionExpanded) {
+                        PlayerDescriptionModalSheet(
+                            state = state,
+                            onDismiss = { descriptionExpanded = false },
+                            onOpenChannel = {
+                                descriptionExpanded = false
+                                onOpenChannel(state.details?.channelId.orEmpty(), state.channel, "")
+                            },
+                            onSeekToPosition = { targetMs ->
+                                if (isSeekable) {
+                                    controlsInteractionToken++
+                                    HampVidPlaybackHost.performUserSeek(targetMs, fastKeyFrame = false)
+                                }
+                            },
+                            onOpenChapters = { showChaptersSheet = true }
+                        )
                     }
                 }
                 else -> {
@@ -1635,6 +1656,7 @@ fun PlayerScreen(
                                                 state = state,
                                                 isSubscribed = isSubscribed,
                                                 onToggleSubscribe = subscribeClick,
+                                                onOpenDescription = { descriptionExpanded = true },
                                                 onPullDownFullscreen = null,
                                                 onOpenChannel = {
                                                     onOpenChannel(state.details?.channelId.orEmpty(), state.channel, "")
@@ -1699,6 +1721,26 @@ fun PlayerScreen(
                                     }
                                 }
                             }
+                            PlayerDockedDescriptionSheet(
+                                visible = descriptionExpanded,
+                                state = state,
+                                onDismiss = { descriptionExpanded = false },
+                                onOpenChannel = {
+                                    descriptionExpanded = false
+                                    onOpenChannel(state.details?.channelId.orEmpty(), state.channel, "")
+                                },
+                                onSeekToPosition = { targetMs ->
+                                    if (isSeekable) {
+                                        controlsInteractionToken++
+                                        HampVidPlaybackHost.performUserSeek(targetMs, fastKeyFrame = false)
+                                    }
+                                },
+                                onOpenChapters = { showChaptersSheet = true },
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .statusBarsPadding()
+                                    .padding(top = inlineVideoHeightDp)
+                            )
                             // Video box stays untranslated while visualOffsetYPx slides only the video/controls layer,
                             // so PlayerGestureSurface's local pointer deltas never fight the animation.
                             Box(
