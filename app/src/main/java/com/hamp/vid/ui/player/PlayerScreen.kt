@@ -984,10 +984,6 @@ fun PlayerScreen(
                 ) {
                     PlayerVerticalSwipeAction.ENTER_PORTRAIT_FULLSCREEN -> viewModel.enterPortraitFullscreen()
                     PlayerVerticalSwipeAction.EXIT_FULLSCREEN -> viewModel.setFullscreen(false)
-                    PlayerVerticalSwipeAction.MINIMIZE_TO_MINIPLAYER -> {
-                        viewModel.resetFullscreenForMinimize()
-                        onBack()
-                    }
                     else -> Unit
                 }
             }
@@ -1354,10 +1350,7 @@ fun PlayerScreen(
                                                     autoFullscreenEnabled = state.autoFullscreenEnabled
                                                 )
                                             ) {
-                                                PlayerVerticalSwipeAction.MINIMIZE_TO_MINIPLAYER -> {
-                                                    viewModel.resetFullscreenForMinimize()
-                                                    onBack()
-                                                }
+                                                PlayerVerticalSwipeAction.ENTER_PORTRAIT_FULLSCREEN -> viewModel.enterPortraitFullscreen()
                                                 else -> Unit
                                             }
                                         }
@@ -1380,7 +1373,11 @@ fun PlayerScreen(
                                     state = state,
                                     isSubscribed = isSubscribed,
                                     onToggleSubscribe = subscribeClick,
-                                    onPullDownFullscreen = null,
+                                    onPullDownFullscreen = if (!state.autoFullscreenEnabled && !isControlsLocked) {
+                                        { viewModel.enterPortraitFullscreen() }
+                                    } else {
+                                        null
+                                    },
                                     onOpenChannel = {
                                         onOpenChannel(state.details?.channelId.orEmpty(), state.channel, "")
                                     },
@@ -1454,59 +1451,7 @@ fun PlayerScreen(
                 }
                 else -> {
                     val density = LocalDensity.current
-                    val minimizeThresholdPx = remember(density) { with(density) { 96.dp.toPx() } }
                     val detailsListState = androidx.compose.foundation.lazy.rememberLazyListState()
-                    var pullDownOffsetPx by remember { mutableFloatStateOf(0f) }
-                    val animatedPullDownPx by animateFloatAsState(
-                        targetValue = pullDownOffsetPx,
-                        animationSpec = spring(),
-                        label = "player_pull_minimize"
-                    )
-                    val pullToMinimizeConnection = remember(minimizeThresholdPx, detailsListState, isControlsLocked) {
-                        object : NestedScrollConnection {
-                            override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
-                                if (pullDownOffsetPx > 0f && available.y < 0f) {
-                                    val consumedY = (-available.y).coerceAtMost(pullDownOffsetPx)
-                                    pullDownOffsetPx -= consumedY
-                                    return Offset(0f, -consumedY)
-                                }
-                                return Offset.Zero
-                            }
-
-                            override fun onPostScroll(
-                                consumed: Offset,
-                                available: Offset,
-                                source: NestedScrollSource
-                            ): Offset {
-                                val atTop = detailsListState.firstVisibleItemIndex == 0 &&
-                                    detailsListState.firstVisibleItemScrollOffset == 0
-                                if (!isControlsLocked && source == NestedScrollSource.UserInput && atTop && available.y > 0f) {
-                                    pullDownOffsetPx = (pullDownOffsetPx + available.y).coerceAtMost(minimizeThresholdPx * 2.2f)
-                                    return Offset(0f, available.y)
-                                }
-                                return Offset.Zero
-                            }
-
-                            override suspend fun onPreFling(available: Velocity): Velocity {
-                                val flickingUp = available.y < -300f
-                                val shouldMinimize = !isControlsLocked && !flickingUp &&
-                                    (pullDownOffsetPx >= minimizeThresholdPx || (pullDownOffsetPx > minimizeThresholdPx * 0.45f && available.y > 900f))
-                                if (shouldMinimize) {
-                                    viewModel.resetFullscreenForMinimize()
-                                    onBack()
-                                    return available
-                                }
-                                pullDownOffsetPx = 0f
-                                return Velocity.Zero
-                            }
-
-                            override suspend fun onPostFling(consumed: Velocity, available: Velocity): Velocity {
-                                pullDownOffsetPx = 0f
-                                return Velocity.Zero
-                            }
-                        }
-                    }
-
                     val expandThresholdPx = remember(density) {
                         with(density) { PlayerGestureMath.VERTICAL_NAV_SWIPE_DP.dp.toPx() }
                     }
@@ -1537,6 +1482,74 @@ fun PlayerScreen(
                     val dragFraction = (animatedPortraitExpandDragPx / (expandThresholdPx * 1.35f).coerceAtLeast(1f))
                         .coerceIn(0f, 1f)
                     val videoDragTranslateYPx = animatedPortraitExpandDragPx.coerceIn(0f, centerOffsetPx)
+                    val pullToPortraitFullscreenConnection = remember(
+                        expandThresholdPx,
+                        centerOffsetPx,
+                        detailsListState,
+                        isControlsLocked,
+                        state.autoFullscreenEnabled
+                    ) {
+                        object : NestedScrollConnection {
+                            override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                                if (portraitExpandDragPx > 0f && available.y < 0f) {
+                                    val consumedY = (-available.y).coerceAtMost(portraitExpandDragPx)
+                                    val next = (portraitExpandDragPx - consumedY).coerceAtLeast(0f)
+                                    portraitExpandDragPx = next
+                                    isDraggingPortraitExpand = next > 0f
+                                    return Offset(0f, -consumedY)
+                                }
+                                return Offset.Zero
+                            }
+
+                            override fun onPostScroll(
+                                consumed: Offset,
+                                available: Offset,
+                                source: NestedScrollSource
+                            ): Offset {
+                                val atTop = detailsListState.firstVisibleItemIndex == 0 &&
+                                    detailsListState.firstVisibleItemScrollOffset == 0
+                                if (!state.autoFullscreenEnabled &&
+                                    !isControlsLocked &&
+                                    source == NestedScrollSource.UserInput &&
+                                    atTop &&
+                                    available.y > 0f
+                                ) {
+                                    isDraggingPortraitExpand = true
+                                    portraitExpandDragPx = (portraitExpandDragPx + available.y)
+                                        .coerceIn(0f, centerOffsetPx)
+                                    return Offset(0f, available.y)
+                                }
+                                return Offset.Zero
+                            }
+
+                            override suspend fun onPreFling(available: Velocity): Velocity {
+                                val flickingUp = available.y < -300f
+                                val shouldEnterPortrait = !state.autoFullscreenEnabled &&
+                                    !isControlsLocked &&
+                                    !flickingUp &&
+                                    (portraitExpandDragPx >= expandThresholdPx ||
+                                        (portraitExpandDragPx > expandThresholdPx * 0.45f && available.y > 900f))
+                                isDraggingPortraitExpand = false
+                                portraitExpandDragPx = 0f
+                                if (shouldEnterPortrait) {
+                                    controlsInteractionToken++
+                                    if (isHoldSpeedActive) {
+                                        isHoldSpeedActive = false
+                                        exoPlayer?.setPlaybackSpeed(speedBeforeHold)
+                                    }
+                                    viewModel.enterPortraitFullscreen()
+                                    return available
+                                }
+                                return Velocity.Zero
+                            }
+
+                            override suspend fun onPostFling(consumed: Velocity, available: Velocity): Velocity {
+                                isDraggingPortraitExpand = false
+                                portraitExpandDragPx = 0f
+                                return Velocity.Zero
+                            }
+                        }
+                    }
                     val inlineVideoProps = videoProps.copy(
                         visualOffsetYPx = videoDragTranslateYPx,
                         onVerticalNavDragProgress = { dy ->
@@ -1574,10 +1587,6 @@ fun PlayerScreen(
                                     )
                                 ) {
                                     PlayerVerticalSwipeAction.ENTER_PORTRAIT_FULLSCREEN -> viewModel.enterPortraitFullscreen()
-                                    PlayerVerticalSwipeAction.MINIMIZE_TO_MINIPLAYER -> {
-                                        viewModel.resetFullscreenForMinimize()
-                                        onBack()
-                                    }
                                     else -> Unit
                                 }
                             }
@@ -1597,9 +1606,6 @@ fun PlayerScreen(
                             modifier = Modifier
                                 .fillMaxSize()
                                 .padding(bottom = innerPadding.calculateBottomPadding())
-                                .graphicsLayer {
-                                    translationY = animatedPullDownPx * 0.45f
-                                }
                         ) {
                             Column(
                                 modifier = Modifier.fillMaxSize(),
@@ -1614,7 +1620,7 @@ fun PlayerScreen(
                                             translationY = videoDragTranslateYPx * 1.35f
                                             alpha = 1f - dragFraction * 0.72f
                                         }
-                                        .nestedScroll(pullToMinimizeConnection),
+                                        .nestedScroll(pullToPortraitFullscreenConnection),
                                     contentAlignment = Alignment.TopCenter
                                 ) {
                                     LazyColumn(

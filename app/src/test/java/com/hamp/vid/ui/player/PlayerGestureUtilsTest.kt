@@ -366,7 +366,7 @@ class PlayerGestureUtilsTest {
     }
 
     @Test
-    fun `resolveVerticalSwipeDown enters portrait fullscreen inline and exits landscape fullscreen`() {
+    fun `resolveVerticalSwipeDown enters portrait fullscreen non-fullscreen and exits landscape fullscreen`() {
         assertEquals(
             PlayerVerticalSwipeAction.ENTER_PORTRAIT_FULLSCREEN,
             PlayerGestureMath.resolveVerticalSwipeDown(
@@ -377,7 +377,7 @@ class PlayerGestureUtilsTest {
             )
         )
         assertEquals(
-            PlayerVerticalSwipeAction.MINIMIZE_TO_MINIPLAYER,
+            PlayerVerticalSwipeAction.ENTER_PORTRAIT_FULLSCREEN,
             PlayerGestureMath.resolveVerticalSwipeDown(
                 isFullscreen = false,
                 isFullscreenPortrait = false,
@@ -404,7 +404,7 @@ class PlayerGestureUtilsTest {
             )
         )
         assertEquals(
-            PlayerVerticalSwipeAction.MINIMIZE_TO_MINIPLAYER,
+            PlayerVerticalSwipeAction.NONE,
             PlayerGestureMath.resolveVerticalSwipeDown(
                 isFullscreen = true,
                 isFullscreenPortrait = true,

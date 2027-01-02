@@ -367,10 +367,8 @@ object PlayerGestureMath {
         isWideLandscape: Boolean,
         autoFullscreenEnabled: Boolean
     ): PlayerVerticalSwipeAction = when {
-        !isFullscreen && !autoFullscreenEnabled && !isWideLandscape -> PlayerVerticalSwipeAction.ENTER_PORTRAIT_FULLSCREEN
-        !isFullscreen && isWideLandscape -> PlayerVerticalSwipeAction.MINIMIZE_TO_MINIPLAYER
+        !isFullscreen && !autoFullscreenEnabled -> PlayerVerticalSwipeAction.ENTER_PORTRAIT_FULLSCREEN
         isFullscreen && !isFullscreenPortrait && !autoFullscreenEnabled -> PlayerVerticalSwipeAction.EXIT_FULLSCREEN
-        isFullscreen && autoFullscreenEnabled -> PlayerVerticalSwipeAction.MINIMIZE_TO_MINIPLAYER
         else -> PlayerVerticalSwipeAction.NONE
     }
 }
@@ -380,8 +378,7 @@ enum class PlayerVerticalSwipeAction {
     ENTER_PORTRAIT_FULLSCREEN,
     ENTER_LANDSCAPE_FULLSCREEN,
     EXIT_FULLSCREEN,
-    OPEN_MORE_VIDEOS,
-    MINIMIZE_TO_MINIPLAYER
+    OPEN_MORE_VIDEOS
 }
 
 internal fun readSystemScreenBrightnessFraction(context: Context): Float {
